@@ -1,0 +1,182 @@
+namespace radio
+
+test "L1 C/A polarity, IS-GPS-200 octal 1440 and constellation ranges" {
+    let head: [i8; 10] = [1,1,-1,-1,1,-1,-1,-1,-1,-1]
+    let first = Key { part: .Ca, prn: 1 }.code()
+    for i in 0..10u64 { assert first[i] == head[i] }
+    for prn in 1..33u64 {
+        let chips = Key { part: .Ca, prn }.code()
+        assert chips.len() == 1023
+        let balance = 0i64
+        for x in chips { balance += x.to_i64() }
+        assert balance == 1
+    }
+    assert !Key { part: .D1, prn: 1 }.valid()
+    assert !Key { part: .Q5, prn: 33 }.valid()
+    assert !Key { part: .Ca, prn: 0 }.valid()
+    assert Key { part: .D2, prn: 63 }.valid()
+}
+
+test "L2CM active slots match the reference sequence" {
+    let cm = Key { part: .Cm, prn: 1 }.wave()
+    assert cm.len() == 20460
+    let hash = 0xcbf29ce484222325u64
+    for k in 0..10230u64 {
+        assert cm[2*k+1] == 0
+        hash = (hash ^ (if cm[2*k] == -1 { 1u64 } else { 0u64 })).wrapping_mul(1099511628211)
+    }
+    assert hash == 0xf60a50483973cd60
+}
+
+test "complex FFT agrees with direct DFT including prime lengths" {
+    for n in [1u64,2,3,4,5,6,11,23,31,37,74,80,91,121,155,257,341,961] {
+        let p = Fourier.new(n)
+        let x: Vec<IQ> = []
+        for i in 0..n { x.push(IQ { i: (i % 7).to_f64(), q: (i % 5).to_f64() - 2.0 }) }
+        let y = Vec.filled(n, IQ {})
+        p.transform(x, mut y, false)
+        for j in 0..n {
+            let sum = IQ {}
+            for i in 0..n { sum = sum.add(x[i].mul(phasor(-TAU * ((i*j)%n).to_f64() / n.to_f64()))) }
+            assert sum.sub(y[j]).norm() < 1e-8
+        }
+    }
+}
+
+test "unscaled inverse preserves samples on receiver grids" {
+    for n in [4000u64,10230,20460,30690,125000] {
+        let p = Fourier.new(n)
+        let x: Vec<IQ> = []
+        for i in 0..n { x.push(IQ { i: (i%113).to_f64(), q: (i%247).to_f64() }) }
+        let y = Vec.filled(n, IQ {})
+        let z = Vec.filled(n, IQ {})
+        p.transform(x, mut y, false)
+        p.transform(y, mut z, true)
+        for j in 0..n { assert z[j].scale(1.0/n.to_f64()).sub(x[j]).norm() < 1e-9 }
+    }
+}
+
+test "coprime PCPS plans preserve the natural DFT index and truncated linear lags" {
+    for n in [10230u64,20460,30690] {
+        let plan = Fourier.new(n)
+        let x = Vec.filled(n,IQ {})
+        let y = Vec.filled(n,IQ {})
+        let work = Vec.filled(n,IQ {})
+        let power = Vec.filled(n/2,0.0f64)
+        for j in 0..n { x[j] = IQ { i: (j*j%127).to_f64()-63.0, q: (j*71%89).to_f64()-44.0 } }
+        for inverse in [false,true] {
+            plan.transform(x,mut y,inverse)
+            let scale = (if inverse { TAU } else { -TAU })/n.to_f64()
+            for k in [0u64,1,3,5,9,11,31,n/341,n/31,n/11,n/5,n/2-1,n/2,n/2+1,n-2,n-1] {
+                let z = IQ {}
+                for j in 0..n { z = z.add(x[j].mul(phasor(scale*((k*j)%n).to_f64()))) }
+                assert y[k].sub(z).norm() < 1e-7
+            }
+        }
+        for first in [true,false] {
+            plan.accumulate(x,mut work,mut power,first)
+            for j in 0..n/2 { assert power[j] == y[j].power()*(if first { 1.0 } else { 2.0 }) }
+        }
+    }
+}
+
+test "power-only inverse preserves every lag across first and subsequent dwells" {
+    for n in [37u64,4000,10230,20460,30690,125000] {
+        let plan = Fourier.new(n)
+        let x = Vec.filled(n,IQ {})
+        let work = Vec.filled(n,IQ {})
+        let length = if n == 125000 { n/2 } else { n }
+        let power = Vec.filled(length,99.0f64)
+        let reference = Vec.filled(length,0.0f64)
+        for t in 0..3u64 {
+            for j in 0..n { x[j] = phasor((j+(t+1)*j*j).to_f64()*0.0182).scale((1+j%65536).to_f64()) }
+            plan.transform(x,mut work,true)
+            for j in 0..length { reference[j] += work[j].power() }
+            plan.accumulate(x,mut work,mut power,t == 0)
+            if plan.native_grid() {
+                let natural = Vec.filled(n,0.0f64)
+                plan.restore_lags(power,mut natural)
+                assert natural == reference
+            } else { assert power == reference }
+        }
+    }
+}
+
+test "PCPS finds signed fractional Doppler and wraps code delay" {
+    let key = Key { part: .Ca, prn: 8 }
+    let code = key.code()
+    let cancel = std.sync.Atomic.new(false)
+    let s = Search { rate: 4000000, period: 4000, width: 2000.0, step: 250.0, threshold: 5.0, integrations: 2 }
+    for hz in [-1750.0f64, 0.0, 1250.0] {
+        let x: Vec<IQ> = []
+        for k in 0..8000u64 {
+            let chip = ((k+4000-3923)%4000)*1023/4000
+            x.push(phasor(TAU*hz*k.to_f64()/4000000.0).scale(code[chip].to_f64()))
+        }
+        let found = s.prepare(x).find(key, cancel)
+        assert found.lag == 3923
+        assert found.frequency == hz
+        assert found.detected
+        assert found == s.prepare_bounded(x,0).find(key,cancel)
+        assert found == s.prepare_bounded(x,8000).find(key,cancel)
+    }
+}
+
+test "off-grid C/A Doppler steps retain every peak and heatmap cell with a bounded cache" {
+    let key = Key { part: .Ca, prn: 21 }
+    let code = key.code()
+    let search = Search { rate: 2046000, period: 2046, width: 2160.0, step: 135.0, threshold: 4.0, integrations: 3, center: 23456.0 }
+    let x: Vec<IQ> = []
+    for k in 0..6138u64 { x.push(phasor(TAU*(23456.0-945.0)*k.to_f64()/2046000.0).scale(code[k/2%1023].to_f64())) }
+    let cancel = std.sync.Atomic.new(false)
+    let cached = search.prepare(x).find(key,cancel)
+    assert cached.detected && cached.frequency == -945.0 && cached.lag == 0 && cached.rows == 33
+    assert cached == search.prepare_bounded(x,13000).find(key,cancel)
+}
+
+test "digit-reversed replicas preserve both wrapped Doppler edges and mixed cache hits" {
+    let cancel = std.sync.Atomic.new(false)
+    for part in [Part.Ca,.Cm,.Q5] {
+        let key = Key { part, prn: 3 }
+        let n = match part { .Ca => 10230u64, .Cm => 20460, _ => 30690 }
+        let rate = 1000*n/part.ms()
+        let bin = rate.to_f64()/n.to_f64()
+        let spec = Search { rate, period: n, width: 3.5*bin, step: 0.5*bin, integrations: 2, threshold: 3.0 }
+        let data: Vec<IQ> = []
+        for k in 0..2*n { data.push(IQ { i: (k%97).to_f64()-44.0, q: (k%71).to_f64()-38.0 }) }
+        let baseline = spec.prepare_bounded(data,0).find(key,cancel)
+        assert baseline == spec.prepare_bounded(data,3*n).find(key,cancel)
+        assert baseline == spec.prepare(data).find(key,cancel)
+    }
+}
+
+test "C/A admission rejects equally strong competitors in delay or Doppler with no plot" {
+    let key = Key { part: .Ca, prn: 8 }
+    let chips = key.code()
+    let cancel = std.sync.Atomic.new(false)
+    let spec = Search { rate: 2046000, period: 2046, width: 3000.0, step: 250.0, threshold: 3.0, integrations: 2, columns: 0 }
+    for delay in [0u64,128] {
+        let x: Vec<IQ> = []
+        for k in 0..4092u64 {
+            let carrier = if delay == 0 { phasor(TAU*2000.0*k.to_f64()/2046000.0) } else { IQ { i: 1.0 } }
+            x.push(IQ { i: chips[k/2%1023].to_f64() }.add(carrier.scale(chips[(k+delay)/2%1023].to_f64())))
+        }
+        let peak = spec.prepare(x).find(key,cancel)
+        assert peak.ratio > 100.0 && !peak.distinct && !peak.detected && peak.grid.is_empty()
+    }
+}
+
+test "real C/A accepts the unavoidable conjugate at zero IF and at Nyquist" {
+    let key = Key { part: .Ca, prn: 8 }
+    let chips = key.code()
+    let cancel = std.sync.Atomic.new(false)
+    for center in [0.0f64,1023000.0] {
+        let spec = Search { rate: 2046000, period: 2046, width: 3000.0, step: 250.0, threshold: 3.0, integrations: 2, center, real_input: true }
+        let x: Vec<IQ> = []
+        for k in 0..4092u64 {
+            x.push(IQ { i: chips[k/2%1023].to_f64()*(TAU*(center+2000.0)*k.to_f64()/2046000.0).cos() })
+        }
+        let peak = spec.prepare(x).find(key,cancel)
+        assert peak.detected && peak.lag == 0 && peak.frequency.abs() == 2000.0
+    }
+}

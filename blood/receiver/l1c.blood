@@ -1,0 +1,69 @@
+namespace receiver
+
+@derive(Copy)
+pub struct Pilot { end: u64 = 0, locked: bool = false, origin: f64 = 0.0, hz: f64 = 0.0, power: f64 = 0.0 }
+
+// Data decisions can lag the pilot worker by a read block. Keep enough
+// history for the largest allowed block, including the previous boundary.
+@derive(Copy)
+pub struct PilotTrace { rows: [Pilot; 20] = [Pilot {}; 20], head: u64 = 0 }
+
+pub fn PilotTrace.push(mut history: PilotTrace, row: Pilot) {
+    history.rows[history.head] = row
+    history.head = (history.head+1)%20
+}
+
+pub fn PilotTrace.at(history: PilotTrace, end: u64, c: Config) -> Option<Pilot> {
+    for j in 0..20u64 {
+        let r = history.rows[(history.head+19-j)%20]
+        if r.end > end { continue }
+        if r.locked && end-r.end <= c.rate/100+2 && r.hz.abs() <= c.search_hz { return .Some(r) }
+        break
+    }
+    .None
+}
+
+// Count code periods from the confirmed data header, then resolve the
+// independently tracked pilot edge modulo its 18-second overlay. Either
+// component may provide the one range for this satellite.
+pub fn Row.l1c(mut row: Row, c: Config, sample: u64) {
+    if row.data.state != .Locked { return }
+    let .Some(m) = row.message else { return }
+    let .Some(info) = m.cnav2 else { return }
+    let .Some(eph) = row.orbit else { return }
+    let .Some(d) = row.data.reading else { return }
+    let .Some(edge) = d.edge else { return }
+    if !info.continuous || row.periods < m.anchor.index+1852 { row.status = .TimeMismatch; return }
+    let periods = row.periods-1-m.anchor.index
+    if periods >= 1851+3600 { row.status = .Stale; return }
+    let rate = c.rate.to_f64()
+    let selected = d
+    let part = radio.Part.Cd
+    let bias = info.data
+    let offset = 0.0f64
+    if row.pilot is .Some(p) && p.state == .Locked && p.reading is .Some(v) && v.edge is .Some(at) && v.secondary is .Some(phase) {
+        let cycle = ((at-edge)*100.0/rate).round()
+        if cycle.abs() > 1.0 || (periods.to_i64()+cycle.to_i64())%1800 != phase.to_i64() ||
+            ((at-edge)/rate-cycle/100.0).abs() > 0.45/1023000.0 { row.status = .ComponentMismatch; return }
+        if info.pilot.is_some() { selected = v; part = .Cp; bias = info.pilot; offset = cycle/100.0 }
+    }
+    let dt = (sample.to_f64()-(selected.edge ?? edge))/rate
+    if dt < 0.0 || dt >= 0.0201 { row.status = .NoLock; return }
+    let doppler = if c.mean_doppler { selected.mean_hz ?? selected.hz } else { selected.hz }
+    let elapsed = periods.to_f64()/100.0+offset+dt*(1.0+doppler/c.family.rf())
+    if eph.health != 0 { row.status = .Unhealthy; return }
+    if info.ura_ed == -16 || info.ura_ned0 == -16 { row.status = .NoAccuracy; return }
+    if bias.is_none() || info.tgd.is_none() { row.status = .MissingBias; return }
+    if !eph.valid() || eph.ecc > 0.03 { row.status = .InvalidOrbit; return }
+    if !info.valid_time(eph) { row.status = .TimeMismatch; return }
+    let age = navigation.wrap_week(eph.tow-eph.toe)
+    if age < -5400.0 || age+elapsed >= 5400.0 { row.status = .Stale; return }
+    if selected.cn0 < c.min_cn0 { row.status = .Quality; return }
+    let orbit = eph
+    orbit.isc = bias ?? 0.0
+    row.orbit = .Some(orbit)
+    row.source = .Some(part)
+    row.doppler = .Some(doppler)
+    row.tx = .Some((eph.tow+elapsed).rem_euclid(navigation.WEEK))
+    row.status = .Available
+}

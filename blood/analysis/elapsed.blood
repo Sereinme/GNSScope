@@ -1,0 +1,68 @@
+namespace analysis
+
+// Only the two fractional seconds need cross multiplication. Absolute sample
+// numbers can overflow a 64-bit product within hours at the supported rates.
+priv fn order(a: u64, hz_a: u64, b: u64, hz_b: u64) -> i64 {
+    let first = a/hz_a; let second = b/hz_b
+    if first != second { return if first < second { -1 } else { 1 } }
+    let left = (a%hz_a)*hz_b; let right = (b%hz_b)*hz_a
+    if left == right { 0 } else if left < right { -1 } else { 1 }
+}
+
+@derive(Copy, Eq)
+pub struct ExactPair { reference: u64, current: u64 }
+
+@derive(Copy, Eq)
+pub struct Neighbours {
+    reference: Option<u64> = .None, previous: Option<u64> = .None, next: Option<u64> = .None,
+}
+
+// A pinned prefix is immutable. Index new publications once, then binary
+// search the (usually much smaller) intersection for each cursor position.
+pub struct ElapsedIndex {
+    scanned: u64 = 0, cursor: u64 = 0, pairs: Vec<ExactPair> = [],
+}
+
+pub fn ElapsedIndex.extend(mut j: ElapsedIndex, reference: [u64], hz_a: u64, current: [library.Mark], hz_b: u64) {
+    if hz_a == 0 || hz_b == 0 || hz_a > 0xffffffff || hz_b > 0xffffffff { return }
+    while j.scanned < current.len && j.cursor < reference.len {
+        let cmp = order(reference[j.cursor],hz_a,current[j.scanned].sample,hz_b)
+        if cmp == 0 { j.pairs.push(ExactPair { reference: j.cursor, current: j.scanned }) }
+        if cmp <= 0 { j.cursor += 1 }
+        if cmp >= 0 { j.scanned += 1 }
+    }
+}
+
+pub fn ElapsedIndex.at(j: ElapsedIndex, current: u64) -> Neighbours {
+    let lo = 0u64; let hi = j.pairs.len()
+    while lo < hi {
+        let mid = lo+(hi-lo)/2
+        if j.pairs[mid].current < current { lo = mid+1 } else { hi = mid }
+    }
+    let n = Neighbours {}
+    if lo > 0 { n.previous = .Some(j.pairs[lo-1].current) }
+    if lo < j.pairs.len() && j.pairs[lo].current == current { n.reference = .Some(j.pairs[lo].reference); lo += 1 }
+    if lo < j.pairs.len() { n.next = .Some(j.pairs[lo].current) }
+    n
+}
+
+test "exact elapsed-time neighbours survive rate changes, tails, long files and incremental updates" {
+    let a = [1023000u64,2046000,3069000,4092000,10230000*604799+3410000]
+    let b: Vec<library.Mark> = []
+    for sample in [1u64,3069000,6137999,6138001,9207000,12276000,30690000*604799+10230000,30690000*604799+10230001] {
+        b.push(library.mark(receiver.Epoch { sample, total: sample }))
+    }
+    let j = ElapsedIndex {}
+    j.extend(a,10230000,b[0..4],30690000)
+    assert j.at(1) == Neighbours { reference: .Some(0) }
+    assert j.at(2) == Neighbours { previous: .Some(1) }
+    j.extend(a,10230000,b,30690000); j.extend(a,10230000,b,30690000)
+    assert j.pairs.len() == 4 && j.at(0) == Neighbours { next: .Some(1) }
+    assert j.at(2) == Neighbours { previous: .Some(1), next: .Some(4) } && j.at(2) == j.at(3)
+    assert j.at(4) == Neighbours { previous: .Some(1), reference: .Some(2), next: .Some(5) }
+    assert j.at(6) == Neighbours { previous: .Some(5), reference: .Some(4) }
+    assert j.at(7) == Neighbours { previous: .Some(6) }
+    let empty = ElapsedIndex {}
+    empty.extend(a,0,b,30690000); empty.extend(a,10230000,b,std.u64.MAX)
+    assert empty.pairs.is_empty()
+}

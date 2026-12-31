@@ -1,0 +1,325 @@
+namespace gnsscope
+
+// Text stays in a draft until submission. A partial decimal, an empty field
+// and a validation failure survive switching to a replay or another draft.
+@derive(Copy, Eq)
+pub enum Section { Input, Search, Tracking, Position, Diagnostics }
+
+@derive(Copy, Eq)
+pub enum Editor { Path, Text, Integer, Decimal, Switch, Signal, Format, Policy, Week, Prns, Coordinates }
+
+pub struct Field { id: str, en: str, zh: str, section: Section, kind: Editor, value: str, touched: bool = false }
+
+pub struct Draft {
+    fields: Vec<Field> = [], section: Section = .Input, family: radio.Family = .L1Ca,
+    modified: bool = false, warning: str = "", samples: u64 = 0, title: str = "",
+    mode: WeekMode = .Auto, detected: Option<receiver.RecordingTime> = .None,
+    example: Option<receiver.Example> = .None,
+    recording: Option<receiver.Recording> = .None, detect_band: bool = false, preset: bool = false,
+}
+
+@derive(Copy, Eq)
+pub enum WeekMode { Auto, Date, Manual }
+
+pub fn Draft.read(d: Draft, id: str) -> str {
+    for field in d.fields { if field.id == id { return field.value.clone() } }
+    ""
+}
+
+pub fn Draft.edit(mut d: Draft, id: str, value: str) {
+    if id == "preview" && d.family == .L2C && d.read(id) != value {
+        let normal = receiver.defaults(.L2C).interval_ms
+        for f in mut d.fields {
+            if f.id != "interval_ms" || f.touched { continue }
+            if value == "true" && f.value == "$normal" { f.value = "20" }
+            else if value == "false" && f.value == "20" { f.value = "$normal" }
+        }
+    }
+    for field in mut d.fields {
+        if field.id == id { field.value = value.clone(); field.touched = true; d.modified = true; d.warning = ""; return }
+    }
+}
+
+test "CM preview defaults to a single code period and keeps an explicit publication interval" {
+    let d = Draft.new(receiver.defaults(.L2C))
+    d.edit("prns","G28"); d.edit("preview","true")
+    assert d.config()?.signal_id() == "GPS-L2CM" && d.config()?.interval_ms == 20
+    d.edit("preview","false")
+    assert d.config()?.signal_id() == "GPS-L2C" && d.config()?.interval_ms == receiver.defaults(.L2C).interval_ms
+    d.edit("interval_ms","80"); d.edit("preview","true")
+    assert d.config()?.interval_ms == 80 && Draft.new(d.config()?).config()? == d.config()?
+    provide { std.sys.Host } {
+        let c = options(["--preset","L2C","sample.iq","--preview","--prns","28"])?
+        assert c.preview && c.interval_ms == 20
+        assert options(["--preset","L2C","sample.iq","--interval-ms","80","--preview","--prns","28"])?.interval_ms == 80
+        assert options(["--preset","L2C","sample.iq","--preview","--prns","28","--interval-ms","80"])?.interval_ms == 80
+    }
+}
+
+priv fn Draft.fill(mut d: Draft, c: std.json.Value, section: Section, id: str, en: str, zh: str, kind: Editor) {
+    let item = c.get(id) ?? std.json.Value.Null
+    let value = item.as_str() ?? item.encode()
+    if item.is_null() { value = "" }
+    if item.is_array() { value = value[1..value.len()-1].clone() }
+    d.fields.push(Field { id: id.clone(), en: en.clone(), zh: zh.clone(), kind, section, value: move value })
+}
+
+pub fn Draft.new(config: receiver.Config) -> Draft {
+    let c = std.json.Value.parse(std.json.encode(config)) ?? std.json.Value.Null
+    let mode: WeekMode = if config.reference_week.is_some() { .Manual } else if !config.recording_date.is_empty() { .Date } else { .Auto }
+    let d = Draft { family: config.family, mode, detected: config.recording_time, example: config.example }
+    d.fill(c,.Input,"file","Recording","录制文件",.Path)
+    d.fill(c,.Input,"family","Signal","信号",.Signal)
+    d.fill(c,.Input,"layout","Sample layout","采样格式",.Format)
+    d.fill(c,.Input,"rate","Sampling rate · Hz","采样率 · Hz",.Integer)
+    d.fill(c,.Input,"intermediate","Intermediate frequency · Hz","中频 · Hz",.Decimal)
+    if config.example.is_some() { d.fill(c,.Input,"duration_ms","Duration · ms  (1–60,000)","时长 · ms（1–60,000）",.Integer) }
+    else { d.fill(c,.Input,"duration_ms","Duration · ms  (0 = full file)","时长 · ms（0 为完整文件）",.Integer) }
+    if config.example == .Some(.Reference) { d.fill(c,.Input,"prns","Single PRN · 1–32","单颗卫星编号 · 1–32",.Prns) }
+    else { d.fill(c,.Input,"prns","PRNs · blank for all","卫星编号 · 留空选全部",.Prns) }
+    d.fill(c,.Input,"interval_ms","Output interval · ms","输出间隔 · ms",.Integer)
+    d.fill(c,.Input,"policy","L5 health policy","L5 健康策略",.Policy)
+    d.fill(c,.Input,"preview","CM diagnostic only","仅 CM 诊断",.Switch)
+    d.fill(c,.Input,"nav_file","RINEX navigation file","RINEX 导航文件",.Path)
+    d.fill(c,.Input,"discover_nav","Use nearby RINEX for navigation","使用同目录 RINEX 辅助导航",.Switch)
+    d.fill(c,.Input,"nav_environment","Use GNSSCOPE_RINEX_NAV","使用 GNSSCOPE_RINEX_NAV",.Switch)
+    d.fill(c,.Search,"search_hz","Doppler half-width · Hz","多普勒半宽 · Hz",.Decimal)
+    d.fill(c,.Search,"step_hz","Doppler step · Hz","多普勒步长 · Hz",.Decimal)
+    d.fill(c,.Search,"dwell_ms","Integration · ms","积分时间 · ms",.Integer)
+    d.fill(c,.Search,"threshold","Minimum peak ratio","最小峰值比",.Decimal)
+    d.fill(c,.Search,"cold_ms","Blind rescan · ms","盲搜间隔 · ms",.Integer)
+    d.fill(c,.Search,"retry_ms","Retry interval · ms","重捕间隔 · ms",.Integer)
+    d.fill(c,.Search,"budget","PRNs per scan","每次搜索卫星数",.Integer)
+    d.fill(c,.Search,"parallel","Parallel acquisition","并行捕获",.Switch)
+    d.fill(c,.Tracking,"dll","Code loop gain / bandwidth","码环增益或带宽",.Decimal)
+    d.fill(c,.Tracking,"pll","Carrier gain / bandwidth","载波环增益或带宽",.Decimal)
+    d.fill(c,.Tracking,"pll_order","PLL order","锁相环阶数",.Integer)
+    d.fill(c,.Tracking,"coherent_ms","Coherent integration · ms","相干积分 · ms",.Integer)
+    d.fill(c,.Tracking,"spacing","Tap offset · chips","相关器间隔 · 码片",.Decimal)
+    d.fill(c,.Tracking,"confirm","Lock confirmation","锁定确认次数",.Integer)
+    d.fill(c,.Tracking,"loss","Loss threshold","失锁判据次数",.Integer)
+    d.fill(c,.Tracking,"min_lock","Minimum coherence","最低相干度",.Decimal)
+    d.fill(c,.Tracking,"min_power","Minimum power ratio","最小功率比",.Decimal)
+    d.fill(c,.Tracking,"tracking_cn0","Tracking C/N₀ · dB-Hz","跟踪 C/N₀ · dB-Hz",.Decimal)
+    d.fill(c,.Tracking,"cn0_window","C/N₀ window","C/N₀ 窗口",.Integer)
+    d.fill(c,.Tracking,"alpha","Smoothing α","平滑系数 α",.Decimal)
+    d.fill(c,.Tracking,"sync_start_ms","Sync delay · ms","同步延迟 · ms",.Integer)
+    d.fill(c,.Tracking,"aiding","Carrier aiding","载波辅助",.Switch)
+    d.fill(c,.Tracking,"parallel_tracking","Parallel tracking","并行跟踪",.Switch)
+    d.fill(c,.Position,"reference_week","GPS reference week","GPS 参考周",.Week)
+    d.fill(c,.Position,"recording_date","Recording date · YYYY-MM-DD","录制日期 · YYYY-MM-DD",.Text)
+    d.fill(c,.Position,"approximate","Prior · latitude, longitude, m","初始纬度、经度、高程 m",.Coordinates)
+    d.fill(c,.Position,"resolve_ms","Resolve integer milliseconds","解算整毫秒模糊度",.Switch)
+    d.fill(c,.Position,"min_sv","Minimum satellites","最少卫星数",.Integer)
+    d.fill(c,.Position,"min_cn0","Range C/N₀ · dB-Hz","测距 C/N₀ · dB-Hz",.Decimal)
+    d.fill(c,.Position,"elevation","Elevation mask · °","高度角截止 · °",.Decimal)
+    d.fill(c,.Position,"max_residual","Range residual limit · m","伪距残差上限 · m",.Decimal)
+    d.fill(c,.Position,"max_velocity_residual","Velocity residual limit · m/s","速度残差上限 · m/s",.Decimal)
+    d.fill(c,.Position,"raim","RAIM exclusion","RAIM 排除",.Switch)
+    d.fill(c,.Position,"mean_doppler","Mean Doppler","平均多普勒",.Switch)
+    d.fill(c,.Position,"ionosphere","Ionosphere","电离层改正",.Switch)
+    d.fill(c,.Position,"troposphere","Troposphere","对流层改正",.Switch)
+    d.fill(c,.Position,"hatch","Hatch smoothing","Hatch 平滑",.Switch)
+    d.fill(c,.Position,"hatch_window","Hatch window","平滑窗口",.Integer)
+    d.fill(c,.Position,"kalman","Kalman filter","卡尔曼滤波",.Switch)
+    d.fill(c,.Diagnostics,"chunk_ms","Read block · ms","读取块长 · ms",.Integer)
+    d.fill(c,.Diagnostics,"grid_width","Acquisition grid · columns","捕获网格列数",.Integer)
+    d.fill(c,.Diagnostics,"spectrum","Save FFT spectrum","保存频谱",.Switch)
+    d.fill(c,.Diagnostics,"profile","Measure correlation profile","测量相关剖面",.Switch)
+    d.fill(c,.Diagnostics,"profile_radius","Profile radius · chips","剖面半径 · 码片",.Decimal)
+    d.fill(c,.Diagnostics,"profile_step","Profile step · chips","剖面步长 · 码片",.Decimal)
+    move d
+}
+
+pub fn Draft.visible(d: Draft, x: Field) -> bool {
+    let f = d.family
+    if d.example.is_some() && x.id is "file" | "layout" | "family" | "nav_file" | "discover_nav" | "nav_environment" | "approximate" { return false }
+    match x.id {
+        "policy" => f == .L5, "preview" => f == .L2C,
+        "recording_date" => f == .L1Ca && d.mode == .Date,
+        "reference_week" => f == .L1Ca && d.mode == .Manual,
+        "resolve_ms" => f == .L1Ca && d.example.is_none(),
+        "nav_file" | "discover_nav" | "nav_environment" | "approximate" | "sync_start_ms" | "coherent_ms" | "pll_order" => f == .L1Ca,
+        "min_power" | "tracking_cn0" => f != .L1Ca,
+        "hatch_window" => f != .L1C && f != .B1I,
+        _ => true,
+    }
+}
+
+pub fn numeric(value: str) -> f64 fails { receiver.Error } {
+    let x = std.num.parse_f64(value.trim()) ?? std.f64.NAN
+    if !x.is_finite() { fail .Invalid("Invalid number · $value") }
+    x
+}
+
+priv fn Field.encoded(f: Field, family: radio.Family) -> str fails { receiver.Error } {
+    let v = f.value.trim()
+    match f.kind {
+        .Integer => {
+            let n = std.num.parse_u64(v) catch { _ => fail .Invalid("${f.en} · ${f.zh}") }
+            "$n"
+        },
+        .Decimal => std.json.encode(numeric(v)?),
+        .Week => {
+            let week = std.num.parse_i64(v) catch { _ => fail .Invalid("Invalid GPS reference week") }
+            if week < 0 || week > 65535 { fail .Invalid("Invalid GPS reference week") }
+            "$week"
+        },
+        .Coordinates => {
+            let point: Vec<f64> = []
+            if !v.is_empty() { for part in v.split(",") { point.push(numeric(part)?) } }
+            std.json.encode(point)
+        },
+        .Prns => std.json.encode(parse_prns(v,family)?),
+        .Switch => if v.is_empty() && f.id is "discover_nav" | "nav_environment" | "resolve_ms" { "null" } else if v == "true" { "true" } else { "false" },
+        _ => std.json.encode(f.value),
+    }
+}
+
+pub fn Draft.config(d: Draft) -> receiver.Config fails { receiver.Error } {
+    let out = std.text.Builder.new()
+    out.push_byte(123)
+    for j in 0..d.fields.len() {
+        let field = d.fields[j]
+        if field.id is "recording_date" | "reference_week" && !d.visible(field) { continue }
+        if j > 0 { out.push_byte(44) }
+        if field.id == "recording_date" {
+            let value = field.value.trim()
+            if navigation.from_date(value).is_none() { fail .Invalid("Invalid recording date (YYYY-MM-DD)") }
+            out.push_str("\"recording_date\":${std.json.encode(value)}")
+        } else { out.push_str("\"${field.id}\":${field.encoded(d.family)?}") }
+    }
+    out.push_byte(125)
+    let c = std.json.decode<receiver.Config>(out.finish()) catch { _ => fail .Invalid("Invalid receiver settings") }
+    c.example = d.example
+    if c.automatic() { c.recording_time = d.detected }
+    move c
+}
+
+pub fn guess_family(path: str, fallback: radio.Family) -> radio.Family {
+    let base = std.text.ascii_upper_str(std.path.file_name_in(std.path.host_flavor(),path) ?? "")
+    if base.contains("B1I") { return .B1I }
+    if base.contains("L2C") { return .L2C }
+    if base.contains("L5") { return .L5 }
+    if base.contains("L1CA") || base.contains("L1C(A)") || base.contains("L1_C_A") { return .L1Ca }
+    if base.contains("L1C") { return .L1C }
+    fallback
+}
+
+// New desktop analyses follow the Rune preference for nearby navigation.
+// Previously saved jobs and command-line runs retain their explicit settings.
+pub fn desktop_defaults(family: radio.Family) -> receiver.Config {
+    let config = receiver.defaults(family)
+    if family == .L1Ca { config.discover_nav = .Some(true); config.rate = 4000000; config.layout = .IQ16 }
+    move config
+}
+
+pub fn draft_for(file: str, family: radio.Family) -> Draft {
+    let config = desktop_defaults(family)
+    config.file = file.clone()
+    if receiver.is_packed(file) { config.layout = .LS4 }
+    let d = Draft.new(config)
+    d.detect_band = true
+    move d
+}
+
+pub fn Draft.found(mut d: Draft, info: receiver.Recording) {
+    if d.detect_band {
+        let config = desktop_defaults(info.family(d.family))
+        config.file = d.read("file")
+        info.apply(mut config)
+        let next = Draft.new(config)
+        for x in d.fields { if x.touched { next.edit(x.id,x.value) } }
+        next.section = d.section; next.mode = d.mode; next.modified = d.modified
+        d = move next
+    }
+    d.recording = .Some(info)
+    d.detected = if d.family == .L1Ca { info.stamp } else { .None }
+    d.check()
+}
+
+// Switching systems can hide a partially entered date. Only the active
+// C/A mode is submitted, and auto mode always reads the current recording.
+pub fn Draft.change_family(mut d: Draft, family: radio.Family) {
+    if family == d.family || d.example.is_some() { return }
+    let config = desktop_defaults(family)
+    config.file = d.read("file")
+    let info = d.recording ?? receiver.Recording {}
+    info.apply(mut config)
+    let next = Draft.new(config)
+    next.recording = d.recording
+    if !config.file.is_empty() && info.labsat.is_none() && info.legacy.is_none() {
+        for id in ["layout","rate","intermediate"] { next.edit(id,d.read(id)) }
+    }
+    next.mode = d.mode
+    next.edit("recording_date",d.read("recording_date"))
+    next.edit("reference_week",d.read("reference_week"))
+    next.check()
+    d = move next
+}
+
+test "week modes ignore inactive text and never resolve an invalid date through a stale value" {
+    let d = Draft.new(receiver.defaults(.L1Ca))
+    d.detected = receiver.parse_time("UTC_LOCK_TIME=2026-09-07 08:12:48")
+    d.edit("reference_week","1999"); d.edit("recording_date","2026-02-29")
+    assert d.config()?.reference() == .Some(2435)
+    d.mode = .Manual
+    assert d.config()?.reference() == .Some(1999) && d.config()?.recording_time.is_none()
+    d.mode = .Date
+    assert (try d.config()) is .Err(_)
+    d.edit("recording_date","2026-07-01")
+    let c = d.config()?
+    assert c.reference() == .Some(2425) && c.reference_week.is_none() && c.recording_time.is_none()
+    assert Draft.new(c).config()? == c
+    d.mode = .Auto
+    assert d.config()?.reference() == .Some(2435)
+}
+
+pub fn Draft.check(mut d: Draft) {
+    d.samples = 0
+    let config = d.config() catch { e => { d.warning = library.explain(e); return } }
+    if d.recording.is_none() && d.example.is_none() { d.warning = config.validation(); return }
+    let info = d.recording ?? receiver.Recording {}
+    let n = info.samples(config) catch { e => { d.warning = library.explain(e); return } }
+    d.samples = n
+    d.warning = ""
+}
+
+test "all five draft schemas round trip Unicode paths and every receiver setting" {
+    for family in [radio.Family.L1Ca,.L1C,.B1I,.L2C,.L5] {
+        let config = receiver.defaults(family)
+        config.file = "任务夹/7\".iq"
+        config.prns = [1,2,3,4]
+        let d = Draft.new(config)
+        assert d.config()? == config
+        d.edit("rate","invalid")
+        assert (try d.config()) is .Err(_)
+        assert d.read("rate") == "invalid"
+    }
+}
+
+test "draft PRN lists preserve constellation identity before conversion to numeric settings" {
+    for family in [radio.Family.L1Ca,.L1C,.L2C,.L5,.B1I] {
+        let d = Draft.new(receiver.defaults(family))
+        let bds = family == .B1I
+        d.edit("prns",if bds { " c01, 7, C63 " } else { " g01, 7, G32 " })
+        assert d.config()?.prns == [1u64,7,family.limit()]
+        for invalid in ["0","1,,2","2,2","1,*","G03,C05",if bds { "g01" } else { "c01" },"${family.limit()+1}"] {
+            d.edit("prns",invalid)
+            assert (try d.config()) is .Err(_) && d.read("prns") == invalid
+        }
+        for all in [""," * "] { d.edit("prns",all); assert d.config()?.prns.is_empty() }
+    }
+}
+
+test "simulated sources keep their identities across the draft and preset boundary" {
+    for kind in [receiver.Example.Demo,.Reference,.Zero] {
+        let c = receiver.example_config(kind)
+        let d = Draft.new(c)
+        assert d.config()? == c && c.validation().is_empty()
+        let input = d.fields[0]
+        assert input.id == "file" && !d.visible(input)
+        d.edit("file","real.iq")
+        assert !d.config()?.validation().is_empty()
+    }
+}

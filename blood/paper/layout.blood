@@ -1,0 +1,128 @@
+namespace paper
+
+priv const INK: u32 = 0x192d38
+priv const AXIS: u32 = 0x465864
+priv const GRID: u32 = 0xd9e2e5
+
+priv fn tick(b: analysis.Bounds, t: f64) -> str {
+    let places = 0u64; let step = b.span()/6.0
+    while step < 4.0 && places < 12 { step *= 10.0; places += 1 }
+    let v = b.at(t)
+    if v.abs() > 1e15 || b.span() < 1e-11 { return "$v" }
+    let s = analysis.decimal(v,places)
+    if s.starts_with("-") && (std.num.parse_f64(s) ?? 1.0) == 0.0 { return s[1..].clone() }
+    s
+}
+
+priv fn axes(mut c: Canvas, f: Frame, font: Font, h: Header) {
+    let b = f.box; let s = f.scale; let w = b.right-b.left; let height = b.bottom-b.top
+    let grid = h.style.grid && !is_heat(h)
+    if grid { start_ink(mut c,GRID,0.8*s) }
+    for i in 0..7u64 {
+        let t = i.to_f64()/6.0; let x = b.left+w*t; let y = b.bottom-height*t
+        if grid {
+            segment(mut c,Point { x, y: b.top },Point { x, y: b.bottom },GRID,0.8*s)
+            segment(mut c,Point { x: b.left, y },Point { x: b.right, y },GRID,0.8*s)
+        }
+    }
+    if grid { end_ink(mut c) }
+    let width = 1.15*s
+    start_ink(mut c,AXIS,width)
+    segment(mut c,Point { x: b.left, y: b.top },Point { x: b.left, y: b.bottom },AXIS,width)
+    segment(mut c,Point { x: b.left, y: b.bottom },Point { x: b.right, y: b.bottom },AXIS,width)
+    for i in 0..7u64 {
+        let t = i.to_f64()/6.0; let x = b.left+w*t; let y = b.bottom-height*t
+        segment(mut c,Point { x, y: b.bottom },Point { x, y: b.bottom+6.0*s },AXIS,width)
+        segment(mut c,Point { x: b.left-6.0*s, y },Point { x: b.left, y },AXIS,width)
+    }
+    end_ink(mut c)
+    for i in 0..7u64 {
+        let t = i.to_f64()/6.0; let x = b.left+w*t; let y = b.bottom-height*t
+        label(mut c,font,tick(f.area.x,t),x,b.bottom+29.0*s,16.5*s,AXIS,0.5,false,(w/6.5).min(123.0*s))
+        label(mut c,font,tick(f.area.y,t),b.left-12.0*s,y+5.8*s,16.5*s,AXIS,1.0,false,87.0*s)
+    }
+    label(mut c,font,h.x_label,b.left+w*0.5,b.bottom+65.0*s,19.0*s,INK,0.5,false,w)
+    label(mut c,font,h.y_label,28.0*s,b.top+height*0.5,19.0*s,INK,0.5,true,height)
+}
+
+priv fn legend(mut c: Canvas, f: Frame, font: Font, h: Header) {
+    let b = f.box; let s = f.scale; let width = b.right-b.left
+    let research = false; let generated = false; let legacy = false
+    for source in h.sources {
+        if source.research_only { research = true }
+        if source.declared_origin == .Synthetic { generated = true }
+    }
+    for origin in h.histories { if origin is .Some(v) && v.version == 1 { legacy = true } }
+    let notice = ""
+    if generated { notice = analysis.local(h.zh,"Simulated","仿真") }
+    if research {
+        if !notice.is_empty() { notice = "$notice  /  " }
+        notice = "$notice${analysis.local(h.zh,"L5 offline research only","L5 仅限离线研究")}"
+    }
+    if legacy { notice = "$notice  /  ${analysis.local(h.zh,"V01 no checksums","V01 无校验和")}" }
+    if h.prn is .Some(prn) { notice = "PRN $prn    $notice" }
+    let scatter = h.diagnostic is .Some(selection) && selection.plot == .PromptIQ
+    let title = if h.equal && !scatter { analysis.local(h.zh,"Horizontal trajectory","平面轨迹") } else { h.title.clone() }
+    label(mut c,font,title,b.left,34.0*s,25.0*s,INK,0.0,false,0.59*width)
+    label(mut c,font,notice,b.right,33.0*s,15.0*s,if h.style.mono { INK } else { 0x9b3d10 },1.0,false,0.39*width)
+    let notes = if h.window is .Some(interval) { "${h.notes}   ·   ${interval.caption()}" } else { h.notes.clone() }
+    label(mut c,font,notes,b.left,58.0*s,15.0*s,AXIS,0.0,false,width)
+    let n = 0u64
+    for i in 0..h.curves.len() {
+        let curve = h.curves[i]
+        if curve.input { continue }
+        let cell = width/f.columns.to_f64()
+        let x = b.left+(n%f.columns).to_f64()*cell; let y = (83.0+28.0*(n/f.columns).to_f64())*s
+        let inset = 0.0f64
+        if !is_heat(h) {
+            let p = pen(i,h.style,s)
+            if scatter { p.width *= 2.2 }
+            start_ink(mut c,p.color,p.width)
+            if scatter {
+                for j in 0..3u64 {
+                    let u = x+(4.0+13.0*j.to_f64())*s
+                    draw_segment(mut c,mut p,Point { x: u, y: y-5.0*s },Point { x: u+0.01, y: y-5.0*s })
+                }
+            } else { draw_segment(mut c,mut p,Point { x, y: y-5.0*s },Point { x: x+35.0*s, y: y-5.0*s }) }
+            end_ink(mut c); inset = 43.0*s
+        }
+        label(mut c,font,curve.label,x+inset,y,15.5*s,INK,0.0,false,cell-inset-9.0*s)
+        n += 1
+    }
+}
+
+priv fn color_bar(mut c: Canvas, f: Frame, font: Font, h: Header) {
+    let b = f.box; let s = f.scale; let height = b.bottom-b.top
+    let left = b.right+23.0*s; let right = left+20.0*s
+    let range = temperature(h)
+    for j in 0..192u64 {
+        let t = j.to_f64()/192.0
+        let rect = Rect { left, right, bottom: b.bottom-height*t, top: b.bottom-height*(t+1.0/192.0) }
+        rectangle(mut c,rect,thermal(t,h.style.mono))
+    }
+    let linear = h.grid is .Some(g) && g.linear
+    for j in 0..5u64 {
+        let t = j.to_f64()/4.0
+        label(mut c,font,analysis.decimal(range.at(t),if linear { 2 } else { 1 }),right+9.0*s,b.bottom-height*t+5.0*s,15.0*s,INK,0.0,false,74.0*s)
+    }
+    let unit = if h.spectrum is .Some(spec) { spec.unit.clone() } else if linear { "P/Pmax" } else { "dB" }
+    label(mut c,font,unit,left,b.top-18.0*s,15.0*s,AXIS)
+}
+
+priv fn draw(doc: Document, series: [Vec<analysis.Datum>], kind: Format, fd: std.os.Fd, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Fs } fails { receiver.Error } {
+    let f = frame(doc,series,cancel)?
+    if cancel.load(.Acquire) { fail .Cancelled }
+    let font = load_font()?
+    let c = begin_canvas(doc.head,kind)
+    legend(mut c,f,font,doc.head)
+    axes(mut c,f,font,doc.head)
+    if is_heat(doc.head) { color_bar(mut c,f,font,doc.head) }
+    flush_canvas(mut c,fd)?
+    let total = draw_rows(mut c,doc,series,f,fd,cancel)?
+    if total == 0 {
+        let b = f.box; let msg = analysis.local(doc.head.zh,"No observations in the selected interval","所选区间无观测")
+        label(mut c,font,msg,(b.left+b.right)*0.5,(b.top+b.bottom)*0.5,19.0*f.scale,AXIS,0.5)
+    }
+    finish_canvas(mut c,fd,cancel)?
+}

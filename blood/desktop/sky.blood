@@ -1,0 +1,237 @@
+namespace gnsscope
+
+@derive(Copy)
+pub struct SkyPlot { cx: f32, cy: f32, radius: f32 }
+
+pub fn SkyPlot.new(w: f32, h: f32) -> SkyPlot {
+    SkyPlot { cx: w*0.5, cy: h*0.5, radius: (w.min(h)*0.5-22.0).max(24.0) }
+}
+
+pub fn SkyPlot.project(g: SkyPlot, d: library.Direction) -> Vertex {
+    let r = g.radius*(1.0-d.el/(navigation.PI*0.5)).to_f32()
+    let (s,c) = d.az.sin_cos()
+    Vertex { x: g.cx+r*s.to_f32(), y: g.cy-r*c.to_f32() }
+}
+
+@derive(Copy)
+pub struct SkyPoint { prn: u64, at: Vertex, used: bool, label: Option<ui.Rect> = .None }
+
+priv fn clear_space(occupied: [ui.Rect], box: ui.Rect) -> bool {
+    for q in occupied {
+        if box.x < q.x+q.w && q.x < box.x+box.w && box.y < q.y+q.h && q.y < box.y+box.h { return false }
+    }
+    true
+}
+
+priv fn SkyPlot.compass(g: SkyPlot) -> [ui.Rect; 4] {
+    let dx = g.cx-9.0
+    let dy = g.cy-8.0
+    let offset = g.radius+13.0
+    [ui.Rect { x: dx, y: dy-offset, w: 18.0, h: 16.0 }, ui.Rect { x: dx, y: dy+offset, w: 18.0, h: 16.0 },
+        ui.Rect { x: dx-offset, y: dy, w: 18.0, h: 16.0 }, ui.Rect { x: dx+offset, y: dy, w: 18.0, h: 16.0 }]
+}
+
+priv fn SkyPlot.place(g: SkyPlot, at: Vertex, gap: f32, occupied: [ui.Rect]) -> Option<ui.Rect> {
+    // A selected marker's halo can also cover a different satellite at
+    // the same bearing. Search outside it and use a second column in dense
+    // groups. Separate consecutive rows by more than the full text height.
+    for offset in [gap,36.0f32,63.0] {
+        for vertical in [0.0f32,-18.0,18.0,-36.0,36.0,-54.0,54.0] {
+            for right in [at.x >= g.cx,at.x < g.cx] {
+                let x = if right { at.x+offset } else { at.x-offset-25.0 }
+                let y = (at.y-8.0+vertical).clamp(1.0,2.0*g.cy-17.0)
+                let b = ui.Rect { x, y, w: 25.0, h: 16.0 }
+                if x >= 1.0 && x+b.w < g.cx*2.0 && clear_space(occupied,b) { return .Some(b) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn SkyPlot.points(g: SkyPlot, rows: [receiver.Row], selected: u64) -> Vec<SkyPoint> {
+    let points: Vec<SkyPoint> = []
+    let occupied: Vec<ui.Rect> = []
+    for box in g.compass() { occupied.push(box) }
+    for r in rows {
+        let .Some(d) = library.direction(r) else { continue }
+        let at = g.project(d)
+        let pad = if r.prn == selected { 9.0f32 } else { 5.5f32 }
+        occupied.push(ui.Rect { x: at.x-pad, y: at.y-pad, w: 2.0*pad, h: 2.0*pad })
+        points.push(SkyPoint { prn: r.prn, at, used: r.used })
+    }
+    // Give the selected satellite first choice of space, then draw it last.
+    for focus in [true,false] {
+        for j in 0..points.len() {
+            if (points[j].prn == selected) != focus { continue }
+            let tag = g.place(points[j].at,if focus { 10.0 } else { 7.0 },occupied)
+            points[j].label = tag
+            if tag is .Some(b) { occupied.push(b) }
+        }
+    }
+    move points
+}
+
+priv fn sky_hit(points: [SkyPoint], x: f32, y: f32, selected: u64) -> u64 {
+    let prn = 0u64
+    let best = 225.0f32
+    for pt in points {
+        if pt.label is .Some(b) && x >= b.x && x < b.x+b.w && y >= b.y && y < b.y+b.h { return pt.prn }
+        let dx = pt.at.x-x
+        let dy = pt.at.y-y
+        let dist = dx*dx+dy*dy
+        if dist < best || (dist == best && (prn == 0 || pt.prn == selected)) { prn = pt.prn; best = dist }
+    }
+    prn
+}
+
+priv fn ring(mut mesh: Vec<ui.engine.TriInst>, cx: f32, cy: f32, radius: f32, color: ui.Color) {
+    let x = cx+radius
+    let y = cy
+    for j in 1..=96u64 {
+        let (s,c) = (j.to_f64()*radio.TAU/96.0).sin_cos()
+        let a = cx+c.to_f32()*radius
+        let b = cy+s.to_f32()*radius
+        edge(mut mesh,x,y,a,b,color,1.0); x = a; y = b
+    }
+}
+
+@derive(Copy)
+priv struct Trail { tick: u64, part: radio.Part, segment: u64, point: Vertex }
+
+// Tracking snapshots between PVT epochs do not break a path. A PVT epoch
+// without geometry does, as does a change of tracking segment or component.
+priv fn SkyPlot.paths(g: SkyPlot, k: Ink, marks: [library.Mark], at: u64, selected: u64,
+    mut mesh: Vec<ui.engine.TriInst>) {
+    let last: [Option<Trail>; 64] = [.None; 64]
+    let tick = 0u64
+    let overlay: Vec<ui.engine.TriInst> = []
+    for i in 0..marks.len() {
+        if marks[i].pvt_due == .Some(false) { continue }
+        tick += 1
+        let .Some(directions) = marks[i].sky else { continue }
+        for d in directions {
+            let j = d.prn
+            if j == 0 || j >= 64 { continue }
+            let p = g.project(d)
+            if last[j] is .Some(prev) && prev.tick+1 == tick && prev.part == d.part && prev.segment == d.segment {
+                let q = prev.point
+                // Keep sub-pixel motion without emitting duplicate segments.
+                if i != at && (p.x-q.x).abs() < 0.3 && (p.y-q.y).abs() < 0.3 {
+                    last[j] = .Some(Trail { tick, ..prev }); continue
+                }
+                if j == selected {
+                    edge(mut overlay,q.x,q.y,p.x,p.y,k.series(j).with_alpha(if i > at { 0.42 } else { 0.93 }),1.9)
+                } else {
+                    edge(mut mesh,q.x,q.y,p.x,p.y,k.series(j).with_alpha(if i > at { 0.20 } else { 0.52 }),1.2)
+                }
+            }
+            last[j] = .Some(Trail { tick, part: d.part, segment: d.segment, point: p })
+        }
+    }
+    mesh.append_move(move overlay)
+}
+
+pub fn sky_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, f: radio.Family, w: f32, h: f32) {
+    let g = SkyPlot.new(w,h)
+    let selected = a.location.panes.at(side).prn
+    let points = g.points(a.current.rows,selected)
+    let style = v.style(ui.Style { bg: .Some(k.field), radius: 6.0, clip_children: true })
+    v.stack("sky",ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
+        let mesh: Vec<ui.engine.TriInst> = []
+        for j in 1..=6u64 {
+            if j%2 == 0 || g.radius > 92.0 {
+                ring(mut mesh,g.cx,g.cy,g.radius*j.to_f32()/6.0,if j%2 == 0 { k.line } else { k.line.with_alpha(0.45) })
+            }
+        }
+        for j in 0..36u64 {
+            let (s,c) = (j.to_f64()*radio.TAU/36.0).sin_cos()
+            let x = c.to_f32(); let y = s.to_f32()
+            let inside = if j%3 == 0 { 0.0f32 } else { g.radius-2.0 }
+            edge(mut mesh,g.cx+inside*x,g.cy+inside*y,g.cx+g.radius*x,g.cy+g.radius*y,k.line.with_alpha(0.8),1.0)
+        }
+        g.paths(k,a.file.marks,a.location.epoch,selected,mut mesh)
+        for pt in points {
+            if pt.label is .Some(b) && ((b.y+8.0-pt.at.y).abs() > 15.0 || (b.x+12.5-pt.at.x).abs() > 24.0) {
+                edge(mut mesh,pt.at.x,pt.at.y,if b.x > pt.at.x { b.x } else { b.x+b.w },b.y+8.0,k.series(pt.prn).with_alpha(0.60),0.8)
+            }
+        }
+        // The UI batches geometry after rectangles in each node. Keep the
+        // graticule on a separate layer so it cannot cross a label or dot.
+        v.col("grid",ui.Box { w: fixed(w), h: fixed(h) }) { mut v => v.tris(mesh) }
+        v.col("markers",ui.Box { w: fixed(w), h: fixed(h) }) { mut v => sky_markers(mut v,g,k,f,points,selected) }
+    }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+        if e.kind is .Down { button: .Left, .. } {
+            let prn = sky_hit(points,e.x,e.y,selected)
+            if prn == 0 && selected == 0 { return .Take }
+            return .Send(.Satellite(side,if prn == selected { 0 } else { prn }))
+        }
+        .Pass
+    }
+    v.describe_label(k.t("Sky plot · select a satellite or its label · filled markers are used in the fix","天空图 · 点击卫星或编号选星 · 实心为入解卫星"))
+}
+
+priv fn sky_markers(mut v: ui.View<Msg>, g: SkyPlot, k: Ink, f: radio.Family, points: [SkyPoint], selected: u64) {
+    let compass = g.compass()
+    let names = ["N","S","W","E"]
+    for j in 0..4u64 {
+        let b = compass[j]
+        text_at(mut v,names[j],b.x,b.y,b.w,if j == 0 { k.accent } else { k.faint },11.0,.Center)
+    }
+    for focus in [false,true] {
+        for pt in points {
+            if (pt.prn == selected) != focus { continue }
+            let color = k.series(pt.prn)
+            let x = pt.at.x; let y = pt.at.y
+            if focus { bar(mut v,x-9.0,y-9.0,18.0,18.0,color.with_alpha(0.3),9.0) }
+            let radius = if focus { 5.2f32 } else { 4.2f32 }
+            bar(mut v,x-radius,y-radius,2.0*radius,2.0*radius,color,radius)
+            if !pt.used { bar(mut v,x-2.6,y-2.6,5.2,5.2,k.field,2.6) }
+            if pt.label is .Some(b) {
+                bar(mut v,b.x,b.y,b.w,b.h,k.field.with_alpha(0.84),3.0)
+                text_at(mut v,f.sv(pt.prn),b.x,b.y,b.w,color,11.0,.Center)
+            }
+        }
+    }
+}
+
+test "sky markers exclude invalid geometry and labels resolve overlapping satellites" {
+    let g = SkyPlot.new(214.0,203.0)
+    let rows: Vec<receiver.Row> = []
+    for prn in 1..=11u64 {
+        let el = if prn == 1 { 0.0 } else if prn == 2 { navigation.PI*0.5 } else if prn == 10 { -0.02 } else { 0.5 }
+        let state: receiver.State = if prn == 11 { .Weak } else { .Locked }
+        rows.push(receiver.Row { prn, az: .Some(0.0), el: .Some(el), data: receiver.Component { key: radio.Key { prn, part: .Ca }, state } })
+    }
+    let p = g.points(rows,8)
+    assert p.len() == 9 && p[0].at == Vertex { x: g.cx, y: g.cy-g.radius } && p[1].at == Vertex { x: g.cx, y: g.cy }
+    assert sky_hit(p,p[2].at.x,p[2].at.y,8) == 8 && sky_hit(p,1.0,1.0,8) == 0
+    let occupied = g.compass().to_vec()
+    for mark in p {
+        let .Some(b) = mark.label else { assert false; continue }
+        assert clear_space(occupied,b) && b.x >= 0.0 && b.y >= 0.0 && b.x+b.w < 214.0 && b.y+b.h < 203.0
+        assert sky_hit(p,b.x+2.0,b.y+4.0,8) == mark.prn
+        occupied.push(b)
+    }
+}
+
+test "sky paths cross tracking snapshots but never cross missing PVT, a reacquisition or a change of component" {
+    let g = SkyPlot.new(260.0,260.0)
+    let marks: Vec<library.Mark> = []
+    for i in 0..8u64 {
+        let m = library.mark(receiver.Epoch { sample: i+1, total: 8 })
+        if i == 1 { m.pvt_due = .Some(false) }
+        else if i != 3 {
+            let d = library.Direction { prn: 4, part: if i >= 6 { .Cp } else { .Cd }, segment: if i >= 5 { 2 } else { 1 },
+                az: i.to_f64()*0.1, el: 0.5 }
+            m.sky = .Some([d])
+        }
+        marks.push(move m)
+    }
+    for selected in [0u64,4] {
+        let mesh: Vec<ui.engine.TriInst> = []
+        g.paths(colors(Preferences {}),marks,4,selected,mut mesh)
+        // Only 0→2 and 6→7 are connected. Each edge uses two triangles.
+        assert mesh.len() == 4
+    }
+}

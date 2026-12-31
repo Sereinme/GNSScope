@@ -1,0 +1,53 @@
+namespace history
+
+test "portable receiver settings retain every field and never carry an automatic time or a filename" {
+    for family in [radio.Family.L1Ca,.L2C,.L5,.L1C,.B1I] {
+        let c = receiver.defaults(family)
+        c.file = "not-portable-测试.iq"; c.prns = [1,5]; c.chunk_ms = 53; c.grid_width = 7
+        if family == .L1Ca { c.recording_time = receiver.parse_time("UTC=2026-09-07T01:02:03Z"); c.resolve_ms = .Some(true) }
+        if family == .L5 { c.policy = .Research }
+        let json = preset_text(c,false)?
+        assert !json.contains("not-portable") && !json.contains("recording_time")
+        c.file = ""; c.recording_time = .None
+        assert parse_preset(json)? == c
+        assert (try parse_preset(json.replace("grid_width","grid_native_width"))) is .Err(_)
+        assert (try parse_preset(json.replace("receiver.v1","receiver.v2"))) is .Err(_)
+        assert (try preset_text(c,true)) is .Err(_)
+    }
+}
+
+test "Rune settings defaults, dates and automatic time provenance stay distinct" {
+    let s = parse_preset("{\"version\":1,\"int16\":false,\"receiver\":{}}")?
+    assert s.rate == 4000000 && s.layout == .IQ8 && s.prns == [1u64] && s.duration_ms == 40 && s.step_hz == 500.0
+    assert !s.hatch && !s.kalman && s.raim && s.discover_nav == .Some(true) && s.resolve_ms == .Some(false)
+    s.recording_date = "2026-07-01"; s.resolve_ms = .Some(true); s.approximate = [41.0,1.0,70.0]
+    assert parse_preset(preset_text(s,true)?)? == s
+    s.recording_date = ""; s.reference_week = .Some(0)
+    assert parse_preset(preset_text(s,true)?)? == s
+    for name in ["Utc","UtcLockTime"] {
+        let data = "{\"recording_time\":{\"$name\":\"2026-09-07T01:02:03.125\"}}"
+        let saved = config("\"Demo\"",data)?
+        assert saved.reference() == .Some(2435)
+        assert saved.recording_time is .Some(x) && (x.origin == .Lock) == (name == "UtcLockTime")
+        assert (try parse_preset("{\"version\":19,\"int16\":true,\"receiver\":$data}")) is .Err(_)
+    }
+    assert (try config("\"Demo\"","{\"gps_week_rollover_reference\":12,\"recording_time\":\"Conflict\"}")) is .Err(_)
+}
+
+test "Rune presets preserve branch-specific tracking, health, PRN masks and real inputs" {
+    for f in [radio.Family.B1I,.L1C,.L5,.L2C] {
+        let c = receiver.defaults(f)
+        c.layout = .Real16; c.rate = if f == .L5 { 61380000 } else { 10230000 }
+        c.intermediate = c.rate.to_f64()*0.25
+        c.tracking_cn0 = 12.0; c.cn0_window = 8; c.parallel = false
+        if c.component_bank() {
+            c.prns = [1,3,f.limit()]; c.dll = 0.21; c.pll = 0.78; c.min_lock = 0.4
+        } else {
+            if f == .L5 { c.policy = .L1Reference }
+            c.min_cn0 = 27.0; c.min_power = 7.5; c.min_sv = 5; c.max_velocity_residual = 0.45
+        }
+        assert parse_preset(preset_text(c,true)?)? == c
+        c.profile = true; c.profile_radius = 1.27
+        assert (try preset_text(c,true)) is .Err(_)
+    }
+}

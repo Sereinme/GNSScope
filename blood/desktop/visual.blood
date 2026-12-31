@@ -1,0 +1,120 @@
+namespace gnsscope
+
+@derive(Copy)
+pub struct Ink {
+    base: ui.Color, bar: ui.Color, panel: ui.Color, field: ui.Color, line: ui.Color,
+    text: ui.Color, muted: ui.Color, faint: ui.Color, hover: ui.Color, active: ui.Color,
+    accent: ui.Color, inverse: ui.Color, ok: ui.Color, amber: ui.Color, red: ui.Color, sky: ui.Color,
+    dark: bool, zh: bool,
+}
+
+pub fn rgb(code: u32) -> ui.Color { ui.Color.from_rgb(code,1.0) }
+
+pub fn colors(p: Preferences) -> Ink {
+    let dark = p.dark
+    let blue = p.classic
+    let accents: [u32; 5] = if dark { [0x51d3bc,0x78aeff,0xdfa6ff,0xf7b863,0xf590a1] } else { [0x007965,0x245eb9,0x8143af,0x995400,0xb53654] }
+    let accent = rgb(accents[p.accent%5])
+    let base = if dark { rgb(if blue { 0x101925 } else { 0x14171b }) } else { rgb(if blue { 0xf4f8fc } else { 0xfafafa }) }
+    let panel = if dark { rgb(if blue { 0x162436 } else { 0x1b1f24 }) } else { rgb(if blue { 0xeaf2fa } else { 0xf1f3f5 }) }
+    Ink {
+        dark, zh: p.zh, accent, base, panel,
+        bar: if dark { rgb(if blue { 0x17293e } else { 0x20242a }) } else { rgb(0xffffff) },
+        line: rgb(if dark { 0x333a42 } else { 0xd6dce2 }),
+        field: rgb(if dark { 0x101316 } else { 0xffffff }), text: rgb(if dark { 0xeff2f5 } else { 0x17232c }),
+        muted: rgb(if dark { 0xa7b1be } else { 0x4d5a68 }), faint: rgb(if dark { 0x8b97a6 } else { 0x616f7c }),
+        hover: rgb(if dark { 0x323942 } else { 0xe0e6ed }), active: ui.Color.mix_srgb(panel,accent,if dark { 0.19 } else { 0.12 }),
+        inverse: rgb(if dark { 0x0a2024 } else { 0xffffff }), ok: rgb(if dark { 0x6bdb99 } else { 0x157638 }),
+        amber: rgb(if dark { 0xf5bd68 } else { 0x985805 }), red: rgb(if dark { 0xff8284 } else { 0xac273c }),
+        sky: rgb(if dark { 0x81b8ff } else { 0x2a60b2 }),
+    }
+}
+
+pub fn Ink.t(k: Ink, en: str, cn: str) -> str { tr(k.zh,en,cn) }
+pub fn Ink.series(k: Ink, prn: u64) -> ui.Color {
+    let a: [u32; 10] = if k.dark { [0x69d4bf,0x78afff,0xf2ba6e,0xc6a0f8,0xe8859c,0x64c5e1,0x92cd79,0xe88b63,0xa1a8ff,0xe4d875] }
+        else { [0x097866,0x365ac8,0x905400,0x733ba5,0xaf214e,0x006d9f,0x4b7416,0xa3410e,0x5948ae,0x7c6811] }
+    rgb(a[prn%10])
+}
+
+pub fn fixed(w: f32) -> ui.Sizing { .Fixed { pt: w.max(0.0) } }
+pub fn fmt(x: f64, d: u64) -> str { if x.is_finite() { std.text.fmt_f64_fixed(x,d) } else { "—" } }
+pub fn opt(x: Option<f64>, d: u64) -> str { if x is .Some(v) { fmt(v,d) } else { "—" } }
+pub fn show_val<T: std.Json>(x: Option<T>) -> str { if x is .Some(v) { library.name(v) } else { "—" } }
+
+pub fn font(size: f32, face: u8) -> ui.Font {
+    ui.Font { size_pt: size, face, explicit_face: true, tabular_digits: true }
+}
+
+pub fn paint(mut v: ui.View<Msg>, bg: ui.Color) -> ui.StyleId { v.style(ui.Style { bg: .Some(bg), clip_children: true }) }
+pub fn box_style(mut v: ui.View<Msg>, bg: ui.Color, line: ui.Color, r: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(bg), border: .Some(line), border_w: 1.0, radius: r, clip_children: true })
+}
+
+pub fn label(mut v: ui.View<Msg>, text: str, color: ui.Color, size: f32, face: u8 = ui.FACE_REGULAR) {
+    let style = v.style(ui.Style { font: font(size,face), color: .Some(color) })
+    v.label_styled(text,style)
+}
+
+pub fn cell(mut v: ui.View<Msg>, key: str, value: str, w: ui.Sizing, color: ui.Color,
+    size: f32 = 12.0, face: u8 = ui.FACE_REGULAR, align: ui.TextAlign = .Left) {
+    let style = v.style(ui.Style { font: font(size,face), text_align: .Some(align), color: .Some(color), clip_children: true })
+    v.text_box(key,value,w,fixed(size+7.0),style)
+}
+
+pub fn line(mut v: ui.View<Msg>, k: Ink, key: str, vertical: bool = false) {
+    let style = paint(mut v,k.line)
+    v.rect(key,ui.Box { style, w: if vertical { fixed(1.0) } else { .Fill }, h: if vertical { .Fill } else { fixed(1.0) } })
+}
+
+@derive(Copy, Eq)
+pub enum Tone { Quiet, Normal, Selected, Primary, Danger }
+
+pub fn button(mut v: ui.View<Msg>, k: Ink, id: str, title: str, move msg: Msg, tone: Tone = .Quiet,
+    w: ui.Sizing = .Hug, h: f32 = 28.0, size: f32 = 12.0) {
+    let bg = match tone { .Quiet => ui.Color.clear(), .Selected => k.active, .Normal => k.bar, .Primary => k.accent, .Danger => k.red }
+    let ink = match tone { .Quiet => k.muted, .Selected => k.accent, .Normal => k.text, .Primary | .Danger => k.inverse }
+    let over = if tone == .Primary || tone == .Danger { ui.Color.mix_srgb(bg,k.text,0.12) } else { k.hover }
+    let style = v.style(ui.Style { bg: .Some(bg), color: .Some(ink), hover_bg: .Some(over), pressed_bg: .Some(over),
+        border: .Some(k.line), border_w: if tone == .Normal { 1.0 } else { 0.0 }, radius: 6.0, clip_children: true,
+        pad: ui.Insets.xy(7.0,((h-size*1.29)*0.5).max(0.0)), text_align: .Some(.Center), font: font(size,ui.FACE_MEDIUM) })
+    v.button_box(id,title,w,fixed(h),style,move msg)
+}
+
+pub fn chosen(on: bool) -> Tone { if on { .Selected } else { .Quiet } }
+pub fn field_style(mut v: ui.View<Msg>, k: Ink) -> ui.FieldSpec {
+    let style = v.style(ui.Style { bg: .Some(k.field), color: .Some(k.text), border: .Some(k.line), border_w: 1.0,
+        pressed_border: .Some(k.accent), radius: 5.0, pad: ui.Insets.xy(8.0,6.0), font: font(13.0,ui.FACE_REGULAR) })
+    ui.FieldSpec { style, h: fixed(30.0), font: .Some(font(13.0,ui.FACE_REGULAR)) }
+}
+
+pub fn logo(mut v: ui.View<Msg>, k: Ink, size: f32) {
+    v.canvas_static("dial",ui.Size.new(size,size)) { mut c =>
+        let q = ui.canvas.Pt { x: size*0.5, y: size*0.5 }
+        for i in 0..3u64 {
+            let r = (0.16+0.13*i.to_f32())*size
+            c.arc(q,r,-0.53,5.08,ui.canvas.StrokeStyle { ink: k.accent.with_alpha(1.0-i.to_f32()*0.19), width: size*0.052 })
+        }
+        c.line(q,ui.canvas.Pt { x: size*0.79, y: size*0.13 },ui.canvas.StrokeStyle { width: size*0.058, ink: k.accent })
+        c.arc(ui.canvas.Pt { x: size*0.79, y: size*0.13 },size*0.053,0.0,6.283185,ui.canvas.StrokeStyle { width: size*0.075, ink: k.amber })
+    }
+}
+
+pub fn draw(window: Window, s: Desk, mut v: ui.View<Msg>, mut plots: PlotCache) {
+    let k = colors(s.prefs)
+    if window == .Preferences { settings_view(mut v,s,k); return }
+    workbench(mut v,s,k,mut plots)
+    plots.trim()
+}
+
+// Keep the drawing scratch space separate from the read-only workbench
+// snapshot, including when the renderer asks for an extra hit-test pass.
+@inline
+pub fn window_step(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, update: |mut Desk,move Msg,mut ui.Cmds<Msg>| -> ()) -> bool from {}
+    needs { ui.WindowHost } {
+    let plots = std.mem.replace(mut s.plots,PlotCache {})
+    let ok = r.next(mut s,shell,|id,state,mut view| draw(id,state,mut view,mut plots),
+        |mut state,move message,mut commands| update(mut state,move message,mut commands))
+    s.plots = move plots
+    ok
+}

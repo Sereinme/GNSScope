@@ -1,0 +1,128 @@
+namespace history
+
+// These are the original decimal strings, including the digits used by
+// Rune's event writer. Reformatting an f64 here could lose evidence.
+priv fn decimal(v: std.json.DocNode, name: str) -> str fails { receiver.Error } {
+    if present(v,name) { text(v,name)? } else { "" }
+}
+
+// Advance only past an exact match, so even malformed UTF-8 boundaries in
+// the expected fields cannot turn a mismatched record into a bad slice.
+priv fn expect(payload: str, offset: u64, field_text: str, t: u64) -> u64 fails { receiver.Error } {
+    if !payload[offset..].starts_with(field_text) { fail .Archive("GPS-L5 events disagree with the epoch at sample $t") }
+    offset+field_text.len()
+}
+
+priv fn shared(v: std.json.DocNode, e: receiver.Epoch, payload: str, sealed: bool) -> u64 fails { receiver.Error } {
+    let t = e.sample
+    let found = e.candidates.selected.is_some()
+    let offset = expect(payload,0,"$t,epoch,${e.rows.len()},$found\n",t)?
+    let channels = array(v,"channels")?
+    for i in 0..e.rows.len() {
+        let row = e.rows[i]
+        let x = element(channels,i)?
+        let p = field(x,"pilot")?
+        let sample = decimal(x,"symbol_sample")?; let nh = uint(p,"nh20")?
+        let cn0 = decimal(x,"cn0_dbhz")?; let hz = decimal(x,"doppler_hz")?
+        let healthy = if row.health is .Some(h) { "$h" } else { "" }
+        let eph = flag(x,"ephemeris")?
+        let tx = ","
+        if row.transmit is .Some(time) {
+            let .Some(tow) = element(field(x,"transmit_time")?,1)?.as_str() else { fail .Archive("Invalid L5 code time") }
+            tx = "${time.week},$tow"
+        }
+        let metres = decimal(x,"pseudorange_m")?
+        offset = expect(payload,offset,"$t,channel,${row.prn},${row.data.segment},$sample,$nh,",t)?
+        // Rune's six-channel fixture writes a missing level as JSON null
+        // and f64::NAN in events. Keep Rune's exact V01 and tail checks.
+        if sealed && t < e.total && x.get("cn0_dbhz") is .Some(level) && level.is_null() && payload[offset..].starts_with("NaN,") {
+            cn0 = "NaN"
+        }
+        offset = expect(payload,offset,"$cn0,$hz,${row.symbols},${row.frames},$healthy,$eph,$tx,$metres\n",t)?
+    }
+    if found {
+        let fix = field(v,"solution")?
+        let xyz = array(fix,"ecef")?
+        offset = expect(payload,offset,"$t,fix,",t)?
+        for i in 0..3u64 {
+            let .Some(value) = element(xyz,i)?.as_str() else { fail .Archive("Invalid L5 solution") }
+            offset = expect(payload,offset,"$value,",t)?
+        }
+        let clock = text(fix,"clock_bias_s")?; let count = uint(fix,"n_sats")?; let rms = text(fix,"residual_rms_m")?
+        offset = expect(payload,offset,"$clock,$count,$rms\n",t)?
+    }
+    offset
+}
+
+priv fn integer(s: str) -> u64 fails { receiver.Error } {
+    std.num.parse_u64(s) catch { _ => fail .Archive("Invalid L5 event integer") }
+}
+
+priv fn numeric(s: str) -> f64 fails { receiver.Error } {
+    let n = std.num.parse_f64(s) ?? std.f64.NAN
+    if !n.is_finite() { fail .Archive("Invalid L5 event number") }
+    n
+}
+
+pub struct Log { segment: [u64; 33] = [0; 33], symbols: [u64; 33] = [0; 33] }
+
+priv fn Log.frame(log: Log, mut e: receiver.Epoch, start: f64, key: radio.Key, id: u64, tow: u64, bits: str) fails { receiver.Error } {
+    if bits.len() != 300 || start < 0.0 || start >= e.sample.to_f64() { fail .Archive("Invalid saved CNAV frame") }
+    let data = navigation.Bits {}
+    for i in 0..300u64 {
+        if bits.byte(i) != 48 && bits.byte(i) != 49 { fail .Archive("Non-binary CNAV frame") }
+        data.raw.push(bits.byte(i)-48)
+    }
+    if navigation.crc24(data.raw) != 0 || data.u(1,8) != 139 || data.u(9,6) != key.prn || data.u(15,6) != id || data.u(21,17)*6 != tow {
+        fail .Archive("CNAV bits disagree with the archived L5 frame")
+    }
+    let msg = navigation.Message { id, anchor: navigation.Anchor { index: log.symbols[key.prn], tow: tow.to_f64() } }
+    if id == 10 {
+        msg.week = .Some(data.u(39,13).to_i64())
+        msg.healthy = .Some(data.u(54,1) == 0)
+        msg.l1_healthy = .Some(data.u(52,1) == 0)
+    }
+    let seg = log.segment[key.prn]
+    e.frames.push(receiver.Frame { key, segment: seg, origin: start, end: e.sample, message: msg, bits: bits.clone(), publication_only: true })
+    e.events.push(receiver.Event { key: .Some(key), sample: e.sample, segment: seg, kind: .Message, message: .Some(msg) })
+}
+
+pub fn Log.events(mut log: Log, mut e: receiver.Epoch, c: receiver.Config, v: std.json.DocNode, bytes: [u8], sealed: bool) fails { receiver.Error } {
+    let payload = std.text.from_utf8_slice(bytes) catch { _ => fail .Archive("Invalid L5 event stream encoding") }
+    let offset = shared(v,e,payload,sealed)?
+    for line in payload[offset..].lines() {
+        if line.is_empty() { continue }
+        let a: Vec<str> = []
+        for cell in line.split(",") {
+            if a.len() >= 10 { fail .Archive("Invalid L5 event width") }
+            a.push(cell.clone())
+        }
+        if a.len() < 4 || integer(a[0])? != e.sample { fail .Archive("Unexpected GPS-L5 event publication") }
+        let p = integer(a[2])?
+        if p == 0 || p > 32 { fail .Archive("Invalid L5 event PRN") }
+        let data = radio.Key { part: .I5, prn: p }; let pilot = radio.Key { part: .Q5, prn: p }
+        if a[1] == "symbol" && a.len() == 6 {
+            let segment = integer(a[3])?
+            if segment != log.segment[p] { log.segment[p] = segment; log.symbols[p] = 0 }
+            let origin = numeric(a[4])?
+            if origin < 0.0 || origin >= e.sample.to_f64() { fail .Archive("Invalid L5 symbol time") }
+            e.symbols.push(receiver.Symbol { key: data, segment, index: log.symbols[p], origin, soft: numeric(a[5])? })
+            log.symbols[p] += 1
+        } else if a[1] == "frame" && a.len() == 7 {
+            log.frame(mut e,numeric(a[3])?,data,integer(a[4])?,integer(a[5])?,a[6])?
+        } else if a[1] == "lock" && a.len() == 5 {
+            log.segment[p] = integer(a[3])?; log.symbols[p] = 0
+            e.events.push(receiver.Event { kind: .Locked, key: .Some(pilot), segment: log.segment[p], sample: integer(a[4])? })
+        } else if a[1] == "loss" && a.len() == 4 {
+            e.events.push(receiver.Event { kind: .Loss, key: .Some(pilot), segment: log.segment[p], sample: integer(a[3])? })
+        } else if a[1] == "search" && a.len() == 7 {
+            let ratio = numeric(a[6])?; let sample = integer(a[3])?
+            e.peaks.push(radio.Peak { key: pilot, sample, lag: integer(a[4])?, frequency: numeric(a[5])?,
+                ratio, detected: ratio >= c.threshold, period: c.rate/1000 })
+        } else if a[1] == "prompt" && a.len() == 10 {
+            let _ = integer(a[3])?
+            if numeric(a[4])? < 0.0 || integer(a[5])? >= 20 { fail .Archive("Invalid Q5 prompt") }
+            for i in 6..10u64 { let _ = numeric(a[i])? }
+        } else { fail .Archive("Unknown GPS-L5 event") }
+    }
+}

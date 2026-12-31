@@ -1,0 +1,372 @@
+namespace gnsscope
+
+@derive(Copy, Eq)
+pub enum Window { Main, Preferences }
+
+pub fn shell(s: Desk, mut sh: ui.app.Shell<Window,Msg>) {
+    let main = ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size.new(s.w,s.h), min: .Some(ui.Size.new(540.0,520.0)) },
+        theme: if s.prefs.dark { .Dark } else { .Light }, motion: if s.unattended || s.prefs.reduced { .Instant } else { .Full },
+        capacity: 2048,
+    }
+    sh.window_with(.Main,"GNSScope",main)
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+    if s.settings {
+        sh.window_with(.Preferences,s.t("Settings","设置"),ui.app.WindowSpec {
+            kind: .Standard { initial_size: s.settings_size, min: .Some(ui.Size.new(490.0,400.0)) },
+            theme: main.theme, motion: main.motion,
+        })
+        sh.on_close(.Settings)
+    }
+    if !s.hint.visible && s.hint.due != 0 { sh.at("hint",s.hint.due,.Pulse) }
+    if s.unattended { sh.frame() }
+    else if s.analysis.playing || s.reading_replay || s.opening.wanted != 0 { sh.every("clock",std.time.millis(16),.Pulse) }
+    else if s.active != 0 || s.saving || s.input.request.is_some() { sh.every("clock",std.time.millis(50),.Pulse) }
+    else if s.prefs.system_theme == .Some(true) { sh.every("appearance",std.time.millis(2000),.Pulse) }
+}
+
+// Explicit choices never query the host. Preserve the last effective theme
+// when a desktop has no appearance service. Persist on the next normal save.
+pub fn Desk.observe_theme(mut s: Desk, mode: u32) -> bool {
+    if s.prefs.system_theme != .Some(true) { return false }
+    let unknown = mode != 1 && mode != 2
+    let changed = s.theme_unknown != unknown
+    s.theme_unknown = unknown
+    if unknown || s.prefs.dark == (mode == 2) { return changed }
+    s.prefs.dark = mode == 2
+    true
+}
+
+pub fn Desk.sync_theme(mut s: Desk, now: u64) -> bool needs { DropHost } {
+    if s.prefs.system_theme != .Some(true) || now < s.theme_due { return false }
+    s.theme_due = now+2_000_000_000
+    s.observe_theme(DropHost.system_theme())
+}
+
+test "manual theme choices survive host changes and an unavailable preference preserves the last theme" {
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {} }
+    assert !s.observe_theme(1) && s.prefs.dark && !std.json.encode(s.prefs).contains("system_theme")
+    s.prefs.system_theme = .Some(true)
+    assert s.observe_theme(1) && !s.prefs.dark && !s.observe_theme(1)
+    assert s.observe_theme(0) && s.theme_unknown && !s.prefs.dark && !s.observe_theme(0)
+    assert s.observe_theme(2) && s.prefs.dark && !s.theme_unknown
+    s.prefs.system_theme = .None
+    assert !s.observe_theme(1) && s.prefs.dark
+}
+
+pub fn library_path() -> str needs { std.sys.Env } fails { receiver.Error } {
+    let specified = std.os.env("GNSSCOPE_BLOOD_LIBRARY") ?? ""
+    if !specified.is_empty() { return specified }
+    let dir = if std.os.target() is .MacOs {
+        let .Some(home) = std.sys.home_dir() else { fail .Invalid("No home directory") }
+        std.path.join(home,"Library/Application Support")
+    } else { std.sys.state_dir() ?? "" }
+    if dir.is_empty() { fail .Invalid("Set GNSSCOPE_BLOOD_LIBRARY to a writable database path") }
+    let app = std.path.join_in(std.path.host_flavor(),dir,"GNSScope")
+    std.path.join_in(std.path.host_flavor(),app,library.DATABASE)
+}
+
+priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } fails { receiver.Error } {
+    if args.len() < 3 { fail .Invalid("--render DB OUTPUT.png [ID] [PAGE] [WIDTH HEIGHT] [zh|en] [dark|light] [PRN] [--epoch INDEX [--markers A B]]") }
+    if std.sys.Fs.exists(args[2]) ?? true { fail .Invalid("Choose a new screenshot path") }
+    if args.len() >= 4 {
+        let id = std.num.parse_i64(args[3]) ?? -1
+        if args.len() >= 13 && args[12] == "--baseline" {
+            if id <= 0 || !(args.len() == 14 || (args.len() == 15 && args[14] == "--changes")) ||
+                std.text.ascii_lower_str(args[4]) != "compare" || args[10] != "--epoch" { fail .Invalid("Use compare with --epoch INDEX --baseline ID [--changes]") }
+            let reference = std.num.parse_i64(args[13]) ?? 0
+            s.select(reference)?; s.pin_run()?
+        }
+        if id > 0 { s.select(id)? } else if id == 0 {
+            if args.len() >= 5 && args[4] == "preview" { s.show_example(); s.analysis.accept_example(prepare_example()?) }
+            else { s.editing = true }
+        } else { fail .Invalid("Invalid run ID") }
+        if s.baseline.id != 0 { s.analysis.changes_open = args.len() == 15 }
+    }
+    if args.len() >= 5 {
+        let requested = std.text.ascii_lower_str(args[4])
+        let found = false
+        for page in PAGES {
+            if requested == std.text.ascii_lower_str(library.name(page)) { s.navigate(0,page)?; found = true }
+        }
+        if !found {
+            match requested {
+                "preview" => if s.selected != library.PREVIEW { fail .Invalid("Use run 0 for a simulated preview") },
+                "input" => s.editing = true, "events" | "incidents" => {
+                    s.analysis.location.log = true
+                    s.analysis.location.event_kind = .None
+                    s.analysis.location.incident = if requested == "incidents" { .Some(.Other) } else { .None }
+                    s.analysis.location.event_page = .None
+                },
+                "loss" | "loss-split" | "loss-picker" => s.navigate(0,.Tracking)?,
+                "overview-rows" | "overview-bars" => {
+                    s.navigate(0,.Overview)?
+                    s.analysis.level_mode(0,if requested == "overview-rows" { .Rows } else { .Bars })
+                },
+                "drop" => s.dragging = true,
+                "delete" => { s.panel = .Delete; s.target = s.selected },
+                "clock" => {
+                    if s.index(s.selected) is .Some(i) { s.draft = Draft.new(s.runs[i].config) }
+                    s.draft.section = .Position; s.editing = true
+                },
+                "calendar" => {
+                    if args[3] != "0" { fail .Invalid("Open the recording calendar on a new draft") }
+                    s.draft.section = .Position; s.draft.mode = .Date
+                    s.draft.edit("recording_date","2026-07-01")
+                    s.calendar = Calendar.start(s.draft,0,ui.Id.none()); s.panel = .Calendar
+                },
+                "spectrum" => s.navigate(0,.Signal)?,
+                "waterfall" => {
+                    s.navigate(0,.Signal)?
+                    s.analysis.location.panes.left.waterfall = true
+                    s.analysis.location.panes.left.hold = true
+                    s.analysis.location.split = false
+                    s.analysis.seek(s.analysis.last())?
+                },
+                "settings" | "settings-replay" | "about" => {
+                    s.settings = true
+                    s.settings_page = match requested { "settings-replay" => .Replay, "about" => .About, _ => .General }
+                },
+                "export" => s.panel = .Export, "commands" => s.panel = .Commands,
+                "projects" => s.panel = .Projects, "runs" => s.panel = .Library,
+                "record" => s.record_panel(s.selected),
+                "examples" => { s.editing = true; s.panel = .Examples },
+                "presets" => s.panel = .Presets, "notes" => s.panel = .Notes,
+                "history" => {
+                    s.panel = .History
+                    if args.len() > 10 { s.catalog = Catalog { path: args[10].clone(), entries: history.catalog(args[10])? } }
+                },
+                "figure" => s.navigate(0,.Tracking)?,
+                "experiment" | "picker" | "study-figure" => {
+                    s.navigate(0,.Compare)?
+                    s.experiment = Experiment {}
+                    if s.analysis.file.archived() { s.experiment.toggle(s.selected)? }
+                    for r in s.runs {
+                        if r.archived() && r.id != s.selected && s.experiment.selection.ids.len() < 8 { s.experiment.toggle(r.id)? }
+                    }
+                    if requested == "picker" { s.panel = .Compare }
+                    else {
+                        let cancel = std.sync.Atomic.new(false)
+                        let study = analysis.build(s.store,s.runs,s.study_request()?,cancel)?
+                        s.study = .Some(study.preview(cancel)?)
+                        s.experiment.results = true
+                        if args.len() > 10 { s.experiment.metric = std.num.min(9u64,std.num.parse_u64(args[10]) ?? 1) }
+                    }
+                },
+                "split" => s.analysis.location.split = true,
+                "surface" | "grid-peak" | "grid-split" => s.navigate(0,.Acquisition)?,
+                "single" => { s.navigate(0,.Tracking)?; s.analysis.location.panes.left.single = true },
+                "observation-solo" => { s.navigate(0,.Observations)?; s.analysis.location.panes.left.single = true; s.analysis.location.panes.left.metric = .Range },
+                "menu" => { s.navigate(0,.Tracking)?; s.analysis.location.panes.left.single = false },
+                "expanded" | "axis" => {
+                    s.navigate(0,.Tracking)?
+                    let metric = s.analysis.tracking_metric()
+                    s.analysis.location.panes.left.metric = metric
+                    s.plot_action(0,if requested == "expanded" { .Expand(metric) } else { .Edit })?
+                },
+                "profile" | "profile-iq" | "profile-raw" => {
+                    s.navigate(0,.Tracking)?
+                    s.analysis.location.panes.left.metric = .Profile
+                    s.analysis.location.panes.left.profile = .Some(ProfileView { iq: requested != "profile", ideal: requested == "profile",
+                        raw: if requested == "profile-raw" { .Some(true) } else { .None } })
+                },
+                "arms" | "arms-raw" | "sqm" | "prompt" | "prompt-raw" => {
+                    s.navigate(0,.Tracking)?
+                    let plot: ChannelPlot = match requested { "arms" | "arms-raw" => .Arms, "sqm" => .Sqm, _ => .Prompt }
+                    s.analysis.location.panes.left.metric = .Profile
+                    s.analysis.location.panes.left.profile = .Some(ProfileView { plot: .Some(plot),
+                        raw: if requested.ends_with("-raw") { .Some(true) } else { .None } })
+                },
+                _ => fail .Invalid("Unknown page"),
+            }
+        }
+    }
+    if args.len() >= 7 {
+        if s.settings {
+            s.settings_size = ui.Size.new((std.num.parse_f64(args[5]) ?? 0.0).clamp(490.0,3840.0).to_f32(),
+                (std.num.parse_f64(args[6]) ?? 0.0).clamp(400.0,2160.0).to_f32())
+        }
+        s.w = (std.num.parse_f64(args[5]) ?? 0.0).clamp(540.0,3840.0).to_f32()
+        s.h = (std.num.parse_f64(args[6]) ?? 0.0).clamp(520.0,2160.0).to_f32()
+    }
+    if args.len() >= 8 { s.prefs.zh = args[7] == "zh" }
+    if args.len() >= 9 { s.prefs.dark = args[8] == "dark"; s.prefs.system_theme = .None }
+    if args.len() >= 11 && args[10] == "--epoch" {
+        if (args.len() != 12 && !(args.len() == 15 && args[12] == "--markers") && s.baseline.id == 0) || s.editing || args[4] is "history" | "experiment" | "study-figure" { fail .Invalid("Expected a replay page and --epoch INDEX [--markers A B]") }
+        let epoch = std.num.parse_u64(args[11]) catch { _ => fail .Invalid("Expected a zero-based epoch index") }
+        if epoch >= s.analysis.length() { fail .Invalid("Epoch outside the run") }
+        s.analysis.seek(epoch)?
+    }
+    if args.len() >= 10 {
+        let prn = parse_prn(args[9],s.display_family(),true)?
+        if prn != 0 && !s.analysis.knows_prn(prn) { fail .Invalid("Unknown satellite in this run") }
+        s.analysis.choose(0,prn)
+    }
+    if args.len() == 15 && args[10] == "--epoch" && args[12] == "--markers" {
+        let p = s.analysis.location.panes.left
+        let n = if p.page == .Signal { s.analysis.current.spectrum.len() } else { s.analysis.length() }
+        for i in 0..2u64 {
+            let at = std.num.parse_u64(args[13+i]) ?? std.u64.MAX
+            if !p.can_measure() || at >= n { fail .Invalid("Expected two valid epoch or FFT bin indices") }
+            s.analysis.anchor(0,i == 1,.Some(at))
+        }
+    }
+    if s.panel == .Notes { s.prepare_note() }
+    if args.len() >= 5 && args[4] == "menu" {
+        let prn = focused(s.analysis.current,s.analysis.location.active())
+        s.open_context(ContextMenu { target: .Satellite(prn), side: 0, origin: ui.Id.none(), at: Vertex { x: s.w*0.65, y: 160.0 } })
+        if s.panel != .Context { fail .Invalid("No satellite available for this menu") }
+    }
+    if args.len() >= 5 && args[4] is "surface" | "grid-peak" | "grid-split" {
+        let split = args[4] == "grid-split"
+        if split {
+            s.analysis.location.panes.right = s.analysis.location.panes.left
+            s.analysis.location.split = true; s.focus = true; s.analysis.scan_cache()?
+        }
+        let side = if split { 1u64 } else { 0u64 }
+        if args[4] != "surface" { s.analysis.grid_action(side,.Peak); s.analysis.grid_action(side,.Scale) }
+        if args[4] != "grid-peak" { s.analysis.grid_action(side,.Surface) }
+    }
+    if args.len() >= 5 && args[4] is "loss" | "loss-split" | "loss-picker" {
+        let filter = s.analysis.location
+        filter.event_kind = .Some(.Loss)
+        filter.incident = .None
+        filter.panes.left.event_prn = filter.panes.left.prn != 0
+        filter.event_slot = .None
+        let row: Option<EventRow> = .None
+        if args.len() >= 11 && args[10] == "--epoch" {
+            for j in 0..s.analysis.current.events.len() {
+                let ev = s.analysis.current.events[j]
+                if ev.kind == .Loss && (!filter.panes.left.event_prn || (ev.key is .Some(key) && key.prn == filter.panes.left.prn)) {
+                    row = .Some(EventRow { epoch: filter.epoch, slot: j }); break
+                }
+            }
+        } else { row = filter.neighbour(s.analysis.events,true) }
+        let .Some(target) = row else { fail .Invalid("No matching loss") }
+        s.analysis.location.split = false
+        s.analysis.review(target,true)?
+        if args[4] != "loss" { s.open_controls() }
+        if args[4] == "loss-split" {
+            s.compare_satellite(0)
+            if !s.analysis.location.split { fail .Invalid("No other locked satellite in this interval") }
+        }
+    }
+    if args.len() >= 5 && args[4] is "figure" | "study-figure" { s.open_figure()? }
+    s.offscreen_replay()?
+    let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
+    defer runner.close()
+    runner.set_idle_wait_ms(0)
+    for _ in 0..3u64 {
+        if !window_step(mut runner,mut s,|mut _s,move _m,mut _cmds| ()) { fail .Archive("Cannot start the offscreen renderer") }
+        sync_images(mut runner,mut s)
+    }
+    let handle = runner.window_handle(if s.settings { .Preferences } else { .Main })
+    if handle == 0 || ui.WindowHost.screenshot(handle,args[2]) != 1 { fail .Archive("Cannot capture the native window") }
+}
+
+priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, DropHost, std.sys.Fs, std.sys.Env, std.tasks.Tasks, std.sys.Clock } fails { receiver.Error } {
+    let runner = ui.app.Runner.open<Window,Msg>()
+    defer runner.close()
+    defer detach_drop()
+    let paths: [u8; 24579] = [0u8; 24579]
+    let queue = std.sync.Channel.new<library.Run>(1)
+    let notices = std.sync.Channel.new<library.Update>(8)
+    let tasks = std.sync.Channel.new<ExportRequest>(1)
+    let receipts = std.sync.Channel.new<Receipt>(1)
+    let requests = std.sync.Channel.new<ReplayRequest>(1)
+    let replies = std.sync.Channel.new<ReplayReply>(1)
+    let reads = std.sync.Channel.new<InputRead>(1)
+    let results = std.sync.Channel.new<InputReply>(1)
+    defer reads.release()
+    defer results.release()
+    defer requests.release()
+    defer replies.release()
+    defer queue.release()
+    defer notices.release()
+    defer tasks.release()
+    defer receipts.release()
+    let control = library.Controls.new()
+    let cancel = std.sync.Atomic.new(false)
+    let stop_read = std.sync.Atomic.new(false)
+    let store = s.store.clone()
+    let _ = s.sync_theme(0)
+    s.next_job(queue,control)?
+    scope {
+        let receive = fork { library.worker(store,queue,notices,control) }
+        let writer = fork { exports(store,tasks,receipts,cancel) }
+        let reader = fork { replay_worker(requests,replies,stop_read) }
+        let folder = fork { recording_worker(reads,results) }
+        let attached = 0u64
+        let resize_cursor = false
+        while window_step(mut runner,mut s,|mut state,move m,mut effects| {
+            let before = state.panel
+            let action = state.resolve_palette(move m)
+            let quit = dispatch(mut state,move action,queue,notices,control,tasks,receipts,cancel) catch {
+                e => { state.error = library.explain(e); state.analysis.playing = false; false },
+            }
+            panel_focus(mut effects,before,mut state)
+            if quit { effects.quit() }
+        }) {
+            attach_drop(runner.window_handle(.Main),mut attached)
+            sync_focus(mut runner,mut s)
+            divider_cursor(mut runner,mut s,mut resize_cursor)
+            let now = runner.now_ns()
+            if s.sync_theme(now) { runner.invalidate_all() }
+            sync_hint(mut runner,mut s,now)
+            if s.drop_io(mut paths) { runner.invalidate(.Main) }
+            if s.replay_io(requests,replies,stop_read) { runner.invalidate(.Main) }
+            if s.input_io(reads,results) {
+                s.next_job(queue,control) catch { e => s.error = library.explain(e) }
+                runner.invalidate(.Main)
+            }
+            sync_images(mut runner,mut s)
+        }
+        control.cancel.store(true,.Release)
+        cancel.store(true,.Release)
+        stop_read.store(true,.Release)
+        queue.close(); tasks.close(); notices.close(); receipts.close()
+        requests.close(); replies.close(); reads.close(); results.close()
+        receive.join_ok(); writer.join_ok(); reader.join_ok(); folder.join_ok()
+    }
+    s.stop_workers()?
+}
+
+// Only release pending history directories after all workers have joined.
+pub fn Desk.stop_workers(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
+    if std.mem.replace(mut s.pending,.None) is .Some(r) { history.discard(s.store,r)? }
+    if s.index(s.active) is .Some(i) && s.runs[i].phase == .Running {
+        let summary = s.runs[i].summary.clone()
+        s.store.transition(mut s.runs[i],.Interrupted,summary)?
+    }
+    s.persist()?
+}
+
+pub fn desktop(args: [str]) needs { ui.WindowHost, ui.desktop.Host, DropHost, std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, std.sys.Stdio }
+    fails { receiver.Error } {
+    if args.len() > 2 && args[0] == "--ui" { fail .Invalid("Use --ui [DB]") }
+    let offline = !args.is_empty() && args[0] is "--render" | "--probe-ui"
+    if !args.is_empty() && args[0] == "--probe-history" {
+        if args.len() < 4 || (std.sys.Fs.exists(args[1]) ?? true) { fail .Invalid("Use --probe-history NEW_DB RUNE_DB ID [SIGNAL FILE OPTIONS]") }
+        let config: Option<receiver.Config> = if args.len() > 4 { .Some(options(args[3..])?) } else { .None }
+        probe_history(args[1],args[2],std.num.parse_i64(args[3]) ?? 0,config)?
+        return
+    }
+    if !args.is_empty() && args[0] == "--probe-jobs" {
+        if args.len() < 4 || (std.sys.Fs.exists(args[1]) ?? true) { fail .Invalid("Use --probe-jobs NEW_DB SIGNAL RECORDING [OPTIONS]") }
+        probe_jobs(args[1],options(args[1..])?)?
+        return
+    }
+    if offline && args.len() < 3 { fail .Invalid("Specify a library path and screenshot or run ID") }
+    let path = if args.len() > 1 { args[1].clone() } else { library_path()? }
+    let store = library.Store { path }
+    let lock = store.start(if offline { library.Access.Inspect } else { .Manage })?
+    defer lock.release()
+    let state = Desk.new(store,offline,!offline || args[0] == "--probe-ui")?
+    if !offline {
+        if state.runs.is_empty() { state.show_example() }
+        run_ui(mut state)?
+    }
+    else if args[0] == "--probe-ui" { probe(mut state,args)? }
+    else { render(mut state,args)? }
+}

@@ -1,0 +1,203 @@
+namespace paper
+
+@derive(Copy, Eq, std.Json)
+pub enum Plot {
+    Counts, Spectrum, Peak, Waterfall, Histogram, Acquisition, LagSlice, DopplerSlice,
+    Cn0, Doppler, Dll, Pll, Code, Lock, Taps, Profile, Correlators, Sqm, PromptIQ,
+    Range, Residual, Sigma, VelocityResidual, Elevation, Azimuth, Ionosphere, Troposphere,
+    Height, Speed, Clock, Drift, Rms, Pdop, Path, Candidates,
+}
+
+pub const PLOTS: [Plot; 35] = [
+    .Counts,.Spectrum,.Peak,.Waterfall,.Histogram,.Acquisition,.LagSlice,.DopplerSlice,
+    .Cn0,.Doppler,.Dll,.Pll,.Code,.Lock,.Taps,.Profile,.Correlators,.Sqm,.PromptIQ,
+    .Range,.Residual,.Sigma,.VelocityResidual,.Elevation,.Azimuth,.Ionosphere,.Troposphere,
+    .Height,.Speed,.Clock,.Drift,.Rms,.Pdop,.Path,.Candidates,
+]
+
+@derive(Copy, Eq, std.Json)
+pub enum Branch { Automatic, Data, Pilot }
+
+// Indices refer to immutable archive publications, including any snapshots
+// between fixes. Time spans are half-open. The epoch of a scan and its
+// actual search sample need not be the same.
+@derive(Copy, Eq, std.Json)
+pub struct Selection {
+    plot: Plot, epoch: Option<u64> = .None, prn: u64 = 0, branch: Branch = .Automatic,
+    first: u64 = 0, end: Option<u64> = .None, hidden: u64 = 0, raw: bool = false,
+    length: u64 = 64, reset: u64 = 0, contrast: u64 = 0, matrix: Option<u64> = .None,
+    bin: Option<u64> = .None, pin: Option<u64> = .None, origin: analysis.Origin = .Unknown, linear: bool = false,
+}
+
+pub fn Plot.levels(p: Plot) -> bool { p is .Spectrum | .Peak | .Waterfall }
+pub fn Plot.grid(p: Plot) -> bool { p is .Acquisition | .LagSlice | .DopplerSlice }
+pub fn Plot.correlator(p: Plot) -> bool { p is .Profile | .Taps | .Correlators | .Sqm | .PromptIQ }
+pub fn Plot.orbit(p: Plot) -> bool { p is .Path | .Candidates }
+pub fn Plot.snapshot(p: Plot) -> bool { p.levels() || p.grid() || p is .Profile | .Taps | .Histogram }
+pub fn Plot.position(p: Plot) -> bool { p.orbit() || p is .Height | .Speed | .Clock | .Drift | .Rms | .Pdop }
+pub fn Plot.observation(p: Plot) -> bool { p is .Range | .Residual | .Sigma | .VelocityResidual | .Azimuth | .Elevation | .Ionosphere | .Troposphere }
+pub fn Plot.channels(p: Plot) -> bool { !p.snapshot() && !p.position() && !p.correlator() && p != .Counts }
+
+pub fn Plot.axes(p: Plot, dbfs: bool, linear: bool = false, cm: Option<library.CmSource> = .None) -> str {
+    // A saved limit on coherence cannot be reused on its square. Legacy
+    // presets without provenance retain their style but lose their bounds.
+    if p == .Lock && cm is .Some(source) {
+        return if source == .Blood { "diagnostic-CmSquaredCoherence" } else { "diagnostic-CmCoherence" }
+    }
+    if p is .Spectrum | .Peak { return if dbfs { "spectrum-dbfs" } else { "spectrum-db" } }
+    if p.grid() && linear { return "diagnostic-${library.name(p)}-linear" }
+    if p.orbit() { return "enu" }
+    if p is .Taps | .Profile { return "correlation-${library.name(p)}" }
+    "diagnostic-${library.name(p)}"
+}
+
+pub fn Plot.title(p: Plot, zh: bool, cm: Option<library.CmSource> = .None) -> str {
+    if p == .Lock && cm == .Some(.Blood) { return analysis.local(zh,"Squared coherence","相干度平方") }
+    match p {
+        .Counts => analysis.local(zh,"Satellite counts","卫星数"),
+        .Spectrum => analysis.local(zh,"Input spectrum","输入频谱"),
+        .Peak => analysis.local(zh,"Peak hold","峰值保持"),
+        .Waterfall => analysis.local(zh,"Spectrum history","频谱瀑布图"),
+        .Histogram => analysis.local(zh,"Input levels","输入电平"),
+        .Acquisition => analysis.local(zh,"Acquisition power","捕获功率"),
+        .LagSlice => analysis.local(zh,"Code delay slice","码延迟切片"),
+        .DopplerSlice => analysis.local(zh,"Doppler slice","多普勒切片"),
+        .Cn0 => analysis.Metric.Cn0.title(zh), .Doppler => analysis.local(zh,"Doppler · Hz","多普勒 · Hz"),
+        .Dll => analysis.local(zh,"DLL error · chip","DLL 误差 · chip"), .Pll => analysis.local(zh,"PLL error · cycle","PLL 误差 · 周"),
+        .Code => analysis.local(zh,"Code phase · chip","码相位 · chip"), .Lock => analysis.local(zh,"Coherence","相干度"),
+        .Taps => analysis.local(zh,"Discrete correlators","离散相关值"), .Profile => analysis.local(zh,"Correlation profile","相关剖面"),
+        .Correlators => analysis.local(zh,"Correlator amplitudes","相关幅度"), .Sqm => analysis.local(zh,"Signal quality monitoring","信号质量监测"),
+        .PromptIQ => analysis.local(zh,"Prompt I/Q constellation","即时支路 I/Q 星座图"),
+        .Range => analysis.local(zh,"Pseudorange · m","伪距 · m"), .Residual => analysis.Metric.Residual.title(zh),
+        .Sigma => analysis.local(zh,"Range uncertainty · m","伪距标准差 · m"),
+        .VelocityResidual => analysis.local(zh,"Range rate residual · m/s","伪距率残差 · m/s"),
+        .Elevation => analysis.local(zh,"Elevation · deg","高度角 · 度"), .Azimuth => analysis.local(zh,"Azimuth · deg","方位角 · 度"),
+        .Ionosphere => analysis.local(zh,"Ionosphere delay · m","电离层延迟 · m"),
+        .Troposphere => analysis.local(zh,"Troposphere delay · m","对流层延迟 · m"),
+        .Height => analysis.Metric.Height.title(zh), .Speed => analysis.Metric.Speed.title(zh),
+        .Clock => analysis.local(zh,"Clock bias · µs","接收机钟差 · 微秒"), .Drift => analysis.local(zh,"Clock drift · ns/s","钟漂 · ns/s"),
+        .Rms => analysis.local(zh,"Fit RMS · m","拟合 RMS · m"), .Pdop => "PDOP",
+        .Path => analysis.local(zh,"Horizontal trajectory","平面轨迹"), .Candidates => analysis.local(zh,"Candidate trajectories","候选解轨迹"),
+    }
+}
+
+priv fn validate_selection(s: Selection, run: library.Run) fails { receiver.Error } {
+    let n = run.summary.epochs; let p = s.plot
+    if run.phase != .Complete || n == 0 || run.config.rate == 0 { fail .Invalid("Select a completed run with observations") }
+    if (s.epoch ?? 0) >= n || (s.pin ?? 0) >= n || s.first >= (s.end ?? n) || (s.end ?? n) > n { fail .Invalid("Epoch outside the run") }
+    if s.prn > run.config.family.limit() || (p.correlator() && s.prn == 0) { fail .Invalid("Select a valid satellite") }
+    if s.prn != 0 && !(p.channels() || p.grid() || p.correlator()) { fail .Invalid("This plot does not select a satellite") }
+    if s.branch != .Automatic && (!(p.correlator() || p.channels()) || p.observation() ||
+        (s.branch == .Pilot && (run.config.family is .B1I | .L1Ca || run.config.preview))) { fail .Invalid("This plot has no such component") }
+    if s.branch == .Data && run.config.family == .L5 {
+        fail .Invalid("L5 uses the Q5 pilot for tracking. Export symbols for I5 soft decisions.")
+    }
+    if s.raw && (!p.correlator() || p == .Sqm) { fail .Invalid("Raw mode applies to correlators only") }
+    if s.length == 0 || s.length > 128 || s.contrast > 2 || s.reset > (s.epoch ?? (n-1)) { fail .Invalid("Invalid spectrum history window") }
+    if (!p.grid() && (s.matrix.is_some() || s.bin.is_some() || s.linear)) || (!p.orbit() && s.pin.is_some()) ||
+        (!p.snapshot() && s.epoch.is_some()) || (p.snapshot() && (s.first > 0 || s.end.is_some())) {
+        fail .Invalid("This selection does not apply to the plot")
+    }
+}
+
+test "diagnostic selections respect tracking branches, snapshots and half-open archive bounds" {
+    let run = library.Run { id: 1, started: 0, phase: .Complete, config: receiver.defaults(.L5), summary: library.Summary { epochs: 3 } }
+    let plots: [Plot; 11] = [.Cn0,.Doppler,.Dll,.Pll,.Code,.Lock,.Taps,.Profile,.Correlators,.Sqm,.PromptIQ]
+    for p in plots {
+        let s = Selection { plot: p, prn: 28, branch: .Data }
+        assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+        s.branch = .Pilot; validate_selection(s,run)?
+        s.branch = .Automatic; validate_selection(s,run)?
+    }
+    run.config = receiver.defaults(.L2C); run.config.preview = true
+    let s = Selection { plot: .Sqm, prn: 3, branch: .Pilot, first: 2, end: .Some(3) }
+    assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+    s.branch = .Data; validate_selection(s,run)?
+    s.branch = .Pilot; run.config.preview = false; validate_selection(s,run)?
+    s.first = 3; assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+    s.first = 0; s.epoch = .Some(2); assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+    s.plot = .Taps; assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+    s.end = .None; validate_selection(s,run)?
+    s.epoch = .Some(3); assert (try validate_selection(s,run)) is .Err(.Invalid(_))
+}
+
+priv fn setup(run: library.Run, s: Selection, o: Output) -> Document fails { receiver.Error } {
+    let zh = o.zh; let p = s.plot; let title = p.title(zh,run.cm_source())
+    let summary = analysis.source_summary(run,s.origin)?
+    let tag = if run.config.family == .L5 { "L5 ${library.policy(run.config.policy)}" } else { run.config.signal_id() }
+    let h = Header { title: title.clone(), x_label: analysis.Metric.Height.axis(.Elapsed,zh), y_label: title,
+        time_basis: "recording_elapsed", axes: p.axes(true,s.linear,run.cm_source()), style: o.style, zh, equal: p.orbit(), raw: s.raw,
+        sources: [move summary.run], histories: [move summary.rune], diagnostic: .Some(s), notes: "#${run.id}   $tag" }
+    if s.prn != 0 { h.prn = .Some(s.prn) }
+    if p.snapshot() { h.epoch = .Some(s.epoch ?? (run.summary.epochs-1)) }
+    if p.orbit() {
+        h.x_label = analysis.Metric.Path.axis(.Elapsed,zh); h.y_label = analysis.local(zh,"North · m","北向 · m")
+    }
+    if p == .PromptIQ {
+        h.equal = true
+        h.x_label = analysis.local(zh,"In-phase I · receiver units","同相 I · 接收机单位")
+        h.y_label = analysis.local(zh,"Quadrature Q · receiver units","正交 Q · 接收机单位")
+    }
+    if p.correlator() && !p.snapshot() && s.branch != .Automatic {
+        let f = run.config.family
+        let part = if s.branch == .Pilot { f.pilot() ?? f.data(s.prn) } else { f.data(s.prn) }
+        h.notes = "${h.notes}   ·   ${library.component(part)}"
+    }
+    if s.raw { h.notes = "${h.notes}   ·   ${analysis.local(zh,"Including unconfirmed tracking","含未确认锁定的测量")}" }
+    Document { head: move h }
+}
+
+priv fn curve(mut d: Document, label: str) {
+    d.head.curves.push(Curve { run: 0, label: label.clone() }); d.rows.push([])
+}
+
+priv fn stamp(e: receiver.Epoch, rate: f64) -> Row {
+    let time = e.sample.to_f64()/rate
+    Row { sample: e.sample, elapsed_s: time, x: .Some(time), gps: e.gps }
+}
+
+pub fn publish_run(store: library.Store, run: library.Run, s: Selection, o: Output, cancel: std.sync.Atomic<bool>)
+    -> Counts needs { std.sys.Fs } fails { receiver.Error } {
+    o.check()?
+    if o.scope == .All { fail .Invalid("All plots requires an experiment") }
+    validate_selection(s,run)?
+    let d = setup(run,s,o)?
+    let p = s.plot; let rate = run.config.rate.to_f64(); let n = run.summary.epochs
+    let current = s.epoch ?? (n-1); let first = current+1-std.num.min(current+1,s.length)
+    let spectra: Vec<SpectrumSample> = []
+    let idx = 0u64; let window = analysis.Window {}
+    let time_origin: Option<navigation.Point> = .None
+    let pinned: Option<navigation.Point> = .None
+    let digest = store.visit_checked(run,cancel) { e =>
+        if p.snapshot() {
+            if p.levels() && idx <= current && (idx == current || (p != .Spectrum && idx >= first)) {
+                spectra.push(SpectrumSample { sample: e.sample, gps: e.gps, dbfs: run.summary.history.is_some() || e.rms_dbfs.is_some(), values: e.spectrum.clone() })
+            } else if p.grid() && idx <= current && (s.epoch.is_none() || idx == current) {
+                acquisition(mut d,s,e,idx)
+            } else if idx == current && p == .Histogram { histogram(mut d,e,rate)? }
+            else if idx == current && p.correlator() { taps(mut d,run,s,e)? }
+        } else {
+            if p.orbit() && e.candidates.choice() is .Some(fix) {
+                if time_origin.is_none() { time_origin = .Some(fix.ecef) }
+                if s.pin == .Some(idx) { pinned = .Some(fix.ecef) }
+            }
+            if idx >= s.first && idx < (s.end ?? n) {
+                if idx == s.first { window.start = e.sample.to_f64()/rate }
+                window.end = e.sample.to_f64()/rate
+                if p.position() || p == .Counts { solution(mut d,s,e,rate) }
+                else if p.correlator() { correlation(mut d,s,e,rate,run.summary.history.is_some())? }
+                else { tracking(mut d,s,e,rate,run.config.family)? }
+            }
+        }
+        idx += 1
+    }?
+    if idx != n { fail .Archive("Incorrect publication count") }
+    if !p.snapshot() { d.head.window = .Some(window) }
+    if p.orbit() { trajectory(mut d,if s.pin.is_some() { pinned } else { time_origin },s.pin,cancel)? }
+    if p.levels() { spectrum(mut d,s,spectra,rate,current,cancel)? }
+    if p.grid() { finish_grid(mut d,s,rate,cancel)? }
+    if p.channels() { finish_tracks(mut d,run.config.family)? }
+    if d.head.curves.is_empty() { fail .Invalid("No saved observations for this selection") }
+    d.head.sources[0].records_sha256 = analysis.hex_digest(digest)
+    publish_document(store,d,[],o,cancel)?
+}

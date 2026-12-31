@@ -1,0 +1,240 @@
+namespace history
+
+// No schema migration, pending-job recovery or IQ access is permitted on
+// a Rune database. Read the catalog independently of the large snapshots.
+@derive(Eq, std.Json)
+pub struct Item {
+    id: i64, started_ms: i64, samples: u64, outcome: str, source: str, settings: str,
+    config: receiver.Config = receiver.Config {}, problem: str = "",
+}
+
+pub fn Item.ready(item: Item) -> bool { item.outcome == "Complete" && item.problem.is_empty() }
+
+// A read-only SQLite connection may still update reader slots in an
+// existing -shm file. Only a closed, checkpointed library is a fixture.
+// Avoid touching the original lock slots even when an empty WAL remains.
+priv fn companions(path: str) -> bool needs { std.sys.Fs } fails { receiver.Error } {
+    let seen = false
+    for suffix in ["-wal","-journal","-shm"] {
+        let name = "$path$suffix"
+        if !(std.sys.Fs.exists(name) catch { _ => fail .Archive("Cannot inspect the Rune database journal") }) { continue }
+        let file = std.sys.Fs.stat(name) catch { _ => fail .Archive("Cannot inspect the Rune database journal") }
+        if file.kind != .File || (suffix != "-shm" && file.len != 0) {
+            fail .Archive("Close Rune and use a checkpointed database. Keep its journal files intact.")
+        }
+        seen = true
+    }
+    seen
+}
+
+pub fn connect(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { receiver.Error } {
+    if companions(path)? {
+        let image = std.sys.Fs.read_regular_bounded_nofollow(path,536870912) catch {
+            _ => fail .Archive("Cannot snapshot the Rune database. Use a closed backup without active SQLite companions.")
+        }
+        let _ = companions(path)?
+        return bsqlite.Database.open_memory(image.view_of(),.Reader) catch { e => fail library.failure(e) }
+    }
+    bsqlite.Database.open(path) catch { e => fail library.failure(e) }
+}
+
+priv fn has_settings(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } fails { receiver.Error } {
+    let cols = library.query(mut db,"PRAGMA table_info(analysis_runs)",[])?
+    if cols.is_empty() { fail .Archive("Select a Rune history database containing analysis_runs") }
+    for i in 0..cols.len() { if library.cell(cols,i,1)? == "settings" { return true } }
+    false
+}
+
+pub fn list(mut db: bsqlite.Database) -> Vec<Item> needs { std.sys.Fs } fails { receiver.Error } {
+    let cfg = if has_settings(mut db)? { "coalesce(settings,'{}')" } else { "'{}'" }
+    let rows = library.query(mut db,"SELECT id, started_at, samples, outcome, source, $cfg FROM analysis_runs ORDER BY id DESC",[])?
+    let items: Vec<Item> = []
+    for i in 0..rows.len() {
+        let samples = library.integer(rows,i,2)?
+        let entry = Item { id: library.integer(rows,i,0)?, started_ms: library.integer(rows,i,1)?,
+            samples: if samples < 0 { 0u64 } else { samples.to_u64() }, outcome: library.cell(rows,i,3)?,
+            source: library.cell(rows,i,4)?, settings: library.cell(rows,i,5)? }
+        if entry.id <= 0 || samples < 0 { entry.problem = "Invalid Rune record identity" }
+        else {
+            match (try config(entry.source,entry.settings)) {
+                .Ok(settings) => entry.config = move settings,
+                .Err(e) => entry.problem = library.explain(e),
+            }
+        }
+        items.push(move entry)
+    }
+    move items
+}
+
+pub fn catalog(path: str) -> Vec<Item> needs { std.sys.Fs } fails { receiver.Error } {
+    let db = connect(path)?
+    defer db.close()
+    list(mut db)?
+}
+
+pub fn find(items: [Item], id: i64) -> Item fails { receiver.Error } {
+    for item in items {
+        if item.id != id { continue }
+        if item.outcome != "Complete" { fail .Archive("Only a completed Rune recording can be replayed") }
+        if !item.problem.is_empty() { fail .Archive(item.problem.clone()) }
+        return item.clone()
+    }
+    fail .Archive("Unknown Rune run $id")
+}
+
+pub fn config(source: str, settings: str) -> receiver.Config fails { receiver.Error } {
+    let document = std.json.Doc.parse(source) catch { _ => fail .Archive("Invalid Rune source") }
+    let saved = std.json.Doc.parse(settings) catch { _ => fail .Archive("Invalid Rune settings") }
+    let s = saved.root()
+    if !s.is_object() { fail .Archive("Invalid Rune settings object") }
+    let c = settings_for(s)?
+    let root = document.root()
+    if root.get("File") is .Some(file) {
+        c.file = text(file,"path")?
+        c.layout = match text(file,"format")? {
+            "Int8" => .IQ8, "Int16" => .IQ16, "RealInt8" => .Real8, "RealInt16" => .Real16,
+            "Ls4Int8" => .LS4, _ => fail .Archive("Unknown Rune sample layout"),
+        }
+    } else {
+        let title = root.as_str() ?? ""
+        if c.family != .L1Ca || !(title is "Reference" | "Zero" | "Demo") { fail .Archive("Unsupported Rune recording source") }
+        c.file = "rune://$title"
+    }
+    if c.file.is_empty() { fail .Archive("Missing Rune source file name") }
+    move c
+}
+
+// Portable presets and stored runs share the same version markers. Old
+// records often include unrelated C/A values in fields added to other bands.
+pub fn settings_for(s: std.json.DocNode) -> receiver.Config fails { receiver.Error } {
+    let signal = if present(s,"signal") { text(s,"signal")? } else { "GPS-L1CA" }
+    let family: radio.Family = match signal {
+        "GPS-L1CA" => .L1Ca, "GPS-L2CM" | "GPS-L2C" => .L2C,
+        "GPS-L1C" => .L1C, "BDS-B1I" => .B1I, "GPS-L5" => .L5,
+        _ => fail .Archive("Unsupported signal in Rune settings"),
+    }
+    let c = receiver.defaults(family)
+    c.preview = signal == "GPS-L2CM"
+    c.rate = opt_uint(s,"sample_rate_hz")? ?? 4000000
+    c.intermediate = maybe(s,"intermediate_frequency_hz")? ?? 0.0
+    c.duration_ms = opt_uint(s,"duration_ms")? ?? 0
+    c.interval_ms = opt_uint(s,"pvt_output_rate_ms")? ?? 100
+    if present(s,"l5_health_policy") { c.policy = policy(text(s,"l5_health_policy")?)? }
+    if c.policy != .Strict && family != .L5 { fail .Archive("GPS-L5 policy applied to a different signal") }
+    let prn = opt_uint(s,"prn")? ?? 0
+    if prn > family.limit() { fail .Archive("Invalid Rune PRN") }
+    if prn != 0 { c.prns.push(prn) }
+    if opt_uint(s,"component_prns")? is .Some(bits) {
+        if !c.component_bank() || prn != 0 || bits>>family.limit() != 0 { fail .Archive("Mismatched component PRNs") }
+        for p in 1..family.limit()+1 { if (bits>>(p-1))&1 != 0 { c.prns.push(p) } }
+        if c.prns.len() < 2 { fail .Archive("Invalid component PRN set") }
+    }
+    let cnav = (family == .L2C && !c.preview) || family == .L5
+    let legacy = c.component_bank() && !present(s,"component_tuning")
+    if !c.component_bank() && present(s,"component_tuning") { fail .Archive("Unexpected component tuning") }
+    if !cnav && (present(s,"cnav_admission") || present(s,"cnav_tuning") || present(s,"cnav_quality")) {
+        fail .Archive("Unexpected CNAV settings")
+    }
+    if c.preview {
+        c.interval_ms = 20; c.duration_ms = 0
+    } else if !cnav || (opt_flag(s,"has_cnav_search")? ?? false) {
+        c.step_hz = maybe(s,"doppler_step_hz")? ?? c.step_hz
+        c.search_hz = maybe(s,"doppler_max_hz")? ?? c.search_hz
+        c.threshold = maybe(s,"acquisition_threshold")? ?? c.threshold
+        c.cold_ms = opt_uint(s,"cold_interval_ms")? ?? c.cold_ms
+    } else { c.interval_ms = 200 }
+    if !c.preview && (!cnav || present(s,"cnav_tuning")) {
+        c.retry_ms = opt_uint(s,"reacquisition_interval_ms")? ?? c.retry_ms
+        c.dwell_ms = opt_uint(s,"acquisition_window_ms")? ?? c.dwell_ms
+        c.alpha = maybe(s,"cn0_alpha")? ?? c.alpha
+    }
+    if legacy {
+        let defaults = receiver.defaults(family)
+        c.parallel = opt_flag(s,"parallel_acquisition")? ?? defaults.parallel
+        c.parallel_tracking = opt_flag(s,"parallel_tracking")? ?? defaults.parallel_tracking
+        c.cold_ms = c.retry_ms; c.dwell_ms = defaults.dwell_ms; c.step_hz = defaults.step_hz
+        c.interval_ms = 200; c.alpha = defaults.alpha
+    } else if !c.preview && (!cnav || present(s,"cnav_admission")) {
+        c.hatch = opt_flag(s,"enable_carrier_smoothing")? ?? c.hatch
+        c.kalman = opt_flag(s,"enable_kalman")? ?? c.kalman
+        c.raim = opt_flag(s,"enable_raim")? ?? c.raim
+        c.mean_doppler = opt_flag(s,"average_doppler_over_pvt_epoch")? ?? c.mean_doppler
+        c.aiding = opt_flag(s,"carrier_aiding")? ?? c.aiding
+        c.parallel = opt_flag(s,"parallel_acquisition")? ?? c.parallel
+        c.parallel_tracking = opt_flag(s,"parallel_tracking")? ?? c.parallel_tracking
+        c.budget = opt_uint(s,"prns_per_scan")? ?? c.budget
+        c.cn0_window = opt_uint(s,"cn0_samples")? ?? c.cn0_window
+        if present(s,"profile_grid") {
+            let grid = text(s,"profile_grid")?
+            if !(grid is "off" | "standard" | "wide" | "fine" | "wide_fine") { fail .Archive("Unknown profile grid") }
+            c.profile = grid != "off"
+            let wide = grid is "wide" | "wide_fine"
+            let fine = grid is "fine" | "wide_fine"
+            if family == .L5 && fine { fail .Archive("Unsupported L5 grid") }
+            c.profile_radius = if wide { if family == .L5 { 2.0 } else { 1.5 } } else { 1.0 }
+            if family != .L5 { c.profile_step = if fine { 0.05 } else { 0.1 } }
+        }
+    }
+    if cnav {
+        c.tracking_cn0 = if present(s,"cnav_admission") { maybe(s,"min_cn0")? ?? 0.0 } else { 0.0 }
+        if s.get("cnav_admission") is .Some(admission) && !admission.is_null() {
+            c.min_lock = num(admission,"min_coherence")?
+            c.confirm = uint(admission,"confirmation")?; c.loss = uint(admission,"loss_periods")?
+        }
+        if s.get("cnav_tuning") is .Some(tuning) && !tuning.is_null() {
+            c.dll = num(tuning,"dll_gain")?; c.pll = num(tuning,"carrier_gain")?
+            c.spacing = num(tuning,"tap_radius_samples")? / (if family == .L5 { 3.0 } else { 20.0 })
+        }
+        if s.get("cnav_quality") is .Some(q) && !q.is_null() {
+            c.min_power = num(q,"min_tracking_power")?; c.min_cn0 = num(q,"min_range_cn0_dbhz")?
+            c.min_sv = uint(q,"min_fix_satellites")?; c.max_velocity_residual = num(q,"max_velocity_residual_mps")?
+        }
+    } else if family == .L1Ca {
+        c.resolve_ms = opt_flag(s,"enable_integer_ms_ambiguity_resolution")?
+        c.discover_nav = opt_flag(s,"auto_discover_colocated_nav")?
+        c.nav_environment = opt_flag(s,"use_rinex_nav_environment")?
+        read_week(s,mut c)?
+        c.dll = maybe(s,"dll_bandwidth_hz")? ?? c.dll; c.pll = maybe(s,"pll_bandwidth_hz")? ?? c.pll
+        c.confirm = opt_uint(s,"probation_epochs")? ?? c.confirm
+        c.min_lock = maybe(s,"min_pll_lock")? ?? c.min_lock; c.min_cn0 = maybe(s,"min_cn0")? ?? c.min_cn0
+        c.spacing = maybe(s,"spacing_chips")? ?? c.spacing
+        if present(s,"initial_position_lla_deg_m") {
+            let llh = point(s,"initial_position_lla_deg_m")?
+            c.approximate.push(llh.x); c.approximate.push(llh.y); c.approximate.push(llh.z)
+        }
+    } else if c.component_bank() {
+        if s.get("component_tuning") is .Some(t) && !t.is_null() {
+            c.dll = num(t,"code_gain")?; c.pll = num(t,"carrier_gain")?; c.min_power = num(t,"min_power")?
+            c.confirm = uint(t,"confirmation")?; c.loss = uint(t,"loss_periods")?
+            c.spacing = maybe(s,"spacing_chips")? ?? c.spacing
+            c.tracking_cn0 = maybe(s,"min_cn0")? ?? c.tracking_cn0
+            c.min_lock = maybe(s,"min_pll_lock")? ?? c.min_lock
+        }
+    }
+    if c.rate < 1000000 || c.rate > 80000000 || c.rate%1000 != 0 || c.intermediate.abs() > c.rate.to_f64()/2.0 ||
+        c.interval_ms < 1 || c.interval_ms > 60000 || (cnav && (c.interval_ms%20 != 0 || c.interval_ms > 3000)) {
+        fail .Archive("Invalid Rune sampling clock")
+    }
+    move c
+}
+
+priv fn read_week(s: std.json.DocNode, mut c: receiver.Config) fails { receiver.Error } {
+    if opt_uint(s,"gps_week_rollover_reference")? is .Some(week) {
+        if week > 65535 { fail .Archive("Invalid GPS reference week") }
+        c.reference_week = .Some(week.to_i64())
+    }
+    if !present(s,"recording_time") { return }
+    if c.reference_week.is_some() { fail .Archive("Conflicting Rune time references") }
+    let t = field(s,"recording_time")?
+    if t.as_str() == .Some("Conflict") { c.recording_time = .Some(receiver.RecordingTime { origin: .Conflict }); return }
+    if !t.is_object() || t.len() != 1 { fail .Archive("Invalid Rune recording time") }
+    if present(t,"Date") {
+        c.recording_date = text(t,"Date")?
+        if navigation.from_date(c.recording_date).is_none() { fail .Archive("Invalid Rune recording date") }
+        return
+    }
+    let lock = present(t,"UtcLockTime")
+    let utc = text(t,if lock { "UtcLockTime" } else { "Utc" })?
+    let .Some(gps) = navigation.from_utc("${utc}Z",false) else { fail .Archive("Invalid Rune UTC metadata") }
+    c.recording_time = .Some(receiver.RecordingTime { origin: if lock { .Lock } else { .Utc }, gps: .Some(gps) })
+}

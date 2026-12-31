@@ -1,0 +1,135 @@
+namespace gnsscope
+
+@derive(Copy, Eq, std.Json)
+pub enum RailMetric { Locked, Power, Pdop, Strength }
+
+pub fn RailMetric.next(m: RailMetric) -> RailMetric {
+    match m { .Locked => .Power, .Power => .Pdop, .Pdop => .Strength, .Strength => .Locked }
+}
+
+pub fn RailMetric.caption(m: RailMetric, k: Ink) -> str {
+    match m { .Locked => k.t("Locked","锁定数"), .Power => k.t("IQ power","IQ 功率"), .Pdop => "PDOP", .Strength => "C/N₀" }
+}
+
+// An epoch contributes at most one value per satellite. An individual trace
+// retains a measured weak reading, but the cross-satellite mean excludes it.
+pub fn strength(m: library.Mark, prn: u64) -> Option<f64> {
+    let seen = 0u64; let sum = 0.0f64; let count = 0u64
+    if m.traces is .Some(rows) {
+        for t in rows {
+            if t.prn == 0 || t.prn > 63 || (prn > 0 && t.prn != prn) || (prn == 0 && t.weak) { continue }
+            let .Some(x) = measure(t,.Strength) else { continue }
+            if !x.is_finite() || (seen & (1u64<<t.prn)) != 0 { continue }
+            if prn > 0 { return .Some(x) }
+            seen |= 1u64<<t.prn; count += 1; sum += x
+        }
+    } else {
+        for j in 0..m.levels.len()/2 {
+            let id = m.levels[2*j].to_u64()
+            if id == 0 || id > 63 || (prn > 0 && id != prn) || (seen & (1u64<<id)) != 0 { continue }
+            sum += m.levels[2*j+1].to_f64()/4.0; seen |= 1u64<<id; count += 1
+        }
+    }
+    if count > 0 { .Some(sum/count.to_f64()) } else { .None }
+}
+
+pub fn RailMetric.value(mode: RailMetric, m: library.Mark, prn: u64) -> Option<f64> {
+    match mode {
+        .Locked => .Some(m.locked.to_f64()), .Power => m.rms_dbfs, .Pdop => m.pdop, .Strength => strength(m,prn),
+    }
+}
+
+pub fn RailMetric.readout(mode: RailMetric, k: Ink, m: library.Mark, prn: u64, f: radio.Family) -> str {
+    let x = mode.value(m,prn)
+    match mode {
+        .Locked => "${m.locked}", .Power => "${opt(x,2)} dBFS", .Pdop => opt(x,2), .Strength => {
+            let key = if prn == 0 { k.t("Mean","平均") } else { f.sv(prn) }
+            let weak = if prn > 0 && x.is_some() && m.trace(prn) is .Some(t) && t.weak { "*" } else { "" }
+            "$key  ${opt(x,1)}$weak dB-Hz"
+        },
+    }
+}
+
+pub fn RailMetric.compact(mode: RailMetric, m: library.Mark, prn: u64, f: radio.Family) -> str {
+    let x = mode.value(m,prn)
+    match mode {
+        .Locked => "${m.locked}", .Power => "${opt(x,1)} dBFS", .Pdop => opt(x,2), .Strength => {
+            let key = if prn == 0 { "μ" } else { f.sv(prn) }
+            let weak = if prn > 0 && x.is_some() && m.trace(prn) is .Some(t) && t.weak { "*" } else { "" }
+            "$key ${opt(x,1)}$weak"
+        },
+    }
+}
+
+@derive(Copy, Eq)
+pub struct RailColumn {
+    x: u64, valid: bool = false, low: f64 = 0.0, high: f64 = 0.0,
+    used: bool = false, qualified: bool = false, weak: bool = false,
+}
+
+pub struct Envelope { bins: Vec<RailColumn> = [], low: f64 = std.f64.INFINITY, high: f64 }
+
+// Bin by the actual file clock. Preserve both extremes inside a pixel, and
+// include empty columns so an unreported PDOP or power never becomes zero.
+pub fn envelope(marks: [library.Mark], width: u64, mode: RailMetric, prn: u64) -> Envelope {
+    let out = Envelope { high: -std.f64.INFINITY }
+    if marks.is_empty() || width == 0 { return move out }
+    let first = marks[0].sample
+    let span = marks[marks.len()-1].sample-first
+    for m in marks {
+        let x = marker_x(m.sample,first,span,width)
+        if out.bins.is_empty() || out.bins[out.bins.len()-1].x != x { out.bins.push(RailColumn { x }) }
+        let .Some(y) = mode.value(m,prn) else { continue }
+        if !y.is_finite() { continue }
+        let index = out.bins.len()-1
+        let c = out.bins[index]
+        c.low = if c.valid { c.low.min(y) } else { y }
+        c.high = if c.valid { c.high.max(y) } else { y }
+        c.valid = true; c.used = c.used || m.used > 0; c.qualified = c.qualified || m.ranges > 0
+        if mode == .Strength && prn > 0 && m.trace(prn) is .Some(t) && t.weak { c.weak = true }
+        out.bins[index] = c
+        out.low = out.low.min(y); out.high = out.high.max(y)
+    }
+    if mode == .Locked { out.low = 0.0; out.high = out.high.max(1.0) }
+    else if out.low.is_finite() {
+        let margin = (out.high-out.low)*0.08
+        let pad = margin.max(if mode == .Pdop { 0.05 } else { 0.5 })
+        out.low -= pad; out.high += pad
+    }
+    move out
+}
+
+pub fn Envelope.draw(d: Envelope, mut v: ui.View<Msg>, k: Ink, w: f32, mode: RailMetric) {
+    if !d.low.is_finite() { return }
+    for j in 0..d.bins.len() {
+        let c = d.bins[j]
+        if !c.valid { continue }
+        let left = if j == 0 { 0.0f32 } else { (c.x+d.bins[j-1].x+1).to_f32()*0.5 }
+        let right = if j+1 == d.bins.len() { w } else { (c.x+d.bins[j+1].x+1).to_f32()*0.5 }
+        let color = if c.weak { k.amber } else if mode != .Locked || c.used { k.accent } else if c.qualified { k.sky } else { k.faint }
+        let base = ((c.low-d.low)/(d.high-d.low)).to_f32()*9.0
+        let peak = ((c.high-d.low)/(d.high-d.low)).to_f32()*9.0
+        if base > 0.0 { bar(mut v,left,18.0-base,right-left,base,color.with_alpha(0.46)) }
+        bar(mut v,left,16.5-peak,right-left,1.5+peak-base,color.with_alpha(0.92))
+    }
+}
+
+test "timeline preserves sparse extrema, weak readings, valid zero power and missing data" {
+    let t = library.Trace { prn: 16, segment: 1, part: .Ca, weak: false, cn0: 40.5, hz: 0.0, dll: 0.0,
+        pll: 0.0, code: 0.0, lock: 0.9, range: .None, residual: .None, sigma: .None }
+    let rows: Vec<library.Mark> = []
+    for sample in [100u64,300,301,302,500] { rows.push(library.mark(receiver.Epoch { sample, total: 500 })) }
+    rows[1].traces = .Some([t,t,library.Trace { prn: 4, cn0: 39.5, ..t },library.Trace { prn: 5, weak: true, cn0: 21.5, ..t },
+        library.Trace { prn: 7, reported: .Some(receiver.Reported { cn0: false }), ..t }])
+    assert strength(rows[1],0) == .Some(40.0) && strength(rows[1],5) == .Some(21.5) && strength(rows[1],7).is_none()
+    assert strength(rows[0],0).is_none() && strength(rows[0],16).is_none()
+    rows[1].rms_dbfs = .Some(-40.0); rows[2].rms_dbfs = .Some(0.0); rows[3].rms_dbfs = .Some(-38.0)
+    rows[1].locked = 21; rows[2].locked = 1; rows[3].locked = 14
+    let iq = envelope(rows,9,.Power,0)
+    assert iq.bins.len() == 3 && !iq.bins[0].valid && !iq.bins[2].valid
+    assert iq.bins[1].x == 4 && iq.bins[1].low == -40.0 && iq.bins[1].high == 0.0
+    let locks = envelope(rows,9,.Locked,0)
+    assert locks.low == 0.0 && locks.high == 21.0 && locks.bins[1].low == 1.0
+    assert envelope(rows,9,.Strength,5).bins[1].weak && !envelope(rows,9,.Strength,0).bins[1].weak
+    assert !envelope(rows,9,.Pdop,0).low.is_finite()
+}

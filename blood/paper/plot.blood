@@ -1,0 +1,188 @@
+namespace paper
+
+@derive(Copy)
+priv struct Frame { box: Rect, area: analysis.Area, scale: f64, columns: u64 }
+
+priv fn px(f: Frame, v: f64) -> f64 {
+    f.box.left+f.area.x.fraction(v).clamp(-1e9,1e9)*(f.box.right-f.box.left)
+}
+priv fn py(f: Frame, v: f64) -> f64 {
+    f.box.bottom-f.area.y.fraction(v).clamp(-1e9,1e9)*(f.box.bottom-f.box.top)
+}
+
+priv fn bounds(lo: f64, hi: f64, pad: f64) -> analysis.Bounds {
+    if !lo.is_finite() || !hi.is_finite() { return analysis.Bounds { lo: 0.0, hi: 1.0 } }
+    let gap = if lo == hi { (lo.abs()*1e-8).max(0.05) } else { (hi-lo)*pad }
+    analysis.Bounds { lo: lo-gap, hi: hi+gap }
+}
+
+priv fn frame(doc: Document, data: [Vec<analysis.Datum>], cancel: std.sync.Atomic<bool>) -> Frame fails { receiver.Error } {
+    let h = doc.head; let style = h.style
+    let w = style.width.to_f64(); let height = style.height.to_f64()
+    let scale = (w/1080.0).min(height/600.0)
+    let left = 146.0*scale; let right = w-(if is_heat(h) { 145.0 } else { 68.0 })*scale
+    let count = 0u64
+    let xmin = std.f64.INFINITY; let xmax = -std.f64.INFINITY
+    let ymin = std.f64.INFINITY; let ymax = -std.f64.INFINITY
+    for i in 0..h.curves.len() {
+        if h.curves[i].input { continue }
+        count += 1
+        visit(doc,i,data,cancel) { row =>
+            if row.x is .Some(x) {
+                let lo = if row.column is .Some(b) { b.lo } else { x }
+                let hi = if row.column is .Some(b) { b.hi } else { x }
+                xmin = xmin.min(lo); xmax = xmax.max(hi)
+            }
+            if row.y is .Some(y) {
+                let lo = if row.cell is .Some(b) { b.lo } else { y }
+                let hi = if row.cell is .Some(b) { b.hi } else { y }
+                ymin = ymin.min(lo); ymax = ymax.max(hi)
+            }
+        }?
+    }
+    if count == 0 { fail .Invalid("Missing figure series") }
+    let cols = std.num.min(count,if count > 8 { 8u64 } else { 4u64 })
+    let top = (87.0+28.0*((count+cols-1)/cols).to_f64())*scale
+    let box = Rect { left, top, right, bottom: height-89.0*scale }
+    if !h.equal && h.window is .Some(window) {
+        xmin = window.start; xmax = window.end
+    }
+    if h.diagnostic is .Some(selection) && selection.plot == .PromptIQ && xmin.is_finite() {
+        xmax = xmin.abs().max(xmax.abs()); xmin = -xmax
+        ymax = ymin.abs().max(ymax.abs()); ymin = -ymax
+    }
+    let a = analysis.Area { x: style.horizontal ?? bounds(xmin,xmax,if h.equal { 0.05 } else { 0.0 }),
+        y: style.vertical ?? bounds(ymin,ymax,if is_heat(h) { 0.0 } else { 0.06 }) }
+    if h.equal { a.equal((box.right-box.left)/(box.bottom-box.top)) }
+    if !a.x.valid() || !a.y.valid() { fail .Invalid("Invalid coordinate limits") }
+    Frame { box, area: a, scale, columns: cols }
+}
+
+priv fn palette(i: u64, mono: bool) -> u32 {
+    if mono { return 0x191919 }
+    let colors: [u32; 8] = [0x007565,0x2858bf,0xb95408,0x78409e,0xb22354,0x0479a5,0x4a7218,0x745121]
+    colors[i%8]
+}
+
+priv fn thermal(t: f64, mono: bool) -> u32 {
+    let f = t.clamp(0.0,1.0)
+    if mono { return (231.0-210.0*f).round().to_u32()*65793 }
+    let colors: [u32; 6] = [0x101836,0x283b70,0x176990,0x13a69e,0x89d798,0xffda62]
+    let i = std.num.min(4u64,(f*5.0).to_u64()); let frac = f*5.0-i.to_f64()
+    let color = 0u32
+    for k in [0u32,8,16] {
+        let left = ((colors[i]>>k)&255).to_u8(); let right = ((colors[i+1]>>k)&255).to_u8()
+        color |= channel(left,right,frac).to_u32()<<k
+    }
+    color
+}
+
+priv fn temperature(h: Header) -> analysis.Bounds {
+    if h.spectrum is .Some(s) && s.limits is .Some(limits) { return limits }
+    if h.grid is .Some(g) && g.linear { return analysis.Bounds { lo: 0.0, hi: 1.0 } }
+    analysis.Bounds { lo: analysis.GRID_DB_FLOOR, hi: 0.0 }
+}
+
+// Liang-Barsky clipping operates on the original segment. A pair of
+// off-scale observations may still cross the visible portion of the plot.
+priv fn cut(a: Point, b: Point, bounds: Rect) -> Option<(Point,Point)> {
+    let x = b.x-a.x; let y = b.y-a.y
+    let p = [-x,x,-y,y]; let q = [a.x-bounds.left,bounds.right-a.x,a.y-bounds.top,bounds.bottom-a.y]
+    let lo = 0.0f64; let hi = 1.0f64
+    for i in 0..4u64 {
+        if p[i] == 0.0 { if q[i] < 0.0 { return .None }; continue }
+        if p[i] < 0.0 { lo = lo.max(q[i]/p[i]) } else { hi = hi.min(q[i]/p[i]) }
+        if lo > hi { return .None }
+    }
+    .Some((Point { x: a.x+x*lo, y: a.y+y*lo },Point { x: a.x+x*hi, y: a.y+y*hi }))
+}
+
+priv struct Pen {
+    color: u32, width: f64, dash: Vec<f64> = [], piece: u64 = 0, used: f64 = 0.0,
+    last: Option<Point> = .None, alone: bool = false, fresh: bool = true, parts: u64 = 0,
+}
+
+priv fn pen(i: u64, style: analysis.Style, scale: f64) -> Pen {
+    let p = Pen { color: palette(i,style.mono), width: style.stroke*scale }
+    if style.mono && i%8 != 0 {
+        for num in analysis.DASHES[i%8].split(" ") {
+            p.dash.push((std.num.parse_f64(num) ?? 1.0)*scale*1.3*(style.stroke/1.8).max(1.0))
+        }
+    }
+    move p
+}
+
+priv fn draw_segment(mut c: Canvas, mut p: Pen, a: Point, b: Point) {
+    let .Some((start,end)) = cut(a,b,c.bitmap.clip) else { p.fresh = true; return }
+    if p.dash.is_empty() {
+        segment(mut c,start,end,p.color,p.width,p.fresh || start.x != a.x || start.y != a.y)
+        p.fresh = b.x != end.x || b.y != end.y; p.parts += 1
+        return
+    }
+    let x = end.x-start.x; let y = end.y-start.y; let length = (x*x+y*y).sqrt()
+    let at = 0.0f64
+    while at < length {
+        let size = p.dash[p.piece]; let take = (size-p.used).min(length-at)
+        if p.piece%2 == 0 {
+            let left = Point { x: start.x+x*(at/length), y: start.y+y*(at/length) }
+            let right = Point { x: start.x+x*((at+take)/length), y: start.y+y*((at+take)/length) }
+            segment(mut c,left,right,p.color,p.width); p.parts += 1
+        }
+        at += take; p.used += take
+        if p.used >= size-1e-8 { p.used = 0.0; p.piece = (p.piece+1)%p.dash.len() }
+    }
+}
+
+priv fn end_arc(mut c: Canvas, mut p: Pen) {
+    if p.alone && p.last is .Some(a) {
+        let b = Point { x: a.x+0.01, y: a.y }
+        draw_segment(mut c,mut p,a,b)
+    }
+    p.last = .None; p.alone = false; p.fresh = true; p.piece = 0; p.used = 0.0
+}
+
+priv fn draw_rows(mut c: Canvas, doc: Document, data: [Vec<analysis.Datum>], f: Frame, fd: std.os.Fd,
+    cancel: std.sync.Atomic<bool>) -> u64 needs { std.sys.Fs } fails { receiver.Error } {
+    let h = doc.head; let drawn = 0u64; let heat = is_heat(h)
+    clip(mut c,f.box)
+    for i in 0..h.curves.len() {
+        if h.curves[i].input { continue }
+        let p = pen(i,h.style,f.scale)
+        if h.diagnostic is .Some(selection) && selection.plot == .PromptIQ { p.width *= 2.2 }
+        if c.kind == .Svg { c.out.push_str("<g data-run=\"${h.sources[h.curves[i].run].id}\" aria-label=\"${analysis.escape(h.curves[i].label)}\">\n") }
+        if !heat { start_ink(mut c,p.color,p.width) }
+        visit(doc,i,data,cancel) { row =>
+            if row.x is .Some(x) && row.y is .Some(y) {
+                if heat {
+                    if row.column is .Some(col) && row.cell is .Some(cell) && row.power is .Some(value) {
+                        let z = if h.grid is .Some(g) { analysis.grid_level(value,g.peak,g.linear) } else { value }
+                        let box = Rect { left: px(f,col.lo), right: px(f,col.hi), top: py(f,cell.hi), bottom: py(f,cell.lo) }
+                        rectangle(mut c,box,thermal(temperature(h).fraction(z),h.style.mono)); drawn += 1
+                    }
+                } else {
+                    if row.break_before { end_arc(mut c,mut p) }
+                    let pt = Point { x: px(f,x), y: py(f,y) }
+                    if p.last is .Some(prev) { draw_segment(mut c,mut p,prev,pt); p.alone = false }
+                    else { p.alone = true }
+                    p.last = .Some(pt); drawn += 1
+                }
+            }
+            if p.parts >= 1024 {
+                end_ink(mut c); start_ink(mut c,p.color,p.width); p.fresh = true; p.parts = 0
+            }
+            if c.out.len() >= 65536 { flush_canvas(mut c,fd)? }
+        }?
+        if !heat { end_arc(mut c,mut p); end_ink(mut c) }
+        if c.kind == .Svg { c.out.push_str("</g>\n") }
+    }
+    unclip(mut c)
+    drawn
+}
+
+test "lines crossing manual axis limits are clipped without a false horizontal edge" {
+    let box = Rect { left: 1.0, right: 3.0, top: 2.0, bottom: 6.0 }
+    let .Some((a,b)) = cut(Point {},Point { x: 4.0, y: 8.0 },box) else { assert false; return }
+    assert a.x == 1.0 && a.y == 2.0 && b.x == 3.0 && b.y == 6.0
+    assert cut(Point {},Point { x: 4.0 },box).is_none()
+    assert thermal(0.0,false) == 0x101836 && thermal(1.0,false) == 0xffda62
+}

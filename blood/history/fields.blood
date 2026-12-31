@@ -1,0 +1,95 @@
+namespace history
+
+// Old component and CNAV snapshots use decimal strings to retain f64
+// precision. L1 C/A snapshots store JSON numbers. Keep missing values
+// separate from malformed values and reject non-finite measurements.
+pub fn field(v: std.json.DocNode, name: str) -> std.json.DocNode from { v } fails { receiver.Error } {
+    let .Some(x) = v.get(name) else { fail .Archive("Missing Rune field '$name'") }
+    x
+}
+
+pub fn present(v: std.json.DocNode, name: str) -> bool {
+    if v.get(name) is .Some(x) { return !x.is_null() }
+    false
+}
+
+pub fn element(v: std.json.DocNode, i: u64) -> std.json.DocNode from { v } fails { receiver.Error } {
+    let .Some(x) = v.at(i) else { fail .Archive("Missing Rune array element $i") }
+    x
+}
+
+pub fn val(v: std.json.DocNode) -> f64 fails { receiver.Error } {
+    let result = if v.is_str() { std.num.parse_f64(v.as_str() ?? "") ?? std.f64.NAN } else { v.as_f64() ?? std.f64.NAN }
+    if !result.is_finite() { fail .Archive("Expected a finite number in the Rune snapshot") }
+    result
+}
+
+pub fn num(v: std.json.DocNode, name: str) -> f64 fails { receiver.Error } { val(field(v,name)?)? }
+
+pub fn maybe(v: std.json.DocNode, name: str) -> Option<f64> fails { receiver.Error } {
+    if !present(v,name) { return .None }
+    .Some(num(v,name)?)
+}
+
+pub fn uint(v: std.json.DocNode, name: str) -> u64 fails { receiver.Error } {
+    let .Some(n) = field(v,name)?.as_u64() else { fail .Archive("Invalid Rune integer '$name'") }
+    n
+}
+
+pub fn opt_uint(v: std.json.DocNode, name: str) -> Option<u64> fails { receiver.Error } {
+    if !present(v,name) { return .None }
+    .Some(uint(v,name)?)
+}
+
+pub fn text(v: std.json.DocNode, name: str) -> str fails { receiver.Error } {
+    let .Some(s) = field(v,name)?.as_str() else { fail .Archive("Expected Rune text '$name'") }
+    move s
+}
+
+pub fn flag(v: std.json.DocNode, name: str) -> bool fails { receiver.Error } {
+    let .Some(b) = field(v,name)?.as_bool() else { fail .Archive("Invalid Rune flag '$name'") }
+    b
+}
+
+pub fn opt_flag(v: std.json.DocNode, name: str) -> Option<bool> fails { receiver.Error } {
+    if !present(v,name) { return .None }
+    .Some(flag(v,name)?)
+}
+
+pub fn array(v: std.json.DocNode, name: str) -> std.json.DocNode from { v } fails { receiver.Error } {
+    let a = field(v,name)?
+    if !a.is_array() { fail .Archive("Invalid Rune array '$name'") }
+    a
+}
+
+pub fn time(v: std.json.DocNode, name: str) -> Option<navigation.Time> fails { receiver.Error } {
+    if !present(v,name) { return .None }
+    let t = array(v,name)?
+    let week = element(t,0)?.as_u64() ?? 65536
+    let tow = val(element(t,1)?)?
+    if t.len() != 2 || week > 65535 || tow < 0.0 || tow >= navigation.WEEK { fail .Archive("Invalid Rune time '$name'") }
+    .Some(navigation.Time { week: week.to_i64(), tow })
+}
+
+pub fn point(v: std.json.DocNode, name: str) -> navigation.Point fails { receiver.Error } {
+    let p = array(v,name)?
+    if p.len() != 3 { fail .Archive("Expected 3 coordinates in '$name'") }
+    navigation.Point { x: val(element(p,0)?)?, y: val(element(p,1)?)?, z: val(element(p,2)?)? }
+}
+
+pub fn policy(s: str) -> navigation.Policy fails { receiver.Error } {
+    match s {
+        "strict" => .Strict, "l1_reference" => .L1Reference, "research" => .Research,
+        _ => fail .Archive("Unknown GPS-L5 health policy"),
+    }
+}
+
+test "Archived GPS times and ECEF values retain decimal precision and missing data" {
+    let d = std.json.Doc.parse("{\"gps\":[2435,\"116176.12499999929\"],\"pos\":[-1,\"2.9\",0.0],\"x\":null,\"bad\":\"NaN\"}")?
+    let v = d.root()
+    let .Some(t) = time(v,"gps")? else { assert false; return }
+    assert t.week == 2435 && t.tow == 116176.12499999929
+    assert point(v,"pos")? == navigation.Point { x: -1.0, y: 2.9 }
+    assert maybe(v,"x")?.is_none() && maybe(v,"absent")?.is_none()
+    assert (try maybe(v,"bad")) is .Err(_)
+}

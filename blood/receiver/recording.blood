@@ -1,0 +1,89 @@
+namespace receiver
+
+@derive(Copy, Eq, std.Json)
+pub enum TimeOrigin { Utc, Lock, Conflict }
+
+@derive(Copy, Eq, std.Json)
+pub struct RecordingTime { origin: TimeOrigin, gps: Option<navigation.Time> = .None }
+
+// A recorder's DATE and TIME can come from an unset local clock. Only
+// explicit UTC evidence is useful for disambiguating the broadcast week.
+pub fn parse_time(text: str) -> Option<RecordingTime> {
+    let lines = text.strip_prefix("\u{feff}") ?? text.clone()
+    let section = ""
+    let start: Option<navigation.Time> = .None
+    let lock: Option<navigation.Time> = .None
+    let invalid = Option.Some(RecordingTime { origin: .Conflict })
+    for line in lines.lines() {
+        let s = line.trim()
+        if s.starts_with("[") { section = std.text.ascii_upper_str(s); continue }
+        if !(section is "" | "[NOTES]" | "[RECORDING]") { continue }
+        let pair = std.text.split_once(s,"=") catch { _ => continue }
+        let key = std.text.ascii_upper_str(pair.before.trim())
+        if !(key is "UTC" | "UTC_LOCK_TIME") { continue }
+        let .Some(time) = navigation.from_utc(pair.after.trim(),key == "UTC_LOCK_TIME") else { return invalid }
+        if key == "UTC" {
+            if start.is_some() { return invalid }
+            start = .Some(time)
+        } else {
+            if lock.is_some() { return invalid }
+            lock = .Some(time)
+        }
+    }
+    if start is .Some(a) && lock is .Some(b) && a.since(b).abs() >= navigation.WEEK*0.5 { return invalid }
+    if start.is_some() { return .Some(RecordingTime { origin: .Utc, gps: start }) }
+    if lock.is_some() { return .Some(RecordingTime { origin: .Lock, gps: lock }) }
+    .None
+}
+
+pub fn recording_time(file: str) -> Option<RecordingTime> needs { std.sys.Fs } {
+    if !file.is_empty() && sidecar(file) is .Some(text) { return parse_time(text) }
+    .None
+}
+
+pub fn Config.automatic(c: Config) -> bool {
+    c.family == .L1Ca && c.example.is_none() && c.reference_week.is_none() && c.recording_date.is_empty()
+}
+
+pub fn Config.bind_time(mut c: Config) needs { std.sys.Fs } {
+    c.recording_time = if c.automatic() { recording_time(c.file) } else { .None }
+}
+
+pub fn Config.reference(c: Config) -> Option<i64> {
+    if c.reference_week.is_some() { return c.reference_week }
+    if !c.recording_date.is_empty() && navigation.from_date(c.recording_date) is .Some(t) { return .Some(t.week) }
+    if c.recording_time is .Some(stamp) && stamp.gps is .Some(t) { return .Some(t.week) }
+    .None
+}
+
+test "L1 week inputs leave old configuration bindings byte-stable" {
+    let c = defaults(.L1Ca)
+    let encoded = std.json.encode(c)
+    assert encoded.ends_with("\"chunk_ms\":20}")
+    assert std.json.decode<Config>(encoded)? == c
+    c.recording_time = parse_time("UTC=2019-04-06T23:59:42.500Z")
+    c.discover_nav = .Some(true); c.nav_environment = .Some(true)
+    assert c.reference() == .Some(2048)
+    assert std.json.decode<Config>(std.json.encode(c))? == c
+}
+
+test "automatic week evidence is scoped and ignores the recorder's local clock" {
+    for ignored in ["[notes]\nDATE=19/11/2021\nTIME=17:22", "[channel C]\nUTC=2026-09-07T08:12:00Z", "# UTC=2026-09-07T08:12:00Z"] {
+        assert parse_time(ignored).is_none()
+    }
+    for bad in ["UTC=2026-02-29T00:00:00Z", "UTC=1979-01-01T00:00:00Z", "UTC=2026-09-07T08:12:00", "UTC_LOCK_TIME=",
+        "UTC=2016-12-31T23:59:60Z", "UTC=2026-09-07T08:12:00Z\nutc=2026-09-07T08:12:00Z",
+        "UTC=2026-09-07T08:12:00Z\nUTC_LOCK_TIME=2021-11-19 08:12:00"] {
+        assert parse_time(bad) == .Some(RecordingTime { origin: .Conflict })
+    }
+    let c = defaults(.L1Ca)
+    c.recording_time = parse_time("\u{feff}[notes]\r\nUTC=2026-12-18T02:32:40Z")
+    assert c.reference() == .Some(2449)
+    c.recording_time = parse_time("[Notes]\n DATE=19/11/2021\n UTC_LOCK_TIME =2026-09-07 08:15:12")
+    assert c.reference() == .Some(2435)
+    c.recording_time = parse_time("[recording]\nutc=2019-04-07T07:59:41+08:00\nUTC_LOCK_TIME=2019-04-07 00:00:12")
+    assert c.reference() == .Some(2047)
+    for bad in ["", "1980-01-05", "2026-02-29", "2026-9-7", "2026/09/07", "9999-01-01"] { assert navigation.from_date(bad).is_none() }
+    c.recording_time = .None; c.recording_date = "2024-02-29"
+    assert c.reference() == .Some(2303)
+}

@@ -1,0 +1,87 @@
+namespace receiver
+
+// The catalog used only for dating LNAV is deliberately unreachable from
+// measurement formation. A matching issue may date a fix, never change it.
+pub struct Assistance {
+    fallback: navigation.Catalog = navigation.Catalog {}, path: str = "",
+    dates: navigation.Catalog = navigation.Catalog {}, week_path: str = "",
+}
+
+priv fn nav_name(name: str) -> bool {
+    let ext = std.text.ascii_lower_str(std.path.extension(name) ?? "")
+    if ext == "rnx" || ext == "nav" { return true }
+    let b: [u8] = ext
+    b.len() == 3 && b[2] == 110 && b[0] >= 48 && b[0] <= 57 && b[1] >= 48 && b[1] <= 57
+}
+
+priv fn nav_header(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) catch { _ => return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) catch { _ => return false }
+    if st.kind != .File || st.len < 80 { return false }
+    let buf = std.bytes.Bytes.new()
+    if (std.sys.Fs.read_at(fd,0,80,mut buf) ?? 0) != 80 { return false }
+    let line = buf.to_str() catch { _ => return false }
+    navigation.nav_header(line)
+}
+
+priv fn adjacent(file: str) -> Vec<str> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let dir = recording_dir(file,flavor)
+    let paths: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) catch { _ => return move paths }
+    for entry in entries {
+        if !nav_name(entry.name) { continue }
+        let path = std.path.join_in(flavor,dir,entry.name)
+        if nav_header(path) { paths.push(move path) }
+    }
+    paths.sort()
+    move paths
+}
+
+priv fn read_nav(path: str, automatic: bool) -> navigation.Catalog needs { std.sys.Fs } fails { Error } {
+    let ext = std.text.ascii_lower_str(std.path.extension_in(std.path.host_flavor(),path) ?? "")
+    if ext is "gz" | "z" { fail .Invalid("Choose an uncompressed RINEX navigation file") }
+    let bytes = if automatic {
+        std.sys.Fs.read_regular_bounded_nofollow(path,16777216) catch { _ => fail .Read(path.clone()) }
+    } else {
+        std.sys.Fs.read_regular_bounded(path,16777216) catch { _ => fail .Read(path.clone()) }
+    }
+    let text = bytes.to_str() catch { _ => fail .Invalid("RINEX is not UTF-8") }
+    let catalog = navigation.rinex(text)
+    if catalog.records.is_empty() && catalog.iono.is_none() { fail .Invalid("No usable GPS navigation data in RINEX file") }
+    move catalog
+}
+
+pub fn assistance(c: Config, environment: str) -> Assistance needs { std.sys.Fs } fails { Error } {
+    let a = Assistance {}
+    if c.family != .L1Ca || c.example.is_some() { return move a }
+    if !c.nav_file.is_empty() {
+        a.fallback = read_nav(c.nav_file,false)?
+        a.path = c.nav_file.clone()
+    } else if c.nav_environment ?? false {
+        if !environment.is_empty() && (try read_nav(environment,false)) is .Ok(catalog) {
+            a.fallback = move catalog; a.path = environment.clone()
+        }
+    }
+    let discover = c.discover_nav ?? false
+    if !a.fallback.records.is_empty() || (!c.automatic() && (!discover || !a.path.is_empty())) { return move a }
+    let paths = adjacent(c.file)
+    if a.path.is_empty() && discover {
+        for path in paths {
+            let catalog = read_nav(path,true) catch { _ => continue }
+            a.fallback = move catalog; a.path = path.clone(); break
+        }
+    }
+    if c.automatic() && a.fallback.records.is_empty() && paths.len() == 1 {
+        if (try read_nav(paths[0],true)) is .Ok(catalog) && !catalog.records.is_empty() {
+            a.dates = move catalog; a.week_path = paths[0].clone()
+        }
+    }
+    move a
+}
+
+test "only uncompressed navigation suffixes are candidates for automatic dating" {
+    for name in ["a.13n","a.99N","r.NaV","folder/AB.rnx"] { assert nav_name(name) }
+    for name in ["data.dat","nav.13n.Z","x.rnx.gz","a.1n","a.abc","Observation.13o"] { assert !nav_name(name) }
+}

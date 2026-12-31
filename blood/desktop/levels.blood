@@ -1,0 +1,179 @@
+namespace gnsscope
+
+@derive(Copy, Eq, std.Json)
+pub enum LevelMode { Overlay, Rows, Bars }
+
+pub fn Analysis.level_mode(mut a: Analysis, side: u64, mode: LevelMode) {
+    if side > 1 || (side == 1 && !a.location.split) { return }
+    let p = a.location.panes.at(side)
+    if p.page != .Overview { return }
+    p.levels = if mode == .Overlay { .None } else { .Some(mode) }
+    a.location.panes.set(side,p); a.location.side = side; a.hover = .None
+}
+
+// Commit row and time as one history step. Hovering over a lane previews
+// its timestamp but does not change the inspected satellite.
+pub fn Analysis.select_level(mut a: Analysis, h: Hover) {
+    if h.level_prn == 0 || h.kind != .Strength || h.side > 1 || (h.side == 1 && !a.location.split) { return }
+    let p = a.location.panes.at(h.side)
+    if p.page != .Overview || p.levels != .Some(.Rows) || !a.knows_prn(h.level_prn) || p.prn == h.level_prn { return }
+    if !p.shows(h.level_prn,focused(a.current,p)) { return }
+    p.prn = h.level_prn; p.clear_grid()
+    a.location.panes.set(h.side,p); a.location.event_page = .None
+}
+
+pub fn level_buttons(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64) {
+    v.row("modes",ui.Box { w: .Hug, h: fixed(23.0), gap: 1.0, align: .Center }) { mut v =>
+        for mode in [LevelMode.Overlay,.Rows,.Bars] {
+            let title = match mode { .Overlay => k.t("Overlay","叠加"), .Rows => k.t("Rows","分行"), .Bars => k.t("Bars","柱状") }
+            let on = (p.levels ?? .Overlay) == mode
+            choice(mut v,k,library.name(mode),title,.Levels(side,mode),on,.Hug,23.0,11.5)
+            let tip = match mode {
+                .Overlay => k.t("Show visible satellites on one time axis","在同一时间轴叠加可见卫星"),
+                .Rows => k.t("One trace per satellite, with the same vertical limits","每星一行，纵轴范围相同"),
+                .Bars => k.t("Current reading, mean and peak over the saved run","当前读数与全任务的均值、峰值"),
+            }
+            hint(mut v,tip)
+        }
+    }
+}
+
+pub fn level_ids(a: Analysis, side: u64) -> Vec<u64> {
+    let pane = a.location.panes.at(side); let selected = focused(a.current,pane)
+    let ids: Vec<u64> = []
+    for prn in 1..64u64 {
+        if !pane.shows(prn,selected) { continue }
+        if a.levels.by_prn[prn].n > 0 || prn == pane.prn { ids.push(prn) }
+    }
+    move ids
+}
+
+priv fn level_label(mut v: ui.View<Msg>, k: Ink, f: radio.Family, side: u64, prn: u64, on: bool) {
+    let label = f.sv(prn)
+    let style = v.style(ui.Style { bg: .Some(if on { k.active } else { ui.Color.clear() }), hover_bg: .Some(k.hover),
+        color: .Some(k.series(prn)), text_align: .Some(.Center), radius: 4.0, pad: ui.Insets.xy(2.0,3.0), font: font(11.5,ui.FACE_SEMIBOLD) })
+    v.button_box("satellite",label,fixed(40.0),fixed(21.0),style,.Satellite(side,if on { 0 } else { prn }))
+    v.describe_radio(on)
+    hint(mut v,k.t("Inspect $label without moving the cursor","查看 $label，保持当前时间"))
+    context_trigger(mut v,side,.Satellite(prn))
+}
+
+priv fn current_level(m: library.Mark, prn: u64) -> (str,bool) {
+    let .Some(point) = observation_at(m,prn,.Strength) else { return ("—",false) }
+    let value = fmt(point.value,1)
+    (if point.weak { "$value*" } else { value.clone() },point.weak)
+}
+
+priv fn value_cell(mut v: ui.View<Msg>, k: Ink, m: library.Mark, prn: u64) {
+    let (text,weak) = current_level(m,prn)
+    table_value(mut v,"current",text,52.0,if weak { k.amber } else { k.text })
+}
+
+// A lane reserves the same margins as a normal chart without duplicating
+// its tick labels. The bottom 22 pt are drawn once, under the last lane.
+pub fn level_rows(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, rate: f64, w: f32,
+    ids: [u64], ax: Axes, lines: [Polyline]) {
+    let height = ax.h-22.0
+    let p = a.location.panes.at(side)
+    let at = a.preview(side); let m = a.file.marks[at]
+    let t = m.sample.to_f64()/rate
+    v.col("level-rows",ui.Box { w: fixed(w) }) { mut v =>
+        for i in ids {
+            let on = p.prn == i
+            v.row_ix(i,ui.Box { h: fixed(height), gap: 6.0, align: .Center }) { mut v =>
+                level_label(mut v,k,f,side,i,on)
+                v.col("lane",ui.Box { w: fixed(ax.w), h: fixed(height) }) { mut v =>
+                    bar(mut v,0.0,1.0,ax.w,height-2.0,if on { k.active } else { k.field },3.0)
+                    for j in 1..4u64 {
+                        bar(mut v,ax.x(ax.start+(ax.end-ax.start)*j.to_f64()/4.0),1.0,1.0,height-2.0,k.line.with_alpha(0.70))
+                    }
+                    a.paint_cursor(mut v,k,side,ax,rate)
+                    v.tris(lines[i].vertices)
+                    if t >= ax.start && t <= ax.end && observation_at(m,i,.Strength) is .Some(x) && x.value >= ax.lo && x.value <= ax.hi {
+                        bar(mut v,ax.x(t)-2.6,ax.y(x.value)-2.6,5.2,5.2,if x.weak { k.amber } else { k.series(i) },2.6)
+                    }
+                    a.draw_brush(mut v,k,ax,side,.Strength)
+                }
+                graph_pointer(mut v,a,ax,side,.Strength,i)
+                let (value,_) = current_level(m,i)
+                v.describe_label("${f.sv(i)}  $value dB-Hz")
+                value_cell(mut v,k,m,i)
+            }
+        }
+        v.row("axis",ui.Box { h: fixed(19.0), align: .Center }) { mut v =>
+            text_at(mut v,"${fmt(ax.start,ax.x_digits)} s",46.0,2.0,96.0,k.faint,10.5)
+            text_at(mut v,"${fmt(ax.lo,1)} – ${fmt(ax.hi,1)} dB-Hz",46.0,2.0,ax.w,k.faint,10.5,.Center)
+            text_at(mut v,"${fmt(ax.end,ax.x_digits)} s",46.0+ax.w-96.0,2.0,96.0,k.faint,10.5,.Right)
+        }
+    }
+}
+
+pub fn level_bars(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, w: f32) {
+    let ids = level_ids(a,side)
+    if ids.is_empty() { no_data(mut v,k,"no-bars",k.t("No visible C/N₀ readings","无可见载噪比读数")); return }
+    let m = a.file.marks[a.preview(side)]
+    let focus = a.location.panes.at(side).prn
+    let span = w-220.0
+    let maximum = 50.0f64
+    for i in ids { maximum = maximum.max((a.levels.by_prn[i].peak/10.0).ceil()*10.0) }
+    v.col("level-bars",ui.Box { w: fixed(w) }) { mut v =>
+        v.row("header",ui.Box { gap: 6.0, align: .Center, h: fixed(21.0) }) { mut v =>
+            table_value(mut v,"prn","SV",40.0,k.faint,true)
+            cell(mut v,"scale","  0 – ${fmt(maximum,0)} dB-Hz",fixed(span),k.faint,11.0)
+            table_value(mut v,"value",k.t("Now","当前"),52.0,k.faint,true)
+            table_value(mut v,"mean",k.t("Mean","均值"),52.0,k.muted,true)
+            table_value(mut v,"peak",k.t("Peak","峰值"),52.0,k.sky,true)
+        }
+        for i in ids {
+            let stat = a.levels.by_prn[i]
+            let mean: Option<f64> = if stat.n > 0 { .Some(stat.sum/stat.n.to_f64()) } else { .None }
+            let on = i == focus
+            v.row_ix(i,ui.Box { gap: 6.0, h: fixed(23.0), align: .Center }) { mut v =>
+                level_label(mut v,k,f,side,i,on)
+                v.col("bar",ui.Box { w: fixed(span), h: fixed(21.0) }) { mut v =>
+                    let scale = (span-2.0)/maximum.to_f32()
+                    bar(mut v,0.0,6.0,span,9.0,k.line.with_alpha(0.50),4.0)
+                    if observation_at(m,i,.Strength) is .Some(x) {
+                        let ink = if x.weak { k.amber } else { k.series(i) }
+                        bar(mut v,0.0,6.0,x.value.max(0.0).to_f32()*scale,9.0,ink.with_alpha(if on { 1.0 } else { 0.78 }),4.0)
+                    }
+                    if mean is .Some(avg) {
+                        bar(mut v,avg.max(0.0).to_f32()*scale,3.0,1.5,15.0,k.text)
+                        bar(mut v,stat.peak.max(0.0).to_f32()*scale,3.0,2.0,15.0,k.sky)
+                    }
+                }
+                v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+                    if ev.kind is .Down { button: .Left, .. } { .Send(.Satellite(side,if on { 0 } else { i })) } else { .Pass }
+                }
+                let (value,_) = current_level(m,i)
+                v.describe_label("${f.sv(i)}  $value dB-Hz")
+                value_cell(mut v,k,m,i)
+                table_value(mut v,"mean",opt(mean,1),52.0,k.muted)
+                table_value(mut v,"peak",if stat.n == 0 { "—" } else { fmt(stat.peak,1) },52.0,k.sky)
+            }
+        }
+    }
+}
+
+test "overview lanes use all measured satellites and preserve missing and weak levels" {
+    let a = Analysis {}
+    let t = library.Trace { prn: 16, segment: 1, part: .Ca, weak: true, cn0: 15.625, hz: 0.0, dll: 0.0, pll: 0.0,
+        code: 0.0, lock: 0.9, range: .None, residual: .None, sigma: .None }
+    let m = library.mark(receiver.Epoch { sample: 100, total: 200 })
+    m.traces = .Some([t,library.Trace { prn: 3, cn0: 45.5, weak: false, ..t }])
+    m.activity = .Some(library.Activity { present: (1u64<<16)|(1u64<<3) })
+    a.file.marks.push(move m); a.file.marks.push(library.mark(receiver.Epoch { sample: 200, total: 200 }))
+    a.levels.extend(a.file.marks); a.location.epoch = 1; a.location.split = true
+    a.level_mode(1,.Rows); assert a.location.panes.right.levels.is_none()
+    a.location.panes.right = Pane { a: .Some(0), b: .Some(1) }
+    a.level_mode(1,.Rows)
+    assert level_ids(a,1) == [3u64,16] && current_level(a.file.marks[1],16) == ("—",false)
+    assert current_level(a.file.marks[0],16) == ("${fmt(t.cn0,1)}*",true) && strength(a.file.marks[0],0) == .Some(45.5)
+    a.select_level(Hover { kind: .Strength, side: 1, x: 0.5, y: 0.5, level_prn: 16 })
+    assert a.location.active().prn == 16 && a.location.epoch == 1 && a.location.panes.left == Pane {}
+    a.visibility(1,3,.Toggle); a.level_mode(1,.Bars)
+    assert !a.location.active().can_measure() && level_ids(a,1) == [16u64]
+    a.level_mode(1,.Overlay)
+    assert a.location.active().can_measure() && a.location.active().a == .Some(0) && a.location.active().b == .Some(1)
+    assert !std.json.encode(a.location.active()).contains("levels")
+}

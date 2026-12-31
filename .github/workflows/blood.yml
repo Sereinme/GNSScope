@@ -1,0 +1,136 @@
+name: Blood workbench
+
+on:
+  pull_request:
+    branches: [rewrite/blood]
+  push:
+    branches: [rewrite/blood]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Blood 0.0.28 / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2025]
+    env:
+      BLOOD_THREADS: '4'
+      PYTHONUTF8: '1'
+      NO_COLOR: '1'
+    steps:
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux window and software Vulkan runtime
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-19 libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev mesa-vulkan-drivers libvulkan1 libgtk-3-0t64 fonts-noto-cjk xvfb xauth xdotool xclip
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+          cd "$RUNNER_TEMP"
+          file=wgpu-linux-x86_64-release.zip
+          gh release download v29.0.1.1 --repo gfx-rs/wgpu-native --pattern "$file"
+          echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $file" | sha256sum -c -
+          sudo unzip -oq "$file" 'include/webgpu/*.h' 'lib/libwgpu_native.so' -d /usr/local
+          sudo ldconfig
+      - name: Install pinned Blood compiler
+        if: runner.os != 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          if [[ $RUNNER_OS == macOS ]]; then
+            file=blood-0.0.28-macos-arm64.tar.gz
+            digest=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+          else
+            file=blood-0.0.28-linux-x86_64.tar.gz
+            digest=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          fi
+          gh release download v0.0.28 --repo anomalyco/blood --pattern "$file"
+          echo "$digest  $file" | shasum -a 256 -c -
+          mkdir toolchain
+          tar -xzf "$file" -C toolchain
+          echo "$PWD/toolchain" >> "$GITHUB_PATH"
+      - name: Install pinned Windows compiler and check OLE drops
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $installer = Join-Path $env:RUNNER_TEMP 'install.ps1'
+          $script = gh api 'repos/anomalyco/blood/contents/tools/install/install.ps1?ref=c3b7430d145ebedb7248e0b92a86780d14c8c211' --jq .content
+          [IO.File]::WriteAllBytes($installer, [Convert]::FromBase64String(($script -join '')))
+          if ((Get-FileHash $installer).Hash -ne 'f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af') { throw 'Installer hash mismatch' }
+          $prefix = Join-Path $env:RUNNER_TEMP 'toolchain'
+          pwsh -NoProfile -File $installer -Version 0.0.28 -InstallRoot $prefix -NoPathUpdate -ExpectedSha256 096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b
+          "$prefix\bin" >> $env:GITHUB_PATH
+          'BLOOD_UI_FORCE_WARP=1' >> $env:GITHUB_ENV
+          clang -std=c17 -Wall -Wextra -Werror scripts/blood_drop_windows.c -lole32 -lshell32 -luuid -luser32 -o "$env:RUNNER_TEMP\ole.exe"
+          & "$env:RUNNER_TEMP\ole.exe"
+      - name: Check, test and build the locked workspace
+        shell: bash
+        working-directory: blood
+        run: |
+          set -euo pipefail
+          blood --version
+          blood pkg fetch
+          git diff --exit-code -- package.lock
+          blood check --frozen --all-errors
+          blood test --release --engine native --all-errors --frozen
+          mkdir -p ../target
+          suffix=''
+          if [[ $RUNNER_OS == Windows ]]; then suffix=.exe; fi
+          blood build gnsscope.main --release --opt 3 --frozen --all-errors -o "../target/gnsscope-blood$suffix"
+      - name: Verify examples, archive, exports and desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=target/gnsscope-blood
+          if [[ $RUNNER_OS == Windows ]]; then binary=$binary.exe; fi
+          if [[ $RUNNER_OS == macOS ]]; then
+            app=$(scripts/package-blood-macos.sh --skip-build)
+            binary="$app/Contents/MacOS/GNSScope"
+            python3 -B scripts/blood_bundle_qa.py --app "$app"
+          fi
+          python3 -B scripts/blood_examples_qa.py --binary "$binary"
+          python3 -B scripts/blood_recording_qa.py --binary "$binary"
+          python3 -B scripts/blood_roundtrip_qa.py --binary "$binary" generated
+          python3 -B scripts/blood_library_qa.py --binary "$binary"
+          python3 -B scripts/blood_history_qa.py --binary "$binary"
+          python3 -B scripts/blood_preset_qa.py --binary "$binary"
+          python3 -B scripts/blood_experiment_qa.py --binary "$binary"
+          python3 -B scripts/blood_desktop_qa.py --binary "$binary" --frames 12
+          "$binary" --run target/demo.sqlite3 --example demo
+          "$binary" --probe-ui target/demo.sqlite3 1 8
+          "$binary" --render target/demo.sqlite3 target/tracking.png 1 tracking 1440 900 zh dark 3
+          "$binary" --plot target/demo.sqlite3 1 cn0 target/cn0.json
+          test -s target/tracking.png && test -s target/cn0.json
+      - name: Build the AppKit window and drop probes without a desktop session
+        if: runner.os == 'macOS'
+        run: python3 -B scripts/blood_window_qa.py --build-only
+      - name: Verify Windows application identity and embedded icon
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/gnsscope-blood.exe
+          if ($exe.VersionInfo.ProductName -ne 'GNSScope Blood') { throw 'Missing Blood product name' }
+          if ($exe.VersionInfo.FileDescription -ne 'GNSScope offline GPS and BeiDou receiver') { throw 'Missing file description' }
+          python3 -B scripts/blood_icon_qa.py $exe.FullName
+      - name: Verify Linux file operations on an isolated display
+        if: runner.os == 'Linux'
+        run: bash scripts/blood_panels_linux.sh

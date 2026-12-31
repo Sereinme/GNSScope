@@ -1,0 +1,178 @@
+namespace navigation
+
+// BCH(15,11) with generator x^4 + x + 1. The four-bit remainder identifies
+// a single wrong bit. Header, time and continuity are checked independently.
+priv fn bch(mut word: [u8]) -> u64 {
+    let rem = 0u8
+    for x in word { rem = ((rem<<1)|x)^(if rem >= 8 { 19u8 } else { 0u8 }) }
+    if rem == 0 { return 0 }
+    let syndrome = 1u8
+    for j in 0..15u64 {
+        if syndrome == rem { word[14-j] ^= 1; return 1 }
+        syndrome = (syndrome<<1)^(if syndrome >= 8 { 19u8 } else { 0u8 })
+    }
+    5
+}
+
+priv struct Page { bits: Bits, message: Message, origin: f64 }
+
+priv fn decode_b1(raw: [u8], origin: f64, index: u64, geo: bool) -> Option<Page> {
+    if raw.len() != 300 { return .None }
+    let inverted = raw[0]^1
+    let bits = Bits { base: 0, bds: true, raw: Vec.filled<u8>(300,0) }
+    for j in 0..30u64 { bits.raw[j] = raw[j]^inverted }
+    if bits.u(0,11) != 0x712 { return .None }
+    let corrected = bch(mut bits.raw[15..30])
+    for n in 1..10u64 {
+        let offset = 30*n
+        for lane in 0..2u64 {
+            let word: [u8; 15] = [0; 15]
+            for j in 0..15u64 { word[j] = raw[offset+2*j+lane]^inverted }
+            corrected += bch(mut word)
+            if corrected > 4 { return .None }
+            for j in 0..11u64 { bits.raw[offset+11*lane+j] = word[j] }
+            for j in 0..4u64 { bits.raw[offset+22+4*lane+j] = word[11+j] }
+        }
+    }
+    let id = bits.u(15,3)
+    let sow = bits.u(18,20)
+    if id < 1 || id > 5 || sow >= 604800 { return .None }
+    let page = if geo && id == 1 { bits.u(42,4) } else { 0u64 }
+    if geo {
+        if sow%3 != 0 || (id == 1 && page != sow/3%10+1) { return .None }
+    } else if sow%30 != (id-1)*6 { return .None }
+    let ms = sow*1000+(if geo { (id-1)*600 } else { 0u64 })
+    let m = Message { id, page, corrected, inverted: inverted != 0, anchor: Anchor { index, tow: ms.to_f64()/1000.0 } }
+    if id == 1 && (!geo || page == 1) {
+        m.week = .Some(bits.u(if geo { 64 } else { 60 },13).to_i64())
+        m.healthy = .Some(bits.u(if geo { 46 } else { 42 },1) == 0)
+        m.ura = .Some(bits.u(if geo { 60 } else { 48 },4))
+    }
+    .Some(Page { bits: move bits, message: m, origin })
+}
+
+// Keep only the current subframe and the next eleven-bit preamble. D2
+// keeps both pairings until a complete, independently checked page wins.
+priv struct Lane {
+    sum: f64 = 0.0, votes: u64 = 0, partial: u64 = 0, start: f64 = 0.0,
+    ix: u64 = 0, count: u64 = 0, bits: [u8; 311] = [0; 311], origins: [f64; 311] = [0.0; 311],
+}
+
+priv fn Lane.push(mut l: Lane, index: u64, origin: f64, phase: u64, span: u64, value: f64) -> Option<Page> {
+    if phase != l.partial {
+        l.sum = 0.0; l.votes = 0; l.partial = 0; l.count = 0
+        if phase != 0 { return .None }
+    }
+    if phase == 0 { l.start = origin }
+    if span == 2 && phase == 1 && l.sum*value < 0.0 {
+        l.sum = 0.0; l.votes = 0; l.partial = 0; l.count = 0
+        return .None
+    }
+    if value != 0.0 { l.votes += 1 }
+    l.sum += value
+    l.partial += 1
+    if l.partial < span { return .None }
+    l.partial = 0
+    let valid = l.sum != 0.0 && (span == 2 || l.votes >= 16)
+    let bit: u8 = if l.sum < 0.0 { 1 } else { 0 }
+    l.votes = 0
+    l.sum = 0.0
+    if !valid { l.count = 0; return .None }
+    l.origins[l.ix] = l.start
+    l.bits[l.ix] = bit
+    l.ix = (l.ix+1)%311
+    l.count = std.num.min(311u64,l.count+1)
+    if l.count < 311 { return .None }
+    let sync = 0u64
+    for j in 0..11u64 {
+        let x = l.bits[(l.ix+j)%311]
+        if x != l.bits[(l.ix+j+300)%311] { return .None }
+        sync = (sync<<1)|x.to_u64()
+    }
+    if sync != 0x712 && sync != 0xed { return .None }
+    let raw: [u8; 300] = [0; 300]
+    for j in 0..300u64 { raw[j] = l.bits[(l.ix+j)%311] }
+    decode_b1(raw,l.origins[l.ix],index-311*span,span == 2)
+}
+
+pub struct Beidou {
+    priv a: Lane = Lane {}, priv b: Lane = Lane {}, priv pages: Vec<Bits> = [],
+    priv prior: Option<Message> = .None, priv last: u64 = 0, priv clock: Option<Time> = .None,
+    priv clock_at: u64 = 0, origin: f64 = 0.0, raw: Vec<u8> = [],
+}
+
+pub fn Beidou.new() -> Beidou { Beidou {} }
+
+pub fn Beidou.feed(mut d: Beidou, mut b: Broadcast, key: radio.Key, index: u64, origin: f64,
+    phase: Option<u64>, value: f64) {
+    let geo = key.part == .D2
+    if !value.is_finite() || (d.last > 0 && d.last+1 != index) {
+        d = Beidou.new()
+        b = Broadcast {}
+        if !value.is_finite() { return }
+    }
+    d.last = index
+    let candidate: Option<Page> = .None
+    if geo {
+        candidate = d.a.push(index,origin,index%2,2,value)
+        let other = d.b.push(index,origin,(index+1)%2,2,value)
+        if candidate.is_none() { candidate = move other }
+    } else {
+        let .Some(k) = phase else { d.a = Lane {}; d.pages.clear(); return }
+        candidate = d.a.push(index,origin,k,20,value*radio.NH20[k].to_f64())
+    }
+    let .Some(page) = candidate else { return }
+    let m = page.message
+    let step = if geo { 600u64 } else { 6000u64 }
+    if d.prior is .Some(last) {
+        if m.anchor.index < last.anchor.index+step/2 { return }
+        if m.anchor.index != last.anchor.index+step || m.inverted != last.inverted ||
+            wrap_week(m.anchor.tow-last.anchor.tow-0.001*step.to_f64()).abs() > 1e-6 { d.pages.clear() }
+    }
+    d.prior = .Some(m)
+    d.origin = page.origin
+    d.raw = page.bits.raw.clone()
+    b.accept(m,0.001)
+    if d.clock is .Some(t) {
+        let expected = t.add((m.anchor.index-d.clock_at).to_f64()*0.001)
+        if (expected.tow-m.anchor.tow).abs() > 1e-6 || (m.week.is_some() && m.week != .Some(expected.week)) {
+            d.pages.clear(); d.clock = .None
+            b.qualified_clock = false; b.bad_time = true; b.week = .None; b.orbit = .None
+            b.healthy = .None; b.ura = .None; b.iono = .None
+            return
+        }
+    }
+    if m.week is .Some(week) {
+        d.clock = .Some(Time { week, tow: m.anchor.tow })
+        d.clock_at = m.anchor.index
+        b.qualified_clock = true
+        b.bad_time = false
+        if b.healthy == .Some(false) || b.ura == .Some(15) { b.orbit = .None; b.iono = .None }
+    }
+    let number = if geo { m.page } else if m.id <= 3 { m.id } else { 0u64 }
+    if number == 0 { return }
+    if number == 1 || number != d.pages.len()+1 { d.pages.clear() }
+    if number == d.pages.len()+1 { d.pages.push(move page.bits) }
+    if d.pages.len() == (if geo { 10u64 } else { 3u64 }) {
+        b1_orbit(mut b,key,d.pages)
+        d.pages.clear()
+    }
+}
+
+test "BCH corrects every single error and leaves a clean codeword intact" {
+    for payload in 0..2048u64 {
+        let code: [u8; 15] = [0; 15]
+        let rem = 0u8
+        for k in 0..15u64 {
+            code[k] = ((payload<<4)>>(14-k)&1).to_u8()
+            rem = ((rem<<1)|code[k])^(if rem >= 8 { 19u8 } else { 0u8 })
+        }
+        for k in 0..4u64 { code[11+k] = ((rem.to_u64()>>(3-k))&1).to_u8() }
+        assert bch(mut code) == 0
+        for k in 0..15u64 {
+            let word = code
+            word[k] ^= 1
+            assert bch(mut word) == 1 && word == code
+        }
+    }
+}

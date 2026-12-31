@@ -1,5 +1,7 @@
 # GNSScope UI Architecture
 
+For `rewrite/blood`, see [ADR 0007](adr/0007-blood-workbench.md) and the [Blood workbench guide](../blood/README.md). The sections below document the Rune reference desktop.
+
 `gnsscope` is the Rune Signal Workbench at [`crates/gnsscope`](../crates/gnsscope/Cargo.toml).
 It processes recorded GPS L1 C/A, L1C, L2C, L5 or BeiDou B1I IQ through `gnss-core` and presents
 receiver results for live inspection and archived replay. The desktop and storage choices are recorded

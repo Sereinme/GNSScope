@@ -1,0 +1,211 @@
+namespace analysis
+
+pub fn escape(text: str) -> str {
+    text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
+}
+
+priv fn inert<T: std.Json>(data: T) -> str {
+    std.json.encode(data).replace("<","\\u003c").replace(">","\\u003e").replace("&","\\u0026")
+}
+
+pub const INKS: [str; 8] = ["#007565","#2858bf","#b95408","#78409e","#b22354","#0479a5","#4a7218","#745121"]
+pub const DASHES: [str; 8] = ["none","9 4","3 4","11 3 2 3","14 5","6 3 2 3","1 4","10 3 1 3 1 3"]
+
+pub fn ink(i: u64, mono: bool) -> str { if mono { "#181a1b" } else { INKS[i%8].clone() } }
+
+pub fn Report.svg(r: Report, m: Metric, style: Style, cancel: std.sync.Atomic<bool>, inline: bool = false) -> str fails { receiver.Error } {
+    let zh = r.recipe.selection.zh
+    let name = library.name(m)
+    let title = m.title(zh)
+    let bg = std.text.Builder.new()
+    let w = 1080.0f64
+    let h = (w*style.height.to_f64()/style.width.to_f64()).max(310.0)
+    let left = 126.0f64; let top = 99.0f64
+    let dx = w-left-54.0; let dy = h-top-82.0
+    let plot = r.figure(m,style,dx/dy,cancel)?
+    let a = plot.area
+    if !inline { bg.push_line("<?xml version=\"1.0\" encoding=\"UTF-8\"?>") }
+    bg.push_line("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${style.width}\" height=\"${style.height}\" viewBox=\"0 0 1080 $h\" role=\"img\" aria-label=\"$title\">")
+    bg.push_line("<title>$title</title><defs><clipPath id=\"box-$name\"><rect x=\"$left\" y=\"$top\" width=\"$dx\" height=\"$dy\"/></clipPath></defs>")
+    bg.push_line("<rect width=\"1080\" height=\"$h\" fill=\"white\"/><g font-family=\"system-ui,sans-serif\" font-size=\"17\" fill=\"#263442\">")
+    bg.push_line("<text x=\"$left\" y=\"32\" font-size=\"23\" font-weight=\"600\">$title</text>")
+    let axis = m.axis(r.recipe.selection.clock,zh)
+    bg.push_line("<text x=\"${left+dx*0.5}\" y=\"${h-12.0}\" text-anchor=\"middle\">$axis</text>")
+    for j in 0..7u64 {
+        let f = j.to_f64()/6.0
+        let x = left+dx*f; let y = top+dy*(1.0-f)
+        let num = decimal(a.x.at(f),a.x.digits()); let value = decimal(a.y.at(f),a.y.digits())
+        if style.grid { bg.push_line("<path d=\"M$x $top v$dy M$left $y h$dx\" stroke=\"#d7dfe3\"/>") }
+        bg.push_line("<text x=\"$x\" y=\"${top+dy+29.0}\" text-anchor=\"middle\">$num</text>")
+        bg.push_line("<text x=\"${left-12.0}\" y=\"${y+6.0}\" text-anchor=\"end\">$value</text>")
+    }
+    bg.push_line("<path d=\"M$left $top v$dy h$dx\" stroke=\"#435160\" fill=\"none\"/>")
+    let total = 0u64
+    for i in 0..plot.lines.len() {
+        let line = plot.lines[i]
+        let color = ink(i,style.mono)
+        let dash = if style.mono { DASHES[i%8].clone() } else { "none" }
+        let x0 = left+i.to_f64()*112.0
+        let attr = "stroke=\"$color\" stroke-width=\"${style.stroke}\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-dasharray=\"$dash\" fill=\"none\""
+        bg.push_line("<path d=\"M$x0 65 h37\" $attr/><text x=\"${x0+44.0}\" y=\"71\">#${line.id}</text>")
+        let c = line.counts
+        total += c.observed
+        bg.push_str("<path clip-path=\"url(#box-$name)\" data-run=\"${line.id}\" data-observed=\"${c.observed}\" data-missing=\"${c.missing}\" data-plotted=\"${c.plotted}\" data-segments=\"${c.segments}\" $attr d=\"")
+        for j in 0..line.vertices.len() {
+            if (j&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
+            let v = line.vertices[j]
+            let x = decimal(left+dx*a.x.fraction(v.point.x),2); let y = decimal(top+dy*(1.0-a.y.fraction(v.point.y)),2)
+            bg.push_str(if v.start { "M$x $y" } else { "L$x $y" })
+            if v.start && (j+1 == line.vertices.len() || line.vertices[j+1].start) { bg.push_str("h0.01") }
+        }
+        bg.push_line("\"/>")
+    }
+    if total == 0 {
+        let none = local(zh,"No observations in the selected interval","所选区间无观测")
+        bg.push_line("<text x=\"${left+dx*0.5}\" y=\"${top+dy*0.5}\" text-anchor=\"middle\">$none</text>")
+    }
+    bg.push_line("</g></svg>")
+    bg.finish()
+}
+
+priv fn value(x: Option<f64>) -> str { if x is .Some(f) { decimal(f) } else { "—" } }
+priv fn number<T: std.Json>(n: Option<T>) -> str { if n is .Some(x) { std.json.encode(x) } else { "" } }
+
+pub fn Stats.cells(s: Stats) -> Vec<str> {
+    [if s.scans is .Some(n) { "$n" } else { "—" }, if s.detections is .Some(n) { "$n" } else { "—" },
+        value(s.peak_ratio),value(s.mean_locked),value(s.mean_cn0_dbhz),value(s.residual_rms_m),"${s.fixes}",
+        value(s.availability_percent),value(s.mean_height_m),value(s.mean_speed_mps),value(s.mean_pdop),
+        value(s.east_rms_m),value(s.north_rms_m),value(s.up_rms_m),value(s.position_rms_m),"${s.residual_count}","${s.cn_count}"]
+}
+
+pub fn headers(zh: bool) -> Vec<str> {
+    if zh { return ["搜索次数","捕获次数","最强峰均比","平均锁定星数","平均载噪比 · dB-Hz","残差 RMS · m","定位历元","定位可用率 · %","平均椭球高 · m","平均速度 · m/s","平均 PDOP","东向 RMS · m","北向 RMS · m","天向 RMS · m","三维 RMS · m","残差观测数","载噪比观测数"] }
+    ["Searches","Detections","Peak ratio","Mean locked","Mean C/N₀ · dB-Hz","Residual RMS · m","Position epochs","Availability · %","Mean height · m","Mean speed · m/s","Mean PDOP","East RMS · m","North RMS · m","Up RMS · m","3D RMS · m","Residual count","C/N₀ count"]
+}
+
+priv fn Report.tables(r: Report, mut html: std.text.Builder) {
+    let zh = r.recipe.selection.zh
+    let rows = r.results.rows
+    let labels = headers(zh)
+    let columns: Vec<Vec<str>> = []
+    html.push_line("<table><thead><tr><th>${local(zh,"Statistic","统计量")}</th>")
+    for i in 0..rows.len() {
+        columns.push(rows[i].stats.cells())
+        html.push_line("<th style=\"color:${ink(i,false)}\">#${rows[i].run.id}</th>")
+    }
+    html.push_line("</tr></thead><tbody>")
+    for j in 0..labels.len() {
+        html.push_str("<tr><th>${labels[j]}</th>")
+        for col in columns { html.push_str("<td>${col[j]}</td>") }
+        html.push_line("</tr>")
+    }
+    html.push_line("</tbody></table>")
+    for row in rows {
+        let run = row.run
+        let settings = run.settings
+        let file = escape(settings.file)
+        let tag = settings.signal_id()
+        let when = std.time.format_rfc3339(std.time.Timestamp { ns: run.started_ns })
+        let origin = library.name(run.declared_origin)
+        let policy = library.policy(settings.policy)
+        html.push_line("<article><h3>#${run.id} · $tag · $file</h3><p>$when · $origin · $policy · ${settings.rate} Hz</p>")
+        if run.research_only { html.push_line("<strong>${local(zh,"L5 · offline research only","L5 · 仅限离线研究")}</strong>") }
+        if row.rune is .Some(info) {
+            html.push_line("<p>Rune #${info.id} · ${local(zh,"PVT epochs","定位历元")} ${info.pvt_epochs}</p>")
+            if info.version == 1 { html.push_line("<strong>${local(zh,"L5 V01 has no payload checksums.","L5 V01 缺少载荷校验和。")}</strong>") }
+        }
+        let coverage = local(zh,"Published epochs","发布历元")
+        let matches = local(zh,"Matched positions","已配对位置")
+        let timed = local(zh,"Resolved GPS times in full run","全任务有明确 GPS 时间的位置")
+        html.push_line("<p>$coverage ${row.publications} · $matches ${row.matched} / ${row.stats.fixes} · $timed ${row.timed_fixes} / ${row.total_fixes}</p>")
+        html.push_line("<details><summary>${local(zh,"Receiver settings and record digest","接收机设置与记录摘要")}</summary><code>SHA-256 ${run.records_sha256}</code><pre>${escape(std.json.encode(settings))}</pre></details></article>")
+    }
+}
+
+pub fn Report.html(r: Report, cancel: std.sync.Atomic<bool>) -> str fails { receiver.Error } {
+    let zh = r.recipe.selection.zh
+    let lang = if zh { "zh-CN" } else { "en" }
+    let heading = local(zh,"Experiment comparison","实验对比")
+    let content = std.text.Builder.new()
+    content.push_line("<!doctype html><html lang=\"$lang\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+    content.push_line("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'\"><title>GNSScope · $heading</title>")
+    content.push_line("<style>body{font:16px/1.55 system-ui,sans-serif;color:#192c3a;max-width:1080px;margin:36px auto;padding:0 4%;font-variant-numeric:tabular-nums}header{border-top:5px solid #007565;padding-top:18px}h1{margin:.3em 0}p,figcaption{color:#465968;margin:6px 0}strong{color:#a5420c}article,figure{margin:20px 0;padding:12px 0;break-inside:avoid;border-top:1px solid #cdd9df}svg{display:block;width:100%;height:auto}pre,code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}table{width:100%;border-collapse:collapse;margin:26px 0}td,th{text-align:right;padding:5px 10px;border-bottom:1px solid #dae3e8}th:first-child{text-align:left}tbody th{font-weight:400}thead,tr:nth-child(even){background:#f3f7f9}h3{overflow-wrap:anywhere;margin:.4em 0}summary{cursor:pointer;color:#006957}section{overflow-x:auto}@media print{body{font-size:10pt;margin:0}figure{break-inside:avoid}details{display:none}}</style></head><body>")
+    let sel = r.recipe.selection
+    let prn = if sel.prn == 0 { local(zh,"All satellites","全部卫星") } else { "PRN ${sel.prn}" }
+    content.push_line("<header>GNSScope · ${r.recipe.version}<h1>$heading</h1><h3>${r.recipe.basis(r.results,zh)}</h3><p>${r.results.window.caption()} · $prn · L2C ${library.name(sel.locks)}</p></header>")
+    if r.recipe.reference.fixed is .Some(p) { content.push_line("<p>WGS84 ECEF · ${p.x}, ${p.y}, ${p.z} m</p>") }
+    if r.recipe.reference.points > 0 { content.push_line("<p>WGS84 ECEF · ${r.recipe.reference.points} ${local(zh,"points · interpolation up to 2 s","个参考点 · 最大插值间隔 2 s")}</p><code>SHA-256 ${r.recipe.reference.sha256}</code>") }
+    content.push_line("<section>")
+    r.tables(mut content)
+    content.push_line("</section>")
+    for m in METRICS {
+        if cancel.load(.Acquire) { fail .Cancelled }
+        content.push_line("<figure>")
+        content.push_str(r.svg(m,Style {},cancel,true)?)
+        content.push_str("<figcaption>${local(zh,"Observed / missing / segments","观测 / 缺失 / 连续段")}")
+        for i in 0..r.series.len() {
+            let observed = 0u64; let count = 0u64; let prev: Option<Datum> = .None
+            let due = 0u64
+            for d in r.series[i] {
+                if cancel.load(.Acquire) { fail .Cancelled }
+                if !d.due(m) { continue }
+                due += 1
+                if d.point(m).is_some() { observed += 1; if d.starts(m,prev) { count += 1 } }
+                prev = .Some(d)
+            }
+            content.push_str("　#${r.results.rows[i].run.id} · $observed / ${due-observed} / $count")
+        }
+        content.push_line("</figcaption></figure>")
+    }
+    content.push_line("<script type=\"application/json\" id=\"gnsscope-recipe\">${inert(r.recipe)}</script>")
+    content.push_line("<script type=\"application/json\" id=\"gnsscope-results\">${inert(r.results)}</script>")
+    content.push_line("</body></html>")
+    content.finish()
+}
+
+pub fn Report.csv(r: Report, fd: std.os.Fd, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    library.write(fd,"run_id,signal,policy,research_only,sample,elapsed_s,gps_week,gps_sow,axis_s,locked,cn0_dbhz,residual_m,qualified,used,x_m,y_m,z_m,height_m,speed_mps,pdop,east_m,north_m,up_m,path_east_m,path_north_m,segment,split,cn_count,residual_count\n")?
+    for i in 0..r.series.len() {
+        let run = r.results.rows[i].run
+        let prefix = "${run.id},${run.settings.signal_id()},${library.policy(run.settings.policy)},${run.research_only}"
+        for d in r.series[i] {
+            if cancel.load(.Acquire) { fail .Cancelled }
+            let time = if d.gps is .Some(t) { "${t.week},${t.tow}" } else { "," }
+            let pos = if d.xyz is .Some(p) { "${p.x},${p.y},${p.z}" } else { ",," }
+            let enu = if d.delta is .Some(p) { "${p.x},${p.y},${p.z}" } else { ",," }
+            let path = if d.path is .Some(p) { "${p.x},${p.y}" } else { "," }
+            library.write(fd,"$prefix,${d.sample},${d.elapsed},$time,${d.axis},${d.locks},${number(d.cn0)},${number(d.residual)},${d.qualified},${d.used},$pos,${number(d.height)},${number(d.speed)},${number(d.pdop)},$enu,$path,${d.segment},${d.split},${d.cn_count},${d.residual_count}\n")?
+        }
+    }
+}
+
+priv fn Report.write_json(r: Report, fd: std.os.Fd, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    let buf = std.bytes.Bytes.with_capacity(70000)
+    buf.push_str("{\"recipe\":${std.json.encode(r.recipe)},\"results\":${std.json.encode(r.results)},\"series\":[")
+    for i in 0..r.series.len() {
+        if i != 0 { buf.push_byte(44) }
+        buf.push_byte(91)
+        for j in 0..r.series[i].len() {
+            if (j&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
+            if j != 0 { buf.push_byte(44) }
+            buf.push_str(std.json.encode(r.series[i][j]))
+            if buf.len() >= 65536 { library.write(fd,buf.view_of())?; buf.clear() }
+        }
+        buf.push_byte(93)
+    }
+    buf.push_str("]}"); library.write(fd,buf.view_of())?
+}
+
+pub fn Report.save(r: Report, path: str, metric: Metric, style: Style, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    let dest = std.text.ascii_lower_str(path)
+    if !style.valid() { fail .Invalid("Invalid figure size, stroke or limits") }
+    library.publish(path) { fd =>
+        if cancel.load(.Acquire) { fail .Cancelled }
+        if dest.ends_with(".html") { library.write(fd,r.html(cancel)?)? }
+        else if dest.ends_with(".csv") { r.csv(fd,cancel)? }
+        else if dest.ends_with(".json") { r.write_json(fd,cancel)? }
+        else if dest.ends_with(".svg") { library.write(fd,r.svg(metric,style,cancel)?)? }
+        else { fail .Invalid("Select HTML, CSV, JSON or SVG") }
+        if cancel.load(.Acquire) { fail .Cancelled }
+    }?
+}

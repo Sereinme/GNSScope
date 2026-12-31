@@ -1,0 +1,297 @@
+namespace history
+
+// A preset is portable. A run configuration additionally identifies the IQ
+// input and its automatic date. Never accept an input path from a preset.
+priv const PORTABLE: str = "GNSScope.Blood.receiver.v1"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Portable { format: str, receiver: receiver.Config }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RuneDate { @std.Json(rename: "Date") date: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ComponentTuning { code_gain: f64, carrier_gain: f64, min_power: f64, confirmation: u64, loss_periods: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Tuning { dll_gain: f64, carrier_gain: f64, tap_radius_samples: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Admission { min_coherence: f64, confirmation: u64, loss_periods: u64 }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Quality {
+    min_tracking_power: f64, min_range_cn0_dbhz: f64, min_fix_satellites: u64, max_velocity_residual_mps: f64,
+}
+
+priv fn standard_quality() -> Quality {
+    Quality { min_tracking_power: 6.0, min_range_cn0_dbhz: 25.0, min_fix_satellites: 4, max_velocity_residual_mps: 10.0 }
+}
+
+// Serde's Settings::default() is the compatibility default for a missing
+// field. It differs from both a fresh Rune draft and the Blood CLI defaults.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Settings {
+    signal: str = "GPS-L1CA", l5_health_policy: str = "strict", has_cnav_search: bool = false,
+    @std.Json(omit_empty) component_prns: Option<u64> = .None,
+    @std.Json(omit_empty) component_tuning: Option<ComponentTuning> = .None,
+    @std.Json(omit_empty) cnav_quality: Option<Quality> = .None,
+    @std.Json(omit_empty) cnav_tuning: Option<Tuning> = .None,
+    @std.Json(omit_empty) cnav_admission: Option<Admission> = .None,
+    initial_position_lla_deg_m: Option<Vec<f64>> = .None,
+    @std.Json(omit_empty) gps_week_rollover_reference: Option<u64> = .None,
+    @std.Json(omit_empty) recording_time: Option<RuneDate> = .None,
+    enable_carrier_smoothing: bool = false, enable_kalman: bool = false,
+    enable_integer_ms_ambiguity_resolution: bool = false, enable_raim: bool = true,
+    average_doppler_over_pvt_epoch: bool = true, carrier_aiding: bool = true,
+    parallel_acquisition: bool = false, parallel_tracking: bool = false,
+    auto_discover_colocated_nav: bool = true, use_rinex_nav_environment: bool = false,
+    cold_interval_ms: u64 = 10000, reacquisition_interval_ms: u64 = 1000, prns_per_scan: u64 = 4,
+    spacing_chips: f64 = 0.5, profile_grid: str = "off", cn0_samples: u64 = 20, cn0_alpha: f64 = 0.1,
+    min_pll_lock: f64 = 0.65, min_cn0: f64 = 25.0, probation_epochs: u64 = 3, pvt_output_rate_ms: u64 = 1000,
+    sample_rate_hz: u64 = 4000000, intermediate_frequency_hz: f64 = 0.0, duration_ms: u64 = 40, prn: u64 = 1,
+    acquisition_window_ms: u64 = 10, acquisition_threshold: f64 = 3.0, doppler_max_hz: f64 = 10000.0,
+    doppler_step_hz: f64 = 500.0, dll_bandwidth_hz: f64 = 4.0, pll_bandwidth_hz: f64 = 50.0,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RunePreset { version: u64, int16: bool, real: bool = false, ls4: bool = false, receiver: Settings }
+
+priv fn RunePreset.layout(p: RunePreset) -> receiver.Layout {
+    if p.ls4 { .LS4 } else if p.int16 { if p.real { .Real16 } else { .IQ16 } }
+    else if p.real { .Real8 } else { .IQ8 }
+}
+
+priv fn RunePreset.version_valid(p: RunePreset) -> bool {
+    let s = p.receiver
+    let v = p.version
+    let ca = s.signal == "GPS-L1CA"
+    let components = s.signal is "GPS-L1C" | "BDS-B1I"
+    let cnav = s.signal is "GPS-L2C" | "GPS-L5"
+    let quality = (s.cnav_quality ?? standard_quality()) != standard_quality()
+    let research = s.l5_health_policy != "strict"
+    if p.ls4 && (p.real || p.int16) { return false }
+    if (v <= 4 && p.ls4 != (v == 4)) || (v == 19) != s.recording_time.is_some() ||
+        (v == 18) != s.gps_week_rollover_reference.is_some() || components != (v == 12 || v == 17) ||
+        s.component_tuning.is_some() != (v == 17) || (!components && s.component_prns.is_some()) ||
+        research != (v is 5 | 7 | 9 | 11 | 14 | 16) || (research && s.signal != "GPS-L5") ||
+        s.cnav_tuning.is_some() != ((v >= 8 && v <= 11) || (v >= 13 && v <= 16)) ||
+        s.cnav_admission.is_some() != (v >= 13 && v <= 16) || quality != (v is 6 | 7 | 10 | 11 | 15 | 16) { return false }
+    if !ca && s.enable_integer_ms_ambiguity_resolution { return false }
+    if (components || cnav) && (s.auto_discover_colocated_nav || s.use_rinex_nav_environment || s.initial_position_lla_deg_m.is_some()) { return false }
+    if !(s.profile_grid is "off" | "standard" | "fine" | "wide" | "wide_fine") { return false }
+    match v {
+        1 => !p.real && !s.has_cnav_search,
+        2 => p.real && ca && !s.has_cnav_search,
+        3 => !p.real && cnav && s.has_cnav_search,
+        4 => cnav == s.has_cnav_search,
+        5 | 6 | 7 | 8 | 9 | 10 | 11 => cnav && s.has_cnav_search && !p.int16 && !p.real,
+        13 | 14 | 15 | 16 => cnav && s.has_cnav_search,
+        12 => !p.int16 && !p.real && !s.has_cnav_search && s.parallel_acquisition == s.parallel_tracking &&
+            s.pvt_output_rate_ms == 200 && s.doppler_step_hz == (if s.signal == "GPS-L1C" { 50.0f64 } else { 500.0f64 }) &&
+            s.acquisition_window_ms == (if s.signal == "GPS-L1C" { 20u64 } else { 2u64 }),
+        17 => !s.has_cnav_search,
+        18 | 19 => ca && !s.has_cnav_search,
+        _ => false,
+    }
+}
+
+priv fn RunePreset.decode(p: RunePreset) -> receiver.Config fails { receiver.Error } {
+    if !p.version_valid() { fail .Invalid("Rune preset version does not match the receiver, layout or policy") }
+    let s = p.receiver
+    let doc = std.json.Doc.parse(std.json.encode(s)) catch { _ => fail .Invalid("Invalid Rune settings") }
+    let c = settings_for(doc.root())?
+    c.layout = p.layout()
+    validate_portable(c)?
+    if c.budget > c.family.limit() || c.threshold > 100.0 { fail .Invalid("Invalid Rune scan budget or threshold") }
+    if c.family == .L1Ca {
+        if c.duration_ms == 0 || c.rate > 24000000 || c.threshold < 1.0 || c.search_hz/c.step_hz > 100.0 ||
+            c.dll < 0.05 || c.pll < 0.05 || c.pll > 100.0 || c.cold_ms > 600000 || c.retry_ms > 600000 ||
+            c.spacing < 0.05 || c.cn0_window < 2 || c.confirm > 1000 { fail .Invalid("L1 C/A settings exceed the Rune preset limits") }
+    } else if !c.preview {
+        if (c.search_hz/c.step_hz).fract() != 0.0 || c.cold_ms > 60000 || c.retry_ms > 60000 || c.min_power < 6.0 ||
+            c.min_power > 100.0 || c.alpha < 0.01 || c.dll < 0.01 || c.pll < 0.1 { fail .Invalid("Invalid Rune search grid, loop or timing") }
+        if c.component_bank() {
+            let bds = c.family == .B1I
+            let first = c.dwell_ms+(if bds { 1u64 } else { 10u64 })
+            let step = c.step_hz
+            if (bds && !(step == 125.0 || step == 250.0 || step == 500.0)) || (!bds && !(step == 10.0 || step == 25.0 || step == 50.0)) ||
+                c.threshold < 8.0 || c.retry_ms < first || c.cold_ms < first || c.dll > 0.5 || c.pll > 1.0 ||
+                c.spacing < 0.05 || c.spacing > (if bds { 0.5f64 } else { 0.2f64 }) || c.confirm < 4 || c.confirm > 20 || c.loss > 3 {
+                fail .Invalid("Invalid Rune component settings")
+            }
+        } else {
+            let base = receiver.defaults(c.family)
+            let step = if c.family == .L5 { 1000u64 } else { 160u64 }
+            if (s.cnav_admission.is_none() && (c.interval_ms != 200 || c.rate != base.rate || c.intermediate != 0.0 || !(c.layout is .IQ8 | .LS4))) ||
+                (s.cnav_tuning.is_none() && (c.step_hz != base.step_hz || c.duration_ms != 0 || !c.prns.is_empty())) ||
+                c.cold_ms%step != 0 || c.retry_ms%step != 0 || c.threshold < base.threshold || c.cn0_window > 100 ||
+                c.tracking_cn0 > 60.0 || c.dll > 0.35 || c.pll > 0.8 || c.spacing > base.spacing*(if c.family == .L5 { 2.0f64 } else { 4.0f64 }) ||
+                c.min_cn0 < 25.0 || c.min_cn0 > 60.0 || c.max_velocity_residual < 0.01 || c.max_velocity_residual > 10.0 {
+                fail .Invalid("Invalid Rune CNAV settings")
+            }
+        }
+    }
+    move c
+}
+
+priv fn validate_portable(c: receiver.Config) fails { receiver.Error } {
+    if !c.file.is_empty() || c.recording_time.is_some() || !c.nav_file.is_empty() || c.example.is_some() {
+        fail .Invalid("Receiver presets must be independent of files and example sources")
+    }
+    let draft = c.clone(); draft.file = "input"
+    let issue = draft.validation()
+    if !issue.is_empty() { fail .Invalid(move issue) }
+}
+
+// External Blood jobs and portable presets include every ordinary field.
+// A typo or missing field must not fall back to a C/A default. Keep the
+// decoder for existing database rows and index headers independent of this.
+pub fn check_settings(c: receiver.Config, actual: std.json.DocNode) fails { receiver.Error } {
+    let known = std.json.Doc.parse(std.json.encode(c)) catch { _ => fail .Invalid("Invalid receiver settings") }
+    if actual.len() != known.root().len() { fail .Invalid("Incomplete or unknown Blood settings") }
+    let fields = known.root().fields()
+    while fields.next(known.root()) is .Some(f) {
+        if actual.get(f.key_str()).is_none() { fail .Invalid("Missing Blood setting '${f.key_str()}'") }
+    }
+}
+
+test "external job settings check the field names even when the object size is unchanged" {
+    let c = receiver.defaults(.L5); c.file = "test.iq"; c.policy = .Research
+    let full = std.json.encode(c)
+    let original = std.json.Doc.parse(full)?
+    check_settings(c,original.root())?
+    let typo = std.json.Doc.parse(full.replace("\"policy\"","\"polciy\""))?
+    assert (try check_settings(c,typo.root())) is .Err(_)
+    let partial = std.json.Doc.parse("{\"file\":\"test.iq\"}")?
+    assert (try check_settings(c,partial.root())) is .Err(_)
+}
+
+pub fn parse_preset(data: str) -> receiver.Config fails { receiver.Error } {
+    if data.len() > 1048576 { fail .Invalid("Receiver preset exceeds 1 MiB") }
+    let doc = std.json.Doc.parse(data) catch { _ => fail .Invalid("Invalid receiver preset JSON") }
+    if doc.root().get("format").is_some() {
+        let p = std.json.decode<Portable>(data) catch { e => fail .Invalid("Invalid Blood receiver preset · $e") }
+        if p.format != PORTABLE { fail .Invalid("Unsupported receiver preset format") }
+        let c = p.receiver
+        validate_portable(c)?
+        check_settings(c,field(doc.root(),"receiver")?)?
+        return move c
+    }
+    let p = std.json.decode<RunePreset>(data) catch { e => fail .Invalid("Invalid Rune receiver preset · $e") }
+    p.decode()?
+}
+
+pub fn read_preset(path: str) -> receiver.Config needs { std.sys.Fs } fails { receiver.Error } {
+    let bytes = std.sys.Fs.read_regular_bounded(path,1048576) catch { _ => fail .Read("Choose a receiver JSON file up to 1 MiB") }
+    let data = bytes.to_str() catch { _ => fail .Invalid("Receiver preset needs UTF-8 text") }
+    parse_preset(data)?
+}
+
+priv fn rune(c: receiver.Config) -> RunePreset fails { receiver.Error } {
+    let b = receiver.defaults(c.family)
+    let s = Settings { signal: c.signal_id(),
+        sample_rate_hz: c.rate, intermediate_frequency_hz: c.intermediate, duration_ms: c.duration_ms,
+        prn: if c.prns.len() == 1 { c.prns[0] } else { 0u64 }, l5_health_policy: library.policy(c.policy),
+        enable_carrier_smoothing: c.hatch, enable_kalman: c.kalman, enable_raim: c.raim,
+        average_doppler_over_pvt_epoch: c.mean_doppler, carrier_aiding: c.aiding,
+        parallel_acquisition: c.parallel, parallel_tracking: c.parallel_tracking,
+        auto_discover_colocated_nav: c.discover_nav ?? false, use_rinex_nav_environment: c.nav_environment ?? false,
+        enable_integer_ms_ambiguity_resolution: c.resolve_ms ?? false,
+        cold_interval_ms: c.cold_ms, reacquisition_interval_ms: c.retry_ms, prns_per_scan: c.budget,
+        cn0_samples: c.cn0_window, cn0_alpha: c.alpha, min_cn0: c.tracking_cn0, pvt_output_rate_ms: c.interval_ms,
+        acquisition_window_ms: c.dwell_ms, acquisition_threshold: c.threshold, doppler_max_hz: c.search_hz, doppler_step_hz: c.step_hz }
+    if c.prns.len() > 1 {
+        if !c.component_bank() { fail .Invalid("Rune supports one PRN or all PRNs on this band. Use a Blood preset to keep the subset.") }
+        let bits = 0u64
+        for prn in c.prns { bits |= 1u64<<(prn-1) }
+        s.component_prns = .Some(bits)
+    }
+    if c.profile {
+        let wide = c.profile_radius > 1.0
+        let fine = c.profile_step == 0.05
+        s.profile_grid = if wide { if fine { "wide_fine" } else { "wide" } } else if fine { "fine" } else { "standard" }
+    }
+    let real = c.layout is .Real8 | .Real16
+    let int16 = c.layout is .IQ16 | .Real16
+    let ls4 = c.layout == .LS4
+    let version = if ls4 { 4u64 } else if real { 2u64 } else { 1u64 }
+    if c.family == .L1Ca {
+        if c.duration_ms == 0 { fail .Invalid("Rune requires an explicit L1 C/A duration. Set a duration or save a Blood preset.") }
+        if c.reference_week is .Some(week) { version = 18; s.gps_week_rollover_reference = .Some(week.to_u64()) }
+        if !c.recording_date.is_empty() { version = 19; s.recording_time = .Some(RuneDate { date: c.recording_date.clone() }) }
+        if !c.approximate.is_empty() { s.initial_position_lla_deg_m = .Some(c.approximate.clone()) }
+        s.dll_bandwidth_hz = c.dll; s.pll_bandwidth_hz = c.pll; s.spacing_chips = c.spacing
+        s.min_cn0 = c.min_cn0; s.min_pll_lock = c.min_lock; s.probation_epochs = c.confirm
+    } else if c.component_bank() {
+        version = 17; s.spacing_chips = c.spacing; s.min_pll_lock = c.min_lock
+        s.component_tuning = .Some(ComponentTuning { code_gain: c.dll, carrier_gain: c.pll,
+            min_power: c.min_power, confirmation: c.confirm, loss_periods: c.loss })
+    } else if !c.preview {
+        s.has_cnav_search = true
+        let gates = c.rate != b.rate || c.intermediate != 0.0 || real || int16 || c.interval_ms != b.interval_ms ||
+            c.budget != b.budget || c.cn0_window != b.cn0_window || c.tracking_cn0 != b.tracking_cn0 ||
+            c.min_lock != b.min_lock || c.confirm != b.confirm || c.loss != b.loss || c.parallel != b.parallel ||
+            c.parallel_tracking != b.parallel_tracking || c.raim != b.raim || c.hatch != b.hatch || c.kalman != b.kalman ||
+            c.mean_doppler != b.mean_doppler || c.aiding != b.aiding || c.profile
+        if gates {
+            s.cnav_admission = .Some(Admission { min_coherence: c.min_lock, confirmation: c.confirm, loss_periods: c.loss })
+        }
+        let tuned = gates || c.duration_ms != 0 || s.prn != 0 || c.step_hz != b.step_hz || c.dwell_ms != b.dwell_ms ||
+            c.retry_ms != b.retry_ms || c.dll != b.dll || c.pll != b.pll || c.spacing != b.spacing || c.alpha != b.alpha
+        if tuned {
+            let scale = if c.family == .L5 { 3.0f64 } else { 20.0f64 }
+            s.cnav_tuning = .Some(Tuning { dll_gain: c.dll, carrier_gain: c.pll, tap_radius_samples: (c.spacing*scale).round().to_u64() })
+        }
+        let q = Quality { min_tracking_power: c.min_power, min_range_cn0_dbhz: c.min_cn0,
+            min_fix_satellites: c.min_sv, max_velocity_residual_mps: c.max_velocity_residual }
+        let quality = q != standard_quality()
+        if quality { s.cnav_quality = .Some(q) }
+        let research = c.policy != .Strict
+        version = if gates { 13u64 } else if tuned { 8u64 } else if quality { 6u64 } else if research { 5u64 } else if ls4 { 4u64 } else { 3u64 }
+        if quality && tuned { version += 2 }
+        if research && version != 5 { version += 1 }
+    }
+    RunePreset { version, real, int16, ls4, receiver: move s }
+}
+
+// Normalize only values which cannot change a receiver result. In particular
+// never round a tap offset, discard a tracking threshold or promote research.
+priv fn normalized(c: receiver.Config) -> receiver.Config {
+    let cfg = c.clone()
+    cfg.prns.sort()
+    if cfg.family == .L1Ca {
+        cfg.discover_nav = .Some(cfg.discover_nav ?? false)
+        cfg.nav_environment = .Some(cfg.nav_environment ?? false)
+        cfg.resolve_ms = .Some(cfg.resolve_ms ?? false)
+    }
+    if !cfg.profile { cfg.profile_radius = 1.0; cfg.profile_step = 0.1 }
+    move cfg
+}
+
+pub fn preset_text(config: receiver.Config, for_rune: bool) -> str fails { receiver.Error } {
+    let c = config.clone(); c.file = ""; c.recording_time = .None
+    validate_portable(c)?
+    if !for_rune { return std.json.encode_pretty(Portable { format: PORTABLE, receiver: move c }) }
+    let p = rune(c)?
+    let back = p.decode()?
+    if normalized(c) != normalized(back) { fail .Invalid("Some values are unavailable in Rune. Save a Blood preset to preserve every setting.") }
+    std.json.encode_pretty(p)
+}
+
+pub fn save_preset(path: str, config: receiver.Config, for_rune: bool, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Fs } fails { receiver.Error } {
+    let data = preset_text(config,for_rune)?
+    library.publish(path) { fd =>
+        if cancel.load(.Acquire) { fail receiver.Error.Cancelled }
+        library.write(fd,data)?
+    }?
+}

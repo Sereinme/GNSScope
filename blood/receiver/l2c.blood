@@ -1,0 +1,500 @@
+namespace receiver
+
+// CM and CL alternate at 1.023 MHz. The pilot segment is measured from
+// the CL slots alone. Navigation time can veto a slip but cannot supply it.
+pub struct Tdm {
+    priv cm: Vec<i8> = [], priv cl: Vec<i8> = [], priv slots: Vec<radio.IQ> = [],
+    priv prefix: Vec<radio.IQ> = [], priv streak: u64 = 0, priv expected: u64 = 0,
+    priv polarity: f64 = 0.0, priv retry: u64 = 0, priv phase_origin: Option<f64> = .None,
+    priv center_origin: f64 = 0.0, reading: Option<Reading> = .None,
+    ratio: f64 = 0.0, carrier: Option<ClCarrier> = .None,
+}
+
+priv fn Tdm.prepare(mut t: Tdm, key: radio.Key, preview: bool) {
+    if !t.cm.is_empty() { return }
+    t.cm = key.code()
+    if !preview {
+        t.cl = radio.Key { part: .Cl, prn: key.prn }.code()
+        t.slots = Vec.filled(10230u64,radio.IQ {})
+    }
+}
+
+@inline priv fn integrate(p: [radio.IQ], start: u64, end: u64) -> radio.IQ { p[end].sub(p[start]) }
+
+// A stream can retain just the integral when both the acquisition window
+// and the CM/CL correlator work entirely on slot differences. Short CM
+// refinement and sampled diagnostic profiles still need the actual IQ.
+pub fn Config.integrals_only(c: Config) -> bool {
+    c.family == .L2C && c.intermediate == 0.0 && !c.preview && c.dwell_ms >= 40 && !c.profile
+}
+
+pub fn sample_count(data: [radio.IQ], sums: [radio.IQ]) -> u64 {
+    if sums.is_empty() { return data.len() }
+    assert data.is_empty() || data.len()+1 == sums.len()
+    sums.len()-1
+}
+
+pub fn retain_integral(mut values: [radio.IQ], keep: u64) {
+    let at = values.len()-1-keep
+    if at == 0 { return }
+    let origin = values[at]
+    for j in 0..=keep { values[j] = values[at+j].sub(origin) }
+}
+
+pub fn samples_from_integral(sums: [radio.IQ]) -> Vec<radio.IQ> {
+    let out = Vec.with_capacity<radio.IQ>(sums.len()-1)
+    for i in 1..sums.len() { out.push(sums[i].sub(sums[i-1])) }
+    move out
+}
+
+test "zero IF overlaps rebase exactly and never include a previous block's unused suffix" {
+    let c = defaults(.L2C)
+    assert c.integrals_only()
+    c.profile = true; assert !c.integrals_only()
+    c.profile = false; c.dwell_ms = 20; assert !c.integrals_only()
+    c.dwell_ms = 40; c.intermediate = 1.0; assert !c.integrals_only()
+    let input: Vec<radio.IQ> = []
+    for j in 0..516u64 {
+        input.push(radio.IQ { i: if j%17 == 3 { -32768.0 } else { 32767.0 }, q: -32768.0 })
+    }
+    let sums = Vec.filled(517u64,radio.IQ {})
+    cm_prefix(input[..511],0.0,c.rate,mut sums)
+    retain_integral(mut sums[..512],511)
+    assert samples_from_integral(sums[..512]) == input[..511].to_vec()
+    let bytes: Vec<u8> = []
+    for z in input[511..] {
+        for value in [z.i,z.q] {
+            let word = value.to_i16().to_u16()
+            bytes.push((word&255).to_u8()); bytes.push((word>>8).to_u8())
+        }
+    }
+    for keep in [0u64,1,29,172,511] {
+        let copy = sums.clone()
+        retain_integral(mut copy[..512],keep)
+        assert copy[0] == radio.IQ {}
+        unpack_integral(.IQ16,bytes,0,mut copy[keep..keep+6])
+        assert samples_from_integral(copy[..keep+6]) == input[511-keep..].to_vec()
+        assert samples_from_integral(copy[keep+4..keep+6]) == [input[515]].to_vec()
+    }
+}
+
+pub fn cm_prefix(data: [radio.IQ], intermediate: f64, rate: u64, mut prefix: Vec<radio.IQ>) {
+    if prefix.len() < data.len()+1 { prefix = Vec.filled(data.len()+1,radio.IQ {}) }
+    let acc = radio.IQ {}
+    if intermediate == 0.0 {
+        for j in 0..data.len() { acc = acc.add(data[j]); prefix[j+1] = acc }
+    } else {
+        let carrier = radio.IQ { i: 1.0 }
+        let step = radio.phasor(-radio.TAU*intermediate/rate.to_f64())
+        for j in 0..data.len() {
+            acc = acc.add(data[j].mul(carrier))
+            carrier = carrier.mul(step)
+            prefix[j+1] = acc
+        }
+    }
+}
+
+// The circular CM detection may straddle a data transition. Measure ten
+// aligned 2 ms pieces at each candidate edge. A short frequency sweep then
+// costs ten complex rotations per bin, independent of the input clock.
+pub fn align_cm(mut peak: radio.Peak, prefix: [radio.IQ], rate: u64) {
+    let n = rate/50
+    let code = peak.key.code()
+    let best = 0.0f64
+    let lag = peak.lag
+    let hz = peak.frequency
+    let step = radio.phasor(-radio.TAU*hz/511500.0)
+    let width = std.num.max(1u64,(rate*8+5115000)/10230000)
+    let stride = std.num.max(1u64,(rate*2+5115000)/10230000)
+    let powers: Vec<f64> = []
+    for j in 0..=2*width {
+        if j%stride != 0 && j != width { continue }
+        let at = (peak.lag+n+j-width)%n
+        let pieces: [radio.IQ; 10] = [radio.IQ {}; 10]
+        let osc = radio.IQ { i: 1.0 }
+        for i in 0..10230u64 {
+            let start = at+(2*i*n+20459)/20460
+            let end = at+((2*i+1)*n+20459)/20460
+            let x = integrate(prefix,start,end).mul(osc).scale(code[i].to_f64())
+            pieces[i/1023] = pieces[i/1023].add(x)
+            osc = osc.mul(step)
+        }
+        let power = 0.0f64
+        for bin in 0..13u64 {
+            let df = (bin.to_f64()-6.0)*12.5
+            let rot = radio.phasor(-radio.TAU*df*0.002)
+            let z = radio.IQ {}
+            for k in 0..10u64 { z = z.mul(rot).add(pieces[9-k]) }
+            power = power.max(z.power())
+            if power > best { best = power; lag = at; hz = peak.frequency+df }
+        }
+        if peak.columns > 0 { powers.push(power) }
+    }
+    // Squaring removes each independent BPSK data sign. Use at most three
+    // whole prompts, including at a short file tail, with a continuous NCO.
+    let rot = radio.phasor(-radio.TAU*hz/511500.0)
+    let osc = radio.IQ { i: 1.0 }
+    let prev = radio.IQ {}
+    let sum = radio.IQ {}
+    for j in 0..3u64 {
+        let at = lag+j*n
+        if at+n >= prefix.len() { break }
+        let z = radio.IQ {}
+        for i in 0..10230u64 {
+            let x = integrate(prefix,at+(2*i*n+20459)/20460,at+((2*i+1)*n+20459)/20460)
+            z = z.add(x.mul(osc).scale(code[i].to_f64()))
+            osc = osc.mul(rot)
+        }
+        let cross = z.mul(prev.conj())
+        sum = sum.add(cross.mul(cross)); prev = z
+    }
+    peak.lag = lag; peak.refined = .Some(hz+sum.angle()/(2.0*radio.TAU*0.02))
+    peak.slice = move powers
+}
+
+priv fn Tdm.verify(mut t: Tdm, pilot: radio.Arms, carrier_error: f64) -> Option<radio.Arms> {
+    if t.retry > 0 { t.retry -= 1; return .None }
+    if t.streak >= 3 { return t.accept(pilot,t.expected,0.0,carrier_error) }
+    let index = t.expected
+    let runner_up = 0.0f64
+    let a = pilot
+    for j in 0..75u64 {
+        let segment = (j+t.expected)%75
+        let code = t.cl[segment*10230..(segment+1)*10230]
+        let sum = radio.IQ {}
+        let first = radio.IQ {}
+        for half in 0..2u64 {
+            for k in half*5115..(half+1)*5115 { sum = sum.add(t.slots[k].scale(code[k].to_f64())) }
+            if half == 0 { first = sum }
+        }
+        if sum.power() > a.prompt.power() {
+            index = segment
+            runner_up = a.prompt.power()
+            a.prompt = sum
+            a.first = first
+        } else { runner_up = runner_up.max(sum.power()) }
+    }
+    t.accept(a,index,runner_up,carrier_error)
+}
+
+priv fn Tdm.accept(mut t: Tdm, a: radio.Arms, index: u64, runner_up: f64, carrier_error: f64) -> Option<radio.Arms> {
+    let z = a.prompt.mul(radio.phasor(-radio.TAU*carrier_error))
+    let polarity = if z.i < 0.0 { -1.0f64 } else { 1.0f64 }
+    let half = a.first.power()+a.prompt.sub(a.first).power()
+    let gate = if t.streak < 3 { 16.0f64 } else { 8.0f64 }
+    if z.power() <= (a.energy*gate).max(2.5*runner_up).max(1.2*half) || z.q.abs() >= z.i.abs() ||
+        (t.streak > 0 && (index != t.expected || t.polarity != polarity)) {
+        t.streak = 0
+        t.retry = 3
+        t.phase_origin = .None
+        return .None
+    }
+    t.polarity = polarity
+    t.streak += 1
+    t.expected = (index+1)%75
+    if t.streak < 3 { return .None }
+    .Some(radio.Arms { prompt: a.prompt.scale(polarity), first: a.first.scale(polarity), ..a })
+}
+
+// Keep the CL slots for a 75-segment search only until phase confirmation.
+// After that accumulate both CM and CL in a single pass. The largest window
+// is 640,000 samples and no tap extends past the adjacent CM/CL pair.
+@inline(always)
+@overflow(wrap)
+priv fn paired_slots(p: [radio.IQ], cm: [i8], cl: [i8], mut slots: [radio.IQ],
+    n: u64, tap: u64, initial: radio.IQ, next: radio.IQ, active: bool, confirmed: bool)
+    -> (radio.Arms,radio.Arms,f64) {
+    assert n <= 640000 && p.len() == n+1 && cm.len() == 10230
+    assert !confirmed || (active && cl.len() == 10230)
+    let a = radio.Arms {}
+    let pilot = radio.Arms {}
+    let mid = radio.IQ {}
+    let mid_energy = 0.0f64
+    let spacing = n.to_f64()/20460.0
+    let guard = if spacing >= 4.0 { 1u64 } else { 0u64 }
+    let osc = initial
+    let rot = next.mul(next)
+    for k in 0..10230u64 {
+        let start = (2*k*n+20459)/20460
+        let end = ((2*k+1)*n+20459)/20460
+        let full = ((2*k+2)*n+20459)/20460
+        let w = osc.scale(cm[k].to_f64())
+        let x = integrate(p,start,end)
+        let center = integrate(p,start+guard,end-guard)
+        mid = mid.add(center.mul(w))
+        mid_energy += center.power()
+        a.prompt = a.prompt.add(x.mul(w))
+        a.energy += x.power()
+        if k == 5114 { a.first = a.prompt; a.half_energy = a.energy }
+        let inside = k > 0 && k+1 < 10230
+        if inside {
+            a.early = a.early.add(integrate(p,start-tap,end-tap).mul(w))
+            a.late = a.late.add(integrate(p,start+tap,end+tap).mul(w))
+        }
+        if active {
+            let h = osc.mul(next)
+            let y = integrate(p,end,full).mul(h)
+            if confirmed {
+                pilot.prompt = pilot.prompt.add(y.scale(cl[k].to_f64()))
+                if k == 5114 { pilot.first = pilot.prompt }
+            } else { slots[k] = y }
+            pilot.energy += y.power()
+            if !cl.is_empty() && inside {
+                let wc = h.scale(cl[k].to_f64())
+                pilot.early = pilot.early.add(integrate(p,end-tap,full-tap).mul(wc))
+                pilot.late = pilot.late.add(integrate(p,end+tap,full+tap).mul(wc))
+            }
+        }
+        osc = osc.mul(rot)
+    }
+    let noise = (10230.0*mid_energy-mid.power())/10229.0
+    let power = (mid.power()/noise.max(1.0)-1.0).max(0.0)*spacing/(spacing-2.0*guard.to_f64())+1.0
+    (a,pilot,power)
+}
+
+// A zero-IF integer stream permits exact differences of a shared prefix.
+// Nonzero IF keeps a per-symbol mixer with its original carrier origin.
+priv fn Tdm.correlate(mut t: Tdm, c: Config, data: [radio.IQ], shared: [radio.IQ], phase: f64, hz: f64, tap: u64)
+    -> (radio.Arms, Option<radio.Arms>, f64) {
+    let n = sample_count(data,shared)
+    let rate = c.rate.to_f64()
+    if shared.is_empty() { cm_prefix(data,c.intermediate,c.rate,mut t.prefix) }
+    let p = if shared.is_empty() { t.prefix[..n+1] } else { shared }
+    let active = !c.preview && t.retry == 0
+    let confirmed = active && t.streak >= 3
+    let base = t.expected*10230
+    let code = if active && t.streak >= 2 { t.cl[base..base+10230] } else { t.cl[..0] }
+    let spacing = n.to_f64()/20460.0
+    let osc = radio.phasor(-radio.TAU*(phase+hz*0.5*(spacing-1.0)/rate))
+    let next = radio.phasor(-radio.TAU*hz/1023000.0)
+    let (a,pilot,power) = if n == 204600 && tap == 1 && confirmed {
+        paired_slots(p,t.cm,code,mut t.slots,204600,1,osc,next,true,true)
+    } else {
+        paired_slots(p,t.cm,code,mut t.slots,n,tap,osc,next,active,confirmed)
+    }
+    let verified: Option<radio.Arms> = if c.preview { .None } else { t.verify(pilot,a.prompt.costas()) }
+    (a,verified,power)
+}
+
+pub fn Loop.step_cm(mut l: Loop, c: Config, data: [radio.IQ], capture: bool, shared: [radio.IQ]) -> f64 {
+    let rate = c.rate.to_f64()
+    let n = l.replica.n
+    let slot = l.replica.chip*0.5
+    let start = l.start()
+    let first = l.count == 0
+    let tap = std.num.max(1u64,(if first { slot*0.3 } else { l.replica.chip*c.spacing }).round().to_u64())
+    let before = l.hz
+    let step = (before+c.intermediate)/rate
+    let phase = l.phase.fract()+step*(start.to_f64()-l.next)
+    l.tdm.prepare(l.replica.key,c.preview)
+    let (a,pilot,cn_power) = l.tdm.correlate(c,data,shared,phase,before,tap)
+    let strength = a.power()
+    let pll = a.prompt.costas()
+    let split = a.split(0.02)
+    let (cn0,_) = l.private_quality.observe(c,a.prompt,cn_power,0.02)
+    let halves = a.first.power()+a.prompt.sub(a.first).power()
+    let lock = (a.prompt.power()/(2.0*halves).max(1e-20)).clamp(0.0,1.0)
+    let good = strength >= c.min_power && cn0 >= c.tracking_cn0 && lock >= c.min_lock &&
+        split.abs() <= 23.0 && (if first { strength >= 14.0 } else { pll.abs() <= 1.25/radio.TAU })
+    l.admit(c,good,a.half_energy == 0.0 || a.half_energy == a.energy)
+    let numerator = a.late.power()-a.early.power()
+    let denominator = a.late.add(a.early).power()
+    let innovation = pll
+    if pilot is .Some(p) {
+        numerator += p.late.power()-p.early.power()
+        denominator += p.late.add(p.early).power()
+        innovation += 0.5*p.prompt.mul(radio.phasor(-radio.TAU*pll)).angle()/radio.TAU
+    }
+    let drift = -0.5*n.to_f64()*before/c.family.rf()
+    let delay = (slot-tap.to_f64())*numerator/denominator.max(1e-15)-drift
+    let error = start.to_f64()-l.next+delay.clamp(-0.2*slot,0.2*slot)
+    let origin = (l.next+error*(if first { 1.0f64 } else { c.dll })).max(0.0)
+    let df = if first { 0.0f64 } else { 0.015*split+0.075*innovation/0.02 }
+    l.hz += df
+    let cycles = l.phase+(origin-l.next)*step
+    let advance = n.to_f64()*(1.0-(if c.aiding { l.hz/c.family.rf() } else { 0.0f64 }))
+    let adjust = innovation*(if first { 1.0f64 } else { c.pll })-0.01*df
+    l.next = origin+advance
+    l.phase = cycles+adjust+(c.intermediate+l.hz)*advance/rate
+    l.count += 1
+    l.hz_sum += l.hz
+    l.hz_count += 1
+    let jitter = if l.reading is .Some(prev) {
+        ((origin-prev.origin)/rate-0.02*(1.0-prev.hz/c.family.rf())).abs()*511500.0
+    } else { 0.0f64 }
+    let r = Reading { origin, end: start+n, hz: l.hz, phase: cycles-c.intermediate*origin/rate, cn0, jitter,
+        lock, power: strength, error: error/l.replica.chip, pll, code: origin.rem_euclid(n.to_f64())/l.replica.chip,
+        early: a.early, prompt: a.prompt, late: a.late }
+    l.reading = .Some(r)
+    l.tdm.reading = .None
+    l.tdm.carrier = .None
+    if pilot is .Some(p) {
+        // The DLL refines the CM leading edge after correlation. Refer the
+        // phase to the actual centre of the rounded window, not that edge.
+        let center = start.to_f64()+0.5*(n.to_f64()+slot-1.0)
+        let carrier = r.phase+before*(center-origin)/rate+p.prompt.angle()/radio.TAU
+        if l.tdm.phase_origin.is_none() {
+            l.tdm.phase_origin = .Some(carrier)
+            l.tdm.center_origin = center
+        }
+        let segment = (l.tdm.expected+74)%75
+        let cl = ClCarrier { phase: segment, center_sample: center, origin_sample: l.tdm.center_origin,
+            cycles: carrier-(l.tdm.phase_origin ?? carrier), split_hz: before+p.split(0.02) }
+        l.tdm.carrier = .Some(cl)
+        l.tdm.reading = .Some(Reading { secondary: .Some(segment), phase: cl.cycles,
+            hz: cl.split_hz, cn0: 10.0*((p.power()-1.0)/0.02).max(1.0).log10(), power: p.power(),
+            early: p.early.scale(l.tdm.polarity), prompt: p.prompt, late: p.late.scale(l.tdm.polarity), ..r })
+    }
+    if capture && c.profile && l.state == .Locked {
+        l.profile = l.replica.profile(data,phase,step,0,c.profile_radius,c.profile_step)
+    } else { l.profile.clear() }
+    if first { if a.prompt.i < 0.0 { -strength.sqrt() } else { strength.sqrt() } }
+    else { a.prompt.i/a.energy.max(1.0).sqrt() }
+}
+
+test "confirmed CL reproduces the 75-segment search including the last segment and both half prompts" {
+    let key = radio.Key { part: .Cm, prn: 10 }
+    for rate in [10230000u64,6251000] {
+        let c = defaults(.L2C); c.rate = rate
+        let n = rate/50
+        let t = Tdm { expected: 74, streak: 2, polarity: -1.0 }
+        t.prepare(key,false)
+        let iq = Vec.filled(n,radio.IQ {})
+        for k in 0..n {
+            let slot = 20460*k/n
+            let sign = if slot%2 == 0 { t.cm[slot/2] } else { -t.cl[74*10230+slot/2] }
+            iq[k] = radio.IQ { i: sign.to_f64()*109.0, q: (k%19).to_f64()-7.0 }
+        }
+        let sums: Vec<radio.IQ> = []
+        cm_prefix(iq,0.0,rate,mut sums)
+        for tap in [1u64,2] {
+            t.expected = 74; t.streak = 2
+            let (a,search,power) = t.correlate(c,iq,[],0.124,-7.5,tap)
+            assert t.expected == 0 && t.streak == 3
+            t.expected = 74
+            let (b,stable,level) = t.correlate(c,[],sums,0.124,-7.5,tap)
+            assert t.expected == 0 && t.streak == 4 && t.polarity == -1.0
+            assert level == power && a.early == b.early && a.late == b.late && a.prompt == b.prompt
+            assert a.energy == b.energy && a.half_energy == b.half_energy && a.first == b.first
+            let .Some(x) = search else { assert false; continue }
+            let .Some(y) = stable else { assert false; continue }
+            assert x.prompt == y.prompt && x.first == y.first && x.early == y.early && x.late == y.late && x.energy == y.energy
+        }
+        t.phase_origin = .Some(4.5)
+        let (_,missing,_) = t.correlate(c,[],Vec.filled(n+1,radio.IQ {}),0.0,0.0,1)
+        assert missing.is_none() && t.phase_origin.is_none() && t.streak == 0 && t.retry == 3
+    }
+}
+
+test "CM confirms complete arcs, rejects partial dropouts and retries on the next scan clock" {
+    let c = defaults(.L2C)
+    c.profile = true
+    let n = c.rate/50
+    let key = radio.Key { part: .Cm, prn: 4 }
+    let peak = radio.Peak { key, sample: 0, detected: true, ratio: 31.0, refined: .Some(0.0) }
+    let stop = std.sync.Atomic.new(false)
+    let samples = Vec.filled(4*n,radio.IQ {})
+    let code = key.code()
+    for j in 0..3*n+n/2 {
+        if j%20 < 10 { samples[j].i = code[(j%n)/20].to_f64()*(if j/n == 1 { -17.0 } else { 17.0 }) }
+    }
+    let ch = Channel { key }
+    ch.seed(c,samples,peak,peak.sample+samples.len())
+    let history = PilotTrace {}
+    ch.advance(c,samples[..2*n],0,2*n,stop,history)
+    assert ch.state == .Trial && ch.symbols.is_empty() && ch.symbol_count == 0
+    ch.advance(c,samples[..3*n],0,3*n,stop,history)
+    assert ch.state == .Locked && ch.symbols.len() == 3 && ch.confirmed == 1
+    let (published,_,_) = ch.component(c,3*n)
+    ch.advance(c,samples[..3*n+1],0,3*n+1,stop,history)
+    let (tail,_,_) = ch.component(c,3*n+1)
+    assert published.profile.len() == 21 && tail == published
+    assert ch.symbols[0].soft > 0.0 && ch.symbols[1].soft < 0.0 && ch.symbols[2].soft > 0.0
+    for j in 0..3u64 {
+        let s = ch.symbols[j]
+        assert s.origin == (j*n).to_f64() && s.segment == 1 && s.index == j+1
+        if s.cm is .Some(q) { assert q.ratio == peak.ratio && q.cl.is_none() } else { assert false }
+    }
+    ch.advance(c,samples,0,4*n,stop,history)
+    assert ch.state == .Lost && ch.symbols.len() == 3 && ch.due == 8*n
+    peak.sample = ch.due
+    ch.seed(c,samples,peak,peak.sample+samples.len())
+    ch.advance(c,samples[2*n..],peak.sample,peak.sample+2*n,stop,history)
+    assert ch.state == .Lost && ch.symbols.len() == 3 && ch.confirmed == 1 && ch.due == 16*n
+    peak.sample = ch.due
+    ch.seed(c,samples,peak,peak.sample+samples.len())
+    ch.advance(c,samples[..3*n],peak.sample,peak.sample+3*n,stop,history)
+    assert ch.state == .Locked && ch.symbols.len() == 6 && ch.confirmed == 2 && ch.symbols[3].segment == 2
+    peak.detected = false
+    let missed = Channel { key, acquired: true }
+    missed.seed(c,samples,peak,peak.sample+samples.len())
+    assert missed.due == peak.sample+c.retry_ms*(c.rate/1000)
+}
+
+test "CM aligned phase and frequency refinement removes independent data signs at nonzero IF" {
+    let key = radio.Key { part: .Cm, prn: 3 }
+    let n = 204600u64
+    let rate = n*50
+    let intermediate = -1100000.0f64
+    let hz = -1967.5f64
+    let lag = 12008u64
+    let code = key.code()
+    let iq = Vec.filled(4*n,radio.IQ {})
+    let step = radio.phasor(radio.TAU*(hz+intermediate)/rate.to_f64())
+    let z = radio.IQ { i: 15.0 }
+    for j in 0..3*n {
+        if j%20 < 10 { iq[lag+j] = z.scale(code[(j%n)/20].to_f64()*(if j/n == 1 { -1.0 } else { 1.0 })) }
+        z = z.mul(step)
+    }
+    let prefix: Vec<radio.IQ> = []
+    cm_prefix(iq,intermediate,rate,mut prefix)
+    let peak = radio.Peak { key, sample: 0, lag: 12010, frequency: -2000.0, detected: true }
+    align_cm(mut peak,prefix,rate)
+    assert peak.lag == lag && ((peak.refined ?? 0.0)-hz).abs() < 1e-7
+}
+
+test "shared zero-IF integrals keep fractional slots exact and reset CL cycles after a pilot gap" {
+    let c = defaults(.L2C); c.rate = 6251000
+    let n = c.rate/50
+    let key = radio.Key { part: .Cm, prn: 3 }
+    let code = key.code()
+    let pilot = radio.Key { part: .Cl, prn: 3 }.code()
+    let lag = 791u64
+    let samples = Vec.filled(lag+11*n,radio.IQ { i: 32767.0, q: -32768.0 })
+    for j in 0..11*n {
+        let slot = ((j%n)*20460)/n
+        let i = if slot%2 == 0 { code[slot/2] } else if j/n == 4 { 0i8 } else { pilot[(j/n)*10230+slot/2] }
+        samples[lag+j] = radio.IQ { i: 14000.0*i.to_f64() }
+    }
+    let prefix: Vec<radio.IQ> = []
+    cm_prefix(samples,0.0,c.rate,mut prefix)
+    let suffix = samples[lag..lag+4*n]
+    let shared_window = prefix[lag..lag+4*n+1]
+    assert slots(c,suffix,[]) == slots(c,suffix,shared_window)
+    let start = radio.Peak { key, sample: lag, lag: 0, frequency: 0.0, detected: true }
+    align_cm(mut start,shared_window,c.rate)
+    assert start.lag == 0 && start.refined == .Some(0.0)
+    let window = suffix[..n]
+    let full = radio.Replica.new(key,c.rate)
+    let time = radio.Replica.timing(key,c.rate)
+    assert full.profile(window,0.0,0.0,0,0.5,0.25) == time.profile(window,0.0,0.0,0,0.5,0.25)
+    let peak = radio.Peak { key, sample: 0, lag, detected: true, ratio: 27.0, refined: .Some(0.0) }
+    let local = Channel { key }; let shared = Channel { key }
+    local.seed(c,samples[..4*n],peak,4*n); shared.seed(c,samples[..4*n],peak,4*n)
+    let stop = std.sync.Atomic.new(false)
+    local.advance(c,samples,0,samples.len(),stop,PilotTrace {})
+    shared.advance(c,samples,0,samples.len(),stop,PilotTrace {},prefix)
+    assert local.symbols == shared.symbols && local.events == shared.events
+    assert shared.symbols.len() == 11 && shared.state == .Locked
+    let reference = 0.0f64
+    for j in 0..shared.symbols.len() {
+        let .Some(cm) = shared.symbols[j].cm else { assert false; continue }
+        if cm.cl is .Some(v) {
+            assert v.phase == j && ((j >= 2 && j < 4) || j == 10)
+            if j == 2 || j == 10 {
+                assert v.origin_sample == v.center_sample && v.cycles == 0.0 && v.origin_sample > reference
+                reference = v.origin_sample
+            }
+        } else { assert j < 2 || (j >= 4 && j < 10) }
+    }
+}

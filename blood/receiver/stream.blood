@@ -1,0 +1,315 @@
+namespace receiver
+
+pub struct Stream {
+    config: Config, total: u64, sample: u64 = 0, next_epoch: u64, channels: Vec<Channel>,
+    priv base: u64 = 0, priv rotate: u64 = 0, priv raw: std.bytes.Bytes, priv scan_after: u64 = 0,
+    priv input: Vec<radio.IQ> = [], priv generator: Generator, priv prefix: Vec<radio.IQ> = [],
+    priv adc: Vec<radio.Adc> = [],
+    priv assist: Assistance, priv iono: Option<navigation.Iono> = .None,
+    priv scans: Vec<radio.Peak> = [], priv cells: u64 = 0,
+    priv solver: Solver, priv monitor: Monitor, priv broadcast_iono: bool = false,
+}
+
+pub fn Stream.new(c: Config, environment_nav: str) -> Stream needs { std.sys.Fs } fails { Error } {
+    let total = inspect(c)?
+    let channels: Vec<Channel> = []
+    let keys = c.keys()
+    let stride = if c.family == .L1C { 2u64 } else { 1u64 }
+    let batches = if c.component_bank() { (keys.len()/stride+c.budget-1)/c.budget } else { 1u64 }
+    for j in 0..keys.len() {
+        let batch = if batches > 1 { j/stride/c.budget } else { 0u64 }
+        channels.push(Channel { key: keys[j], batch, batches, due: batch*c.cold_ms*(c.rate/1000) })
+    }
+    let assist = assistance(c,environment_nav)?
+    let iono = assist.fallback.iono
+    let next_epoch = std.num.min(total,c.interval_ms*(c.rate/1000))
+    // Reserve a single bounded window. Growing through 80/160/185 ms would
+    // temporarily retain both allocations at the first L5 qualification.
+    let ms = c.rate/1000
+    let period = if c.family == .L5 { 20u64 } else { c.family.data(1).ms() }
+    let capacity = std.num.min(total,std.num.max(c.window(),c.chunk_ms*ms)+period*ms+64)
+    let input = Vec.with_capacity<radio.IQ>(if c.integrals_only() || c.family == .L5 { 0u64 } else { capacity })
+    let adc = Vec.with_capacity<radio.Adc>(if c.family == .L5 { capacity } else { 0u64 })
+    let prefix: Vec<radio.IQ> = []
+    if c.integrals_only() { prefix.reserve(capacity+1); prefix.push(radio.IQ {}) }
+    Stream { config: c.clone(), total, next_epoch, channels: move channels, raw: std.bytes.Bytes.new(), assist: move assist, iono,
+        input: move input, prefix: move prefix, adc: move adc, solver: Solver.new(c), monitor: Monitor.new(), generator: Generator.new(c) }
+}
+
+// The first L5 retry after a loss is on the next whole second. Unseen
+// satellites share the configured sweep clock while any track remains.
+// A loss inside a pending search must not open an earlier blind sweep.
+priv fn Stream.empty_at(s: Stream) -> u64 {
+    let last = 0u64
+    for ch in s.channels {
+        if ch.tracker.is_some() { return s.total }
+        last = std.num.max(last,ch.decision)
+    }
+    last
+}
+
+priv fn ceil_tick(t: u64, step: u64) -> u64 { (t+step-1)/step*step }
+
+// Acquisition starts on a sample-clock deadline. Varying the read size or
+// worker count must never move an acquisition window or change its lookahead.
+priv fn Stream.next_scan(s: Stream) -> u64 {
+    let due = s.total
+    let ms = s.config.rate/1000
+    if s.config.q5_clock() {
+        let empty = s.empty_at()
+        for ch in s.channels {
+            if ch.tracker.is_some() { continue }
+            let from = std.num.max(ch.due,s.scan_after)
+            let at = if ch.acquired { from } else {
+                std.num.min(ceil_tick(from,s.config.cold_ms*ms),std.num.max(from,empty))
+            }
+            due = std.num.min(due,at)
+        }
+        return ceil_tick(due,s.config.rate)
+    }
+    for ch in s.channels { if ch.tracker.is_none() { due = std.num.min(due,ch.due) } }
+    let quantum = if s.config.component_bank() { 1u64 } else if s.config.cm_clock() { ms*160 } else { ms }
+    ceil_tick(std.num.max(due,s.scan_after),quantum)
+}
+
+priv fn Stream.deadline(s: Stream) -> u64 {
+    let start = s.next_scan()
+    let end = start+s.config.window()
+    if end > s.total && (s.config.family is .L2C | .L5) && start+s.config.search_samples() <= s.total {
+        return s.total
+    }
+    end
+}
+
+priv fn Stream.search(mut s: Stream, end: u64, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+    let start = s.next_scan()
+    assert start >= s.base && end <= s.sample
+    s.scan_after = start+(if s.config.component_bank() { 1u64 } else { s.config.rate/1000 })
+    let selected: Vec<u64> = []
+    let keys: Vec<radio.Key> = []
+    let last = 0u64
+    let count = 0u64
+    let channels = s.channels.len()
+    let cnav = s.config.cm_clock() || s.config.q5_clock()
+    let sweep = !s.config.q5_clock() || start%(s.config.cold_ms*(s.config.rate/1000)) == 0 || start >= s.empty_at()
+    for j in 0..channels {
+        let i = (s.rotate+j)%channels
+        let ch = s.channels[i]
+        if ch.tracker.is_some() || ch.due > start || (!sweep && !ch.acquired) { continue }
+        if ch.key.prn != last {
+            if count == s.config.budget {
+                s.rotate = if cnav { (selected[selected.len()-1]+1)%channels } else { i }
+                break
+            }
+            count += 1
+            last = ch.key.prn
+        }
+        selected.push(i)
+    }
+    if cnav { selected.sort() }
+    for i in selected { keys.push(s.channels[i].key) }
+    if keys.is_empty() { return }
+    let data = if s.input.is_empty() { s.input.view_of() }
+        else { s.input[start-s.base..end-s.base] }
+    let peaks: Vec<radio.Peak> = []
+    let blind: Vec<radio.Key> = []
+    let slots: Vec<u64> = []
+    for j in 0..keys.len() {
+        let i = selected[j]
+        if keys[j].part == .Cd && s.channels[i].searches > 0 && s.channels[i].guided < 15 &&
+            s.channels[i+1].trace.at(end,s.config) is .Some(p) {
+            peaks.push(radio.guided_data(keys[j],data,start,s.config.rate,s.config.intermediate,p.hz,
+                p.origin-start.to_f64(),s.config.threshold,cancel))
+            s.channels[i].guided += 1
+        } else {
+            s.channels[i].guided = 0
+            slots.push(j)
+            blind.push(keys[j])
+            peaks.push(radio.Peak { key: keys[j], sample: start })
+        }
+    }
+    let shared = if s.prefix.is_empty() { s.prefix.view_of() } else { s.prefix[start-s.base..end-s.base+1] }
+    let scans = if s.config.family == .L5 {
+        acquire_l5(s.config,start,s.adc[start-s.base..end-s.base],blind,cancel)
+    } else { acquire(s.config,start,data,blind,cancel,shared) }
+    for i in 0..scans.len() {
+        peaks[slots[i]] = std.mem.replace(mut scans[i],radio.Peak { key: blind[i], sample: start })
+    }
+    for j in 0..peaks.len() {
+        if cancel.load(.Relaxed) { break }
+        let p = std.mem.replace(mut peaks[j],radio.Peak { key: keys[j], sample: start })
+        s.channels[selected[j]].seed(s.config,data,p,end)
+        // Preserve search statistics after exhausting the plot budget.
+        if s.cells+p.grid.len() > 4194304 {
+            p.grid = []; p.slice = []; p.columns = 0; p.rows = 0
+        }
+        s.cells += p.grid.len()
+        s.scans.push(move p)
+    }
+}
+
+priv fn track_satellite(mut pair: [Channel], c: Config, buf: [radio.IQ], base: u64, publish_at: u64,
+    cancel: std.sync.Atomic<bool>, prefix: [radio.IQ], adc: [radio.Adc]) {
+    let history = PilotTrace {}
+    if pair.len() == 2 {
+        pair[1].advance(c,buf,base,publish_at,cancel,history)
+        history = pair[1].trace
+    }
+    pair[0].advance(c,buf,base,publish_at,cancel,history,prefix,adc)
+}
+
+priv fn Stream.track(mut s: Stream, cancel: std.sync.Atomic<bool>) needs { std.tasks.Tasks } {
+    let buf = if s.input.is_empty() { s.input.view_of() } else { s.input[..s.sample-s.base] }
+    let base = s.base
+    let c = s.config
+    let prefix = if s.prefix.is_empty() { s.prefix.view_of() } else { s.prefix[..s.sample-s.base+1] }
+    let adc = if s.adc.is_empty() { s.adc.view_of() } else { s.adc[..s.sample-s.base] }
+    let publish_at = s.next_epoch
+    let size = if c.family == .L1C { 2u64 } else { 1u64 }
+    if c.parallel_tracking && s.channels.len() > size {
+        std.tasks.par_for_chunks_mut(mut s.channels,size) { _, mut group =>
+            track_satellite(mut group,c,buf,base,publish_at,cancel,prefix,adc)
+        }
+    } else {
+        for j in 0..s.channels.len()/size {
+            track_satellite(mut s.channels[j*size..(j+1)*size],c,buf,base,publish_at,cancel,prefix,adc)
+        }
+    }
+}
+
+priv fn Stream.publish(mut s: Stream) -> Epoch {
+    let e = Epoch { sample: s.sample, total: s.total, peaks: std.mem.take(mut s.scans),
+        policy: s.config.policy, research_only: s.config.policy != .Strict, example: s.config.example }
+    let iono: [Option<navigation.Iono>; 64] = [.None; 64]
+    if s.config.integrals_only() || s.config.family == .L5 {
+        let n = s.sample-s.base
+        let count = std.num.min(n,s.config.rate/1000)
+        let tail = if s.config.family == .L5 { radio.expand(s.adc[n-count..n]) } else { samples_from_integral(s.prefix[n-count..n+1]) }
+        s.monitor.measure(s.config,tail,mut e)
+    } else { s.monitor.measure(s.config,s.input[..s.sample-s.base],mut e) }
+    let global = NavGlobal { ionosphere: false, ephemerides: 0 }
+    for ch in mut s.channels {
+        e.events.append_move(std.mem.take(mut ch.events))
+        e.frames.append_move(std.mem.take(mut ch.frames))
+        e.symbols.append_move(std.mem.take(mut ch.symbols))
+        if ch.broadcast.iono.is_some() {
+            if s.config.family == .L1Ca { s.iono = ch.broadcast.iono; s.broadcast_iono = true }
+            global.ionosphere = true
+            iono[ch.key.prn] = ch.broadcast.iono
+        }
+        if ch.key.part == .Cp {
+            let (pilot,_,_) = ch.component(s.config,s.sample)
+            let index = e.rows.len()-1
+            e.rows[index].pilot = .Some(move pilot)
+            e.rows[index].l1c(s.config,s.sample)
+        } else {
+            let r = ch.observe(s.config,s.sample,s.assist.fallback)
+            e.decoded += r.frames
+            e.rows.push(move r)
+        }
+    }
+    // The single CM channel is already in decision order. Its refined
+    // tracking origin can slightly precede the peak that started the trial.
+    if !s.config.preview { e.events.sort_by_key(|v| v.sample) }
+    e.frames.sort_by_key(|v| v.end)
+    e.symbols.sort_by_key(|v| v.origin.round().max(0.0).to_u64())
+    for r in e.rows {
+        if r.state() == .Locked { e.locks += 1 }
+        if r.orbit.is_some() { global.ephemerides += 1 }
+    }
+    if s.config.family == .L1Ca {
+        global.ionosphere = s.iono.is_some()
+        if !s.assist.path.is_empty() { global.rinex_source = .Some(s.assist.path.clone()) }
+    }
+    if global.ionosphere {
+        global.ionosphere_source = .Some(if s.config.family == .L1Ca && !s.broadcast_iono { "RINEX" } else { s.config.family.id() })
+    }
+    e.nav_global = .Some(move global)
+    if !s.config.preview && (s.config.family != .L1Ca || s.sample%(s.config.interval_ms*(s.config.rate/1000)) == 0) {
+        if s.config.family == .L1Ca { for x in mut iono { x = s.iono } }
+        s.solver.apply(s.config,mut e,iono)
+        if s.config.family == .L1Ca { e.date_solution(s.config,s.assist) }
+    } else {
+        e.pvt_due = .Some(false)
+        for r in mut e.rows { if r.status == .Available { r.status = .NotSampled } }
+    }
+    move e
+}
+
+priv fn grow(mut input: Vec<radio.IQ>, length: u64) {
+    if input.len() >= length { return }
+    input.reserve(length-input.len())
+    for _ in input.len()..length { input.push(radio.IQ {}) }
+}
+
+// One positional read per block, bounded overlap for windows that straddle
+// block edges. A channel never starts twice at an overlapping sample.
+pub fn Stream.advance(mut s: Stream, fd: Option<std.os.Fd>, cancel: std.sync.Atomic<bool>) -> Option<Epoch>
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    if cancel.load(.Relaxed) { fail .Cancelled }
+    if s.sample >= s.total { return .None }
+    let ms = s.config.rate/1000
+    if s.config.example == .Some(.Demo) {
+        s.sample = s.next_epoch
+        s.next_epoch = std.num.min(s.total,s.sample+s.config.interval_ms*ms)
+        return .Some(demo_epoch(s.config,s.sample,s.total,mut s.generator,mut s.solver,mut s.monitor,cancel)?)
+    }
+    let deadline = s.deadline()
+    let target = std.num.min(s.next_epoch,deadline)
+    // Detect a loss before the next eligible search, even with very short
+    // retry intervals and a large user-selected read batch.
+    let limit = if s.config.family == .L1C { s.config.window() } else { std.num.min(s.config.retry_ms,s.config.cold_ms)*ms+s.config.window() }
+    let count = std.num.min(target-s.sample,std.num.min(s.config.chunk_ms*ms,limit))
+    // Retain the high-water allocation. Only [base, sample) is live. A
+    // shorter final block cannot expose the preceding block's stale tail.
+    let used = s.sample-s.base
+    let length = used+count
+    if s.config.family == .L5 {
+        let .Some(file) = fd else { fail .Read("Missing L5 recording") }
+        if s.adc.len() < length {
+            s.adc.reserve(length-s.adc.len())
+            for _ in s.adc.len()..length { s.adc.push(radio.Adc {}) }
+        }
+        read_block(file,s.config.layout,s.sample,mut s.raw,mut s.adc[used..length])?
+    } else if s.config.integrals_only() {
+        let .Some(file) = fd else { fail .Read("Missing L2C recording") }
+        grow(mut s.prefix,length+1)
+        read_integral(file,s.config.layout,s.sample,mut s.raw,mut s.prefix[used..length+1])?
+    } else {
+        grow(mut s.input,length)
+        s.generator.read(fd,s.config,s.sample,mut s.raw,mut s.input[used..length])?
+        if s.config.family == .L2C && s.config.intermediate == 0.0 && s.channels.len() > 1 {
+            cm_prefix(s.input[..length],0.0,s.config.rate,mut s.prefix)
+        }
+    }
+    s.sample += count
+    let boundary = s.sample == s.next_epoch
+    // A loss can schedule a fresh search inside the current read. Drain all
+    // those decisions in sample order before publishing the epoch.
+    s.track(cancel)
+    while s.deadline() <= s.sample {
+        if cancel.load(.Relaxed) { fail .Cancelled }
+        let at = s.deadline()
+        s.search(at,cancel)
+        s.track(cancel)
+    }
+    if cancel.load(.Relaxed) { fail .Cancelled }
+    let epoch: Option<Epoch> = .None
+    if boundary {
+        s.next_epoch = std.num.min(s.total,s.sample+s.config.interval_ms*ms)
+        epoch = .Some(s.publish())
+    }
+    let c = s.config
+    let next_scan = s.next_scan()
+    let overlap = s.sample-std.num.min(next_scan,s.sample)
+    let period = if c.family == .L5 { 20u64 } else { c.family.data(1).ms() }
+    let carry = std.num.max(overlap,ms*period+64)
+    let keep = std.num.min(carry,length)
+    // Rebasing once per bounded window keeps full-scale 16-bit samples
+    // exactly representable even on arbitrarily long recordings.
+    if s.config.integrals_only() { retain_integral(mut s.prefix[..length+1],keep) }
+    else if length > keep && s.config.family == .L5 { s.adc.copy_within(0,length-keep,keep) }
+    else if length > keep { s.input.copy_within(0,length-keep,keep) }
+    s.base = s.sample-keep
+    move epoch
+}

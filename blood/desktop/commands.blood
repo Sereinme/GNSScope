@@ -1,0 +1,294 @@
+namespace gnsscope
+
+// Also checked against the package manifest by the cross-platform demo QA.
+pub const APP_VERSION: str = "0.8.9-blood.1"
+
+pub fn parse_family(name: str) -> Option<radio.Family> {
+    match std.text.ascii_upper_str(name) {
+        "L1CA" | "GPS-L1CA" | "L1 C/A" => .Some(.L1Ca), "L1C" | "GPS-L1C" => .Some(.L1C),
+        "L2C" | "GPS-L2C" => .Some(.L2C), "L5" | "GPS-L5" => .Some(.L5),
+        "B1I" | "BDS-B1I" => .Some(.B1I), _ => .None,
+    }
+}
+
+// Configurations store numeric PRNs. Resolve any explicit constellation
+// while it is still available. Zero is reserved for unfiltered views.
+pub fn parse_prn(text: str, family: radio.Family, allow_all: bool = false) -> u64 fails { receiver.Error } {
+    let t = std.text.ascii_upper_str(text.trim())
+    if allow_all && t == "0" { return 0 }
+    let tagged = t.starts_with("G") || t.starts_with("C")
+    if tagged && (family == .B1I) != t.starts_with("C") { fail .Invalid("Check the selected constellation") }
+    let start = if tagged { 1u64 } else { 0u64 }
+    let digits = t[start..]
+    let bytes: [u8] = digits
+    for b in bytes { if b < 48 || b > 57 { fail .Invalid("Invalid satellite number") } }
+    let prn = std.num.parse_u64(digits) ?? 0
+    if prn == 0 || prn > family.limit() { fail .Invalid("Select ${family.sv(1)}–${family.sv(family.limit())}") }
+    prn
+}
+
+pub fn parse_prns(text: str, family: radio.Family) -> Vec<u64> fails { receiver.Error } {
+    let ids: Vec<u64> = []
+    let list = text.trim()
+    if list.is_empty() || list == "*" { return move ids }
+    let seen: [bool; 64] = [false; 64]
+    for token in list.split(",") {
+        let prn = parse_prn(token,family)?
+        if seen[prn] { fail .Invalid("Duplicate satellite ${family.sv(prn)}") }
+        seen[prn] = true
+        ids.push(prn)
+    }
+    move ids
+}
+
+pub fn options(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receiver.Error } {
+    // All input forms go through the same validation before a caller may
+    // serialize the settings, open a queue or recover interrupted jobs.
+    let c = parse_input(a)?
+    let issue = c.validation()
+    if !issue.is_empty() { fail .Invalid(move issue) }
+    move c
+}
+
+priv fn parse_input(a: [str]) -> receiver.Config needs { std.sys.Fs } fails { receiver.Error } {
+    if a.len() < 3 { fail .Invalid("Expected a signal and IQ path") }
+    if a[1] == "--config" {
+        if a.len() != 3 { fail .Invalid("Use --config with a single Blood job configuration") }
+        let bytes = std.sys.Fs.read_regular_bounded(a[2],1048576) catch { _ => fail .Read(a[2].clone()) }
+        let text = bytes.to_str() catch { _ => fail .Invalid("Invalid UTF-8") }
+        let c = std.json.decode<receiver.Config>(text) catch { _ => fail .Invalid("Invalid config JSON") }
+        let doc = std.json.Doc.parse(text) catch { _ => fail .Invalid("Invalid config JSON") }
+        history.check_settings(c,doc.root())?
+        if c.recording_time.is_none() { c.bind_time() }
+        return move c
+    }
+    if a[1] == "--load-preset" {
+        if a.len() != 4 { fail .Invalid("Expected --load-preset PRESET.json RECORDING") }
+        let c = history.read_preset(a[2])?
+        c.file = a[3].clone(); c.bind_time()
+        return move c
+    }
+    let c = if a[1] == "--example" {
+        let source: receiver.Example = match a[2] {
+            "demo" => .Demo, "reference" => .Reference, "zero" => .Zero, _ => fail .Invalid("Use demo, reference or zero"),
+        }
+        receiver.example_config(source)
+    } else {
+        let .Some(family) = parse_family(a[1]) else { fail .Invalid("Unknown family") }
+        let cfg = receiver.defaults(family)
+        cfg.file = a[2].clone()
+        receiver.Recording.read(cfg.file).apply(mut cfg)
+        move cfg
+    }
+    let interval_set = false
+    let i = 3u64
+    while i < a.len() {
+        let k = a[i].clone()
+        i += 1
+        if k == "--serial" { c.parallel = false; c.parallel_tracking = false; continue }
+        if k == "--serial-search" { c.parallel = false; continue }
+        if k == "--serial-track" { c.parallel_tracking = false; continue }
+        if k == "--preview" { c.preview = true; continue }
+        if k == "--profile" { c.profile = true; continue }
+        if k == "--discover-nav" { c.discover_nav = .Some(true); continue }
+        if k == "--env-nav" { c.nav_environment = .Some(true); continue }
+        if k == "--resolve-ms" { c.resolve_ms = .Some(true); continue }
+        if k == "--no-grid" { c.grid_width = 0; c.spectrum = false; continue }
+        if k == "--raw" { c.hatch = false; c.kalman = false; continue }
+        if i == a.len() { fail .Invalid("Missing value for $k") }
+        let v = a[i].clone()
+        i += 1
+        match k {
+            "--rate" => c.rate = std.num.parse_u64(v) ?? 0,
+            "--if" => c.intermediate = std.num.parse_f64(v) ?? std.f64.NAN,
+            "--prns" => c.prns = parse_prns(v,c.family)?, "--nav" => c.nav_file = v.clone(),
+            "--week" => c.reference_week = .Some(std.num.parse_i64(v) catch { _ => fail .Invalid("Invalid week") }),
+            "--date" => {
+                if navigation.from_date(v).is_none() { fail .Invalid("Invalid recording date (YYYY-MM-DD)") }
+                c.recording_date = v.clone()
+            },
+            "--duration-ms" => c.duration_ms = std.num.parse_u64(v) catch { _ => fail .Invalid("Invalid duration") },
+            "--interval-ms" => { c.interval_ms = std.num.parse_u64(v) ?? 0; interval_set = true },
+            "--width" => c.search_hz = std.num.parse_f64(v) ?? 0.0,
+            "--step" => c.step_hz = std.num.parse_f64(v) ?? 0.0,
+            "--dwell-ms" => c.dwell_ms = std.num.parse_u64(v) ?? 0,
+            "--budget" => c.budget = std.num.parse_u64(v) ?? 0,
+            "--cold-ms" => c.cold_ms = std.num.parse_u64(v) ?? 0,
+            "--retry-ms" => c.retry_ms = std.num.parse_u64(v) ?? 0,
+            "--chunk-ms" => c.chunk_ms = std.num.parse_u64(v) ?? 0,
+            "--sync-ms" => c.sync_start_ms = std.num.parse_u64(v) ?? 61000,
+            "--threshold" => c.threshold = std.num.parse_f64(v) ?? 0.0,
+            "--layout" => c.layout = match v { "iq8" => .IQ8, "iq16" => .IQ16, "real8" => .Real8, "real16" => .Real16, "ls4" => .LS4, _ => fail .Invalid("Unknown layout") },
+            "--policy" => c.policy = match v { "strict" => .Strict, "l1_reference" => .L1Reference, "research" => .Research, _ => fail .Invalid("Unknown health policy") },
+            "--position" => {
+                c.approximate.clear()
+                for value in v.split(",") { c.approximate.push(std.num.parse_f64(value) catch { _ => fail .Invalid("Invalid coordinate") }) }
+            },
+            _ => fail .Invalid("Unknown option $k"),
+        }
+    }
+    if c.preview && !interval_set { c.interval_ms = 20 }
+    if !c.automatic() { c.recording_time = .None }
+    move c
+}
+
+test "a CLI preset cannot represent invalid settings or silently serialize a missing frequency" {
+    provide { std.sys.Host } {
+        assert (try options(["--preset","--example","reference","--if","bad"])) is .Err(_)
+        assert (try options(["--preset","--example","zero","--rate","0"])) is .Err(_)
+        assert (try options(["--preset","--example","reference","--prns","G01,G02"])) is .Err(_)
+        assert options(["--preset","--example","reference","--if","-125000"])?.intermediate == -125000.0
+    }
+}
+
+priv fn help() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for line in [
+        "GNSScope $APP_VERSION   Offline GPS and BeiDou receiver",
+        "",
+        "Open the workbench with no arguments or --ui [DB].",
+        "Try --run demo.sqlite3 --example demo, then --ui demo.sqlite3.",
+        "",
+        "Receive without saving a run",
+        "  --scan | --preset | --receive | --summary | --jsonl  INPUT",
+        "  INPUT = SIGNAL FILE [OPTIONS] | --example demo|reference|zero",
+        "          --config JOB.json | --load-preset PRESET.json FILE",
+        "  SIGNAL = L1CA | L1C | L2C | L5 | B1I",
+        "  --layout iq8|iq16|real8|real16|ls4  --rate Hz  --if Hz  --prns 1,2",
+        "  PRNs may include their constellation prefix (GPS G01–G32, BeiDou C01–C63). Omit --prns for all satellites.",
+        "  --duration-ms N  --interval-ms N  --chunk-ms N  --profile  --no-grid  --raw",
+        "  --width Hz  --step Hz  --dwell-ms N  --threshold R  --budget N  --cold-ms N  --retry-ms N",
+        "  --serial  --serial-search  --serial-track",
+        "  L1 C/A   --week N | --date YYYY-MM-DD  --sync-ms N  --nav FILE  --discover-nav",
+        "           --env-nav  --position LAT,LON,H  --resolve-ms",
+        "  L2C      --preview (one CM channel, 20 ms output by default)",
+        "  L5       --policy strict|research|l1_reference (default strict, other policies are research only)",
+        "",
+        "Manage runs and presets",
+        "  --queue DB INPUT        Enqueue only",
+        "  --run DB INPUT          Enqueue, then process the queue in order",
+        "  --jobs DB               List runs",
+        "  --batch DB              Process the queue",
+        "  --first | --cancel | --verify DB ID",
+        "  --replay DB ID [SAMPLE]",
+        "  --incidents DB ID [--evidence]  Checked event log and optional previous raw channel readings (JSONL)",
+        "  --render DB OUTPUT.png ID PAGE WIDTH HEIGHT zh|en dark|light PRN [--epoch INDEX [--markers A B]]",
+        "  On compare, use --epoch INDEX --baseline ID [--changes] for exact file-time matches.",
+        "  --delete DB ID          Permanently remove a finished run and its local replay",
+        "  --save-preset | --save-rune-preset OUTPUT.json SIGNAL FILE [OPTIONS]",
+        "  --export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE",
+        "",
+        "Read Rune history",
+        "  --rune-list RUNE_DB",
+        "  --rune-verify RUNE_DB ID",
+        "  --rune-export RUNE_DB ID epochs|events FILE",
+        "  --rune-import RUNE_DB ID BLOOD_DB",
+        "",
+        "Compare runs and reproduce reports",
+        "  --compare DB ID[,ID...] OUTPUT.html|.csv|.json|.svg|- [OPTIONS]",
+        "  --gps  --baseline ID  --start TIME  --end TIME  --truth CSV | --ecef X,Y,Z",
+        "  --prn N  --locks cm|both|cl  --origins recorded,synthetic,unknown  --metric NAME  --zh",
+        "  --recompute-report DB INPUT.html OUTPUT.html [TRAJECTORY.csv]",
+        "",
+        "Publish figures as SVG, PDF, PNG, CSV or JSON using the output extension",
+        "  --figure DB ID[,ID...] OUTPUT [--batch | --all-plots] [comparison options]",
+        "  --plot DB ID PLOT OUTPUT [--batch] [--epoch INDEX] [--prn N] [--branch auto|data|pilot] [--raw]",
+        "  --first INDEX  --end EXCLUSIVE  --pin INDEX  --length N  --reset INDEX  --contrast 0|1|2",
+        "  --matrix INDEX  --bin INDEX  --linear  --origin recorded|synthetic|unknown",
+        "  --width PX  --height PX  --x LOW,HIGH  --y LOW,HIGH  --stroke WIDTH  --mono  --no-grid  --zh",
+    ] { std.sys.Stdio.write_out("$line\n")? }
+    std.sys.Stdio.write_out("  Plots")?
+    for tag in paper.PLOTS { std.sys.Stdio.write_out(" ${library.name(tag)}")? }
+    std.sys.Stdio.write_out("\n  Metrics")?
+    for metric in analysis.METRICS { std.sys.Stdio.write_out(" ${library.name(metric)}")? }
+    std.sys.Stdio.write_out("\n")?
+}
+
+pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+    if a[0] is "--version" | "-V" { std.sys.Stdio.write_out("GNSScope $APP_VERSION\n")?; return }
+    if a[0] is "--help" | "-h" { help()?; return }
+    if a[0] is "--save-preset" | "--save-rune-preset" {
+        if a.len() < 4 { fail .Invalid("Expected a new JSON path, signal and recording") }
+        history.save_preset(a[1],options(a[1..])?,a[0] == "--save-rune-preset",std.sync.Atomic.new(false))?
+        return
+    }
+    if a[0] == "--rune-import" {
+        if a.len() != 4 { fail .Invalid("Expected --rune-import RUNE_DB ID BLOOD_DB") }
+        let run = history.import_run(a[1],std.num.parse_i64(a[2]) ?? 0,a[3],std.sync.Atomic.new(false))?
+        std.sys.Stdio.write_out("${std.json.encode(run)}\n")?
+        return
+    }
+    if a[0] == "--rune-list" {
+        if a.len() != 2 { fail .Invalid("Expected Rune history path") }
+        std.sys.Stdio.write_out("${std.json.encode(history.catalog(a[1])?)}\n")?
+        return
+    }
+    if a[0] is "--rune-verify" | "--rune-export" {
+        if a.len() != (if a[0] == "--rune-verify" { 3u64 } else { 5u64 }) { fail .Invalid("Expected Rune history path and ID, with table and destination for export") }
+        let snapshot = history.load(a[1],std.num.parse_i64(a[2]) ?? 0)?
+        let cancel = std.sync.Atomic.new(false)
+        if a.len() == 5 && !(a[3] is "epochs" | "events") { fail .Invalid("Expected epochs or events") }
+        let audit = if a.len() == 3 { history.verify(snapshot,cancel)? } else { history.dump(snapshot,a[4],a[3] == "events",cancel)? }
+        std.sys.Stdio.write_out("${std.json.encode(audit)}\n")?
+        return
+    }
+    if a[0] == "--component-codes" { gnsscope.reference.components()?; return }
+    if a[0] == "--plot" { diagnostic(a)?; return }
+    if a[0] is "--compare" | "--figure" | "--recompute-report" { experiment(a)?; return }
+    if a[0] is "--jobs" | "--queue" | "--run" | "--batch" | "--verify" | "--replay" | "--incidents" | "--cancel" | "--first" | "--export" | "--delete" {
+        jobs(a)?
+        return
+    }
+    if !(a[0] is "--scan" | "--preset" | "--receive" | "--summary" | "--jsonl") { fail .Invalid("Unknown action. See --help") }
+    let c = options(a)?
+    match a[0] {
+        "--scan" => {
+            let result = receiver.scan(c)?
+            std.sys.Stdio.write_out("component,prn,sample,lag,doppler_hz,peak_to_mean,detected\n")?
+            for r in result {
+                std.sys.Stdio.write_out("${r.key.part},${r.key.prn},${r.sample},${r.lag},${r.frequency},${r.ratio},${r.detected}\n")?
+            }
+        },
+        "--preset" => { c.recording_time = .None; std.sys.Stdio.write_out(std.json.encode(c))? },
+        "--receive" | "--jsonl" | "--summary" => receive(c,a[0])?,
+        _ => fail .Invalid("Unknown action. See --help"),
+    }
+}
+
+@derive(std.Json)
+priv struct Totals {
+    samples: u64 = 0, epochs: u64 = 0, scans: u64 = 0, frames: u64 = 0, symbols: u64 = 0,
+    fixes: u64 = 0, first_fix_sample: Option<u64> = .None, ranges: u64 = 0, used: u64 = 0,
+    policy: navigation.Policy, research_only: bool, simulated: bool,
+}
+
+priv fn receive(c: receiver.Config, mode: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+    let stream = receiver.Stream.new(c,std.os.env("GNSSCOPE_RINEX_NAV") ?? "")?
+    let fd = c.open_input()?
+    defer receiver.close_input(move fd)
+    let cancel = std.sync.Atomic.new(false)
+    let counts = Totals { policy: c.policy, research_only: c.policy != .Strict, simulated: c.example.is_some() }
+    while stream.sample < stream.total {
+        let .Some(e) = stream.advance(fd,cancel)? else { continue }
+        if mode == "--summary" {
+            counts.samples = e.sample; counts.epochs += 1; counts.scans += e.peaks.len()
+            counts.frames += e.frames.len(); counts.symbols += e.symbols.len(); counts.ranges += e.ranges
+            if e.candidates.choice() is .Some(f) {
+                counts.fixes += 1; counts.used += f.count
+                if counts.first_fix_sample.is_none() { counts.first_fix_sample = .Some(e.sample) }
+            }
+            continue
+        }
+        if mode == "--jsonl" { std.sys.Stdio.write_out("${std.json.encode(e)}\n")?; continue }
+        let text = "${e.sample} ${e.locks} locked ${e.decoded} decoded ${e.ranges} qualified"
+        if e.candidates.choice() is .Some(f) {
+            text = "$text ${f.count} used ${f.llh.lat/navigation.DEG} ${f.llh.lon/navigation.DEG} ${f.llh.height} m RMS ${f.rms}"
+        }
+        for row in e.rows {
+            if row.reading() is .Some(v) {
+                text = "$text  ${row.prn}:${v.cn0.round().to_i64()}/${v.hz.round().to_i64()}/${row.frames}"
+            }
+        }
+        std.sys.Stdio.write_out("$text\n")?
+    }
+    if mode == "--summary" { std.sys.Stdio.write_out("${std.json.encode(counts)}\n")? }
+}

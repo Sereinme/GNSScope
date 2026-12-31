@@ -1,0 +1,35 @@
+Package {
+    name: "gnsscope"
+    entry: "gnsscope.main"
+    version: "0.8.9-blood.1"
+    windows: Windows {
+        icon: "native/GNSScope.ico"
+        product: "GNSScope Blood"
+        description: "GNSScope offline GPS and BeiDou receiver"
+    }
+    ffi: .Some { value: Ffi {
+        symbols: ["gnsscope_drop_poll", "gnsscope_linux_files", "gnsscope_x11_attach", "gnsscope_win_attach", "gnsscope_system_theme"]
+        macos: Link {
+            c_sources: ["native/drop_mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit"]
+        }
+        linux: Link { c_sources: ["native/drop_linux.c", "native/files_linux.c"], libs: ["dl", "xcb"] }
+        windows: Link { c_sources: ["native/drop_win.c"], libs: ["ole32", "shell32", "user32", "uuid"] }
+    } }
+    deps: [
+        Dep { name: "radio" }
+        Dep { name: "navigation" }
+        Dep { name: "receiver", caps: [.Fs, .Scheduler] }
+        Dep { name: "library", caps: [.Clock, .Fs, .Random, .Scheduler, .Stdio] }
+        Dep { name: "analysis", caps: [.Clock, .Fs, .Random, .Scheduler, .Stdio] }
+        Dep { name: "paper", caps: [.Clock, .Fs, .Random, .Scheduler, .Stdio] }
+        Dep { name: "history", caps: [.Clock, .Fs, .Random, .Scheduler, .Stdio] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        // Upstream #13413 fixes the Clang intrinsics pulled in by wchar.h
+        // with the Windows SDK. The other packages stay on v0.0.28.
+        Dep { name: "ui.desktop", source: .Git { url: "https://github.com/anomalyco/blood.git", path: "pkg/ui/desktop",
+            rev: "e6c42ddbd5820fa8d3daaee6bb52e6c50f60bdd3" }, allow_ffi: true }
+    ]
+}

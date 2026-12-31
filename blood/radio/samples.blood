@@ -1,0 +1,28 @@
+namespace radio
+
+// Binary32 holds every 8-bit and 16-bit ADC value exactly. Widen the
+// interleaved pair to binary64 before any signal arithmetic,
+// including power, carrier wipe-off and interference subtraction.
+@derive(Copy, Eq)
+pub struct Adc { i: f32 = 0.0, q: f32 = 0.0 }
+
+pub trait Sample {
+    fn iq(s: Self) -> IQ
+    fn set_adc(mut s: Self, i: i16, q: i16)
+}
+
+impl Sample for IQ {
+    fn iq(s: IQ) -> IQ { s }
+    fn set_adc(mut s: IQ, i: i16, q: i16) { s = IQ { i: i.to_f64(), q: q.to_f64() } }
+}
+
+impl Sample for Adc {
+    fn iq(s: Adc) -> IQ { IQ { i: s.i.to_f64(), q: s.q.to_f64() } }
+    fn set_adc(mut s: Adc, i: i16, q: i16) { s = Adc { i: i.to_f32(), q: q.to_f32() } }
+}
+
+pub fn expand<T: Sample>(input: [T]) -> Vec<IQ> {
+    let out = Vec.filled(input.len(),IQ {})
+    for k in 0..input.len() { out[k] = input[k].iq() }
+    move out
+}

@@ -1,0 +1,123 @@
+namespace receiver
+
+const BINS: u64 = 256
+const BUCKETS: u64 = 24
+
+pub fn Layout.full_scale(layout: Layout) -> f64 {
+    if layout is .Real16 | .IQ16 { 32768.0 } else { 128.0 }
+}
+
+@inline priv fn bucket(x: f64) -> u64 {
+    ((1.0+x)*12.0).floor().clamp(0.0,23.0).to_u64()
+}
+
+priv fn dbfs(power: f64) -> f64 { 10.0*power.max(1e-12).log10() }
+
+// One plan per run. Frequency bins represent coherent tone amplitude, so
+// average linear powers and normalize by the squared sum of the Hann window.
+pub struct Monitor {
+    priv plan: radio.Fourier, priv weights: Vec<f64>, priv gain: f64,
+    priv input: Vec<radio.IQ>, priv bins: Vec<radio.IQ>,
+}
+
+pub fn Monitor.new() -> Monitor {
+    let weights = Vec.with_capacity<f64>(BINS)
+    let gain = 0.0f64
+    for j in 0..BINS {
+        let w = 0.5-0.5*(radio.TAU*j.to_f64()/(BINS-1).to_f64()).cos()
+        weights.push(w)
+        gain += w
+    }
+    Monitor { plan: radio.Fourier.new(BINS), gain: gain*gain, weights: move weights,
+        input: Vec.filled(BINS,radio.IQ {}), bins: Vec.filled(BINS,radio.IQ {}) }
+}
+
+priv fn Monitor.spectrum(mut m: Monitor, samples: [radio.IQ], full: f64) -> Vec<f64> {
+    let count = samples.len()/BINS
+    if count == 0 { return [] }
+    let powers = Vec.filled(BINS,0.0f64)
+    for part in 0..count {
+        for k in 0..BINS { m.input[k] = samples[part*BINS+k].scale(m.weights[k]) }
+        m.plan.transform(m.input,mut m.bins,false)
+        for k in 0..BINS { powers[(k+BINS/2)%BINS] += m.bins[k].power() }
+    }
+    let scale = count.to_f64()*m.gain*full*full
+    for x in mut powers { x = dbfs(x/scale) }
+    move powers
+}
+
+// The last millisecond belongs to the current publication, regardless of
+// which read or tracking overlap supplied it. A short final interval never
+// borrows samples from its predecessor. Real input has only one ADC rail.
+pub fn Monitor.measure(mut m: Monitor, c: Config, data: [radio.IQ], mut e: Epoch) {
+    if e.sample == 0 || data.is_empty() { return }
+    let ms = c.rate/1000
+    let width = 1+(e.sample-1)%(c.interval_ms*ms)
+    let n = std.num.min(ms,std.num.min(data.len(),width))
+    let samples = data[data.len()-n..]
+    let full = c.layout.full_scale()
+    let complex = !(c.layout is .Real8 | .Real16)
+    let count = n.to_f64()
+    let sum = radio.IQ {}
+    let square = radio.IQ {}
+    let cross = 0.0f64
+    let peak = 0.0f64
+    let rails = 0u64
+    let hist_i = Vec.filled(BUCKETS,0u64)
+    let hist_q: Vec<u64> = if complex { Vec.filled(BUCKETS,0u64) } else { [] }
+    for z in samples {
+        let i = z.i/full
+        sum.i += i; square.i += i*i
+        peak = peak.max(i.abs())
+        if i.abs() >= 0.99 { rails += 1 }
+        hist_i[bucket(i)] += 1
+        if complex {
+            let q = z.q/full
+            sum.q += q; square.q += q*q; cross += i*q
+            peak = peak.max(q.abs())
+            if q.abs() >= 0.99 { rails += 1 }
+            hist_q[bucket(q)] += 1
+        }
+    }
+    for x in mut hist_i { x = (x*1000+n/2)/n }
+    for x in mut hist_q { x = (x*1000+n/2)/n }
+    let mean_i = sum.i/count
+    let mean_q = sum.q/count
+    let vi = square.i/count-mean_i*mean_i
+    let vq = square.q/count-mean_q*mean_q
+    let correlation = if vi > 1e-18 && vq > 1e-18 {
+        ((cross/count-mean_i*mean_q)/(vi*vq).sqrt()).clamp(-1.0,1.0)
+    } else { 0.0f64 }
+    let clipped = rails.to_f64()/(if complex { 2.0*count } else { count })
+    e.iq = .Some(IqStats { samples: n, mean_i, mean_q, rms_i: (square.i/count).sqrt(), rms_q: (square.q/count).sqrt(),
+        peak, clipped, correlation, hist_i: move hist_i, hist_q: move hist_q })
+    e.rms_dbfs = .Some(dbfs((square.i+square.q)/count))
+    if c.spectrum { e.spectrum = m.spectrum(samples,full) }
+}
+
+test "power averages complete Hann windows, with signed bin order and calibrated full scale" {
+    let m = Monitor.new()
+    let samples: Vec<radio.IQ> = []
+    for j in 0..512u64 { samples.push(radio.phasor(-radio.TAU*9.0*j.to_f64()/256.0).scale(if j < 256 { 128.0 } else { 0.0 })) }
+    samples.push(radio.IQ { i: 100.0 })
+    let e = Epoch { sample: 513, total: 513 }
+    m.measure(Config {},samples,mut e)
+    assert e.spectrum.len() == 256 && (e.spectrum[119]+3.01029995664).abs() < 1e-9
+    assert e.spectrum[137] < -95.0
+    assert ((e.rms_dbfs ?? 0.0)-dbfs((256.0+10000.0/16384.0)/513.0)).abs() < 1e-10
+}
+
+test "level statistics count both rails and preserve the one-sample real tail" {
+    let m = Monitor.new()
+    let samples = [radio.IQ { i: -128.0, q: 64.0 },radio.IQ { i: 127.0, q: -64.0 }]
+    let e = Epoch { sample: 2, total: 2 }
+    m.measure(Config {},samples,mut e)
+    let .Some(iq) = e.iq else { assert false; return }
+    assert iq.peak == 1.0 && iq.clipped == 0.5 && iq.correlation == -1.0
+    assert iq.hist_i[0] == 500 && iq.hist_i[23] == 500 && iq.hist_q[6] == 500
+    let tail = Epoch { sample: 400001, total: 400001 }
+    m.measure(Config { layout: .Real16, rate: 2000000 },[radio.IQ { i: -32768.0 },radio.IQ {}],mut tail)
+    let .Some(only) = tail.iq else { assert false; return }
+    assert only.samples == 1 && only.hist_q.is_empty() && only.hist_i[12] == 1000 && only.clipped == 0.0
+    assert tail.spectrum.is_empty() && tail.rms_dbfs == .Some(-120.0)
+}

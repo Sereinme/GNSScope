@@ -1,0 +1,387 @@
+namespace radio
+
+@derive(Copy, Eq, std.Json)
+pub struct IQ { i: f64 = 0.0, q: f64 = 0.0 }
+
+@inline pub fn IQ.add(a: IQ, b: IQ) -> IQ { IQ { i: a.i+b.i, q: a.q+b.q } }
+@inline pub fn IQ.sub(a: IQ, b: IQ) -> IQ { IQ { i: a.i-b.i, q: a.q-b.q } }
+@inline pub fn IQ.conj(a: IQ) -> IQ { IQ { i: a.i, q: -a.q } }
+@inline pub fn IQ.mul(a: IQ, b: IQ) -> IQ { IQ { i: a.i*b.i - a.q*b.q, q: a.i*b.q + a.q*b.i } }
+@inline pub fn IQ.scale(a: IQ, x: f64) -> IQ { IQ { i: a.i*x, q: a.q*x } }
+@inline pub fn IQ.power(a: IQ) -> f64 { a.i*a.i + a.q*a.q }
+@inline pub fn IQ.norm(a: IQ) -> f64 { a.power().sqrt() }
+@inline pub fn IQ.angle(a: IQ) -> f64 { a.q.atan2(a.i) }
+@inline pub fn phasor(rad: f64) -> IQ {
+    let (s, c) = rad.sin_cos()
+    IQ { i: c, q: s }
+}
+
+// Mixed-radix decimation in time. Factorisation and twiddles are shared
+// across every satellite and Doppler bin in a scan. Neither direction
+// scales by 1/N, matching the receiver's correlation-power convention.
+priv struct Stage {
+    radix: u64, span: u64, twiddle: Vec<IQ>, kernel: Vec<simd<f64,2>>,
+}
+
+pub struct Fourier {
+    n: u64, priv order: Vec<u64>, priv stages: Vec<Stage>,
+    priv lags: Vec<u16> = [],
+    priv chirp: Vec<IQ>, priv convolution: Vec<IQ>,
+}
+
+// Good–Thomas on the three native PCPS grids. N = M * 5 * 11 * 31,
+// with M = 6, 12 or 18. A digit in dimension d contributes N/d samples
+// to the input index. Its output coordinate is simply lag mod d. Leave
+// the smaller M-point DIT plan intact, including its internal twiddles.
+priv fn Fourier.coprime(mut p: Fourier) {
+    let n = p.n
+    let m = n/1705
+    let first = p.order[..m].to_vec()
+    p.lags = Vec.with_capacity<u16>(n)
+    for i in 0..n {
+        let j = i/m
+        p.order[i] = (first[i%m]+j%5*(n/5)+j/5%11*(n/11)+j/55*(n/31))%n
+        p.lags.push((i%m+m*(i%5+5*(i%11+11*(i%31)))).to_u16())
+    }
+}
+
+priv fn smooth(n: u64) -> Fourier {
+    let plan = Fourier { n, order: [0], stages: [], chirp: [], convolution: [] }
+    let span = 1u64
+    for radix in [4u64,2,3,5,7,11,13,17,19,23,29,31] {
+        while (n / span) % radix == 0 {
+            let length = radix * span
+            let step = n / length
+            // The larger odd butterflies consume j and r-j together. Store
+            // both rotations consecutively in the order of each column and
+            // omit the unit rotation on lane zero.
+            let paired = radix > 5
+            let unit = plan.native_grid() && radix >= 5
+            let twiddle = Vec.with_capacity<IQ>(if unit { 0u64 } else if paired { length-span } else { length })
+            let order = Vec.with_capacity<u64>(length)
+            // The input is digit-reversed with respect to the stage radices.
+            for lane in 0..radix {
+                for k in 0..span {
+                    order.push(plan.order[k] + lane * step)
+                    if !paired && !unit { twiddle.push(phasor(-TAU * (lane*k).to_f64() / length.to_f64())) }
+                }
+            }
+            if paired && !unit {
+                for k in 0..span {
+                    for j in 1..=radix/2 {
+                        twiddle.push(phasor(-TAU*(j*k).to_f64()/length.to_f64()))
+                        twiddle.push(phasor(-TAU*((radix-j)*k).to_f64()/length.to_f64()))
+                    }
+                }
+            }
+            // Only paired odd stages read the kernel. Load both coefficients
+            // together and derive the second half of the outputs by symmetry.
+            let rows = if paired { radix/2+1 } else { 0u64 }
+            let kernel = Vec.with_capacity<simd<f64,2>>(rows*radix)
+            for y in 0..rows {
+                for x in 0..radix { kernel.push(phasor(-TAU * ((x*y) % radix).to_f64() / radix.to_f64()).lanes()) }
+            }
+            plan.order = move order
+            plan.stages.push(Stage { radix, span, twiddle: move twiddle, kernel: move kernel })
+            span = length
+        }
+    }
+    if plan.native_grid() { plan.coprime() }
+    move plan
+}
+
+pub fn Fourier.new(n: u64) -> Fourier {
+    assert n > 0 && n <= 16777216
+    let plan = smooth(n)
+    if plan.order.len() == n { return move plan }
+    // For awkward file rates use Bluestein. Padding the IQ itself would
+    // change the circular code period and the winning code phase.
+    let m = 1u64
+    while m < n * 2 - 1 { m *= 2 }
+    plan = smooth(m)
+    plan.n = n
+    let b = Vec.filled(m, IQ {})
+    for j in 0..n {
+        let z = phasor(-TAU * ((j*j) % (2*n)).to_f64() / (2*n).to_f64())
+        plan.chirp.push(z)
+        b[j] = z.conj()
+        if j > 0 { b[m-j] = z.conj() }
+    }
+    let c = Vec.filled(m, IQ {})
+    radix_transform(plan, b, mut c, false)
+    plan.convolution = move c
+    move plan
+}
+
+// Pair positive and negative frequencies for odd radices. This also
+// supplies the unfused reference for the two optimized butterflies.
+@inline(always)
+@overflow(wrap)
+priv fn odd_outputs(mut buf: [IQ], a: u64, m: u64, r: u64, x: IQ, tmp: [IQ], kernel: [simd<f64,2>]) {
+    for l in 1..=r/2 {
+        let c = x
+        let s = IQ {}
+        let row = kernel[l*r..(l+1)*r]
+        for j in 1..=r/2 {
+            let w = unpack(row[j])
+            c = c.add(tmp[j].scale(w.i))
+            s = s.add(tmp[r-j].scale(w.q))
+        }
+        buf[a+l*m] = c.add(s)
+        buf[a+(r-l)*m] = c.sub(s)
+    }
+}
+
+@inline(always) fn IQ.lanes(z: IQ) -> simd<f64,2> { std.simd.f64x2.from_array([z.i,z.q]) }
+@inline(always) priv fn unpack(z: simd<f64,2>) -> IQ {
+    IQ { i: std.simd.f64x2.lane(z,0), q: std.simd.f64x2.lane(z,1) }
+}
+
+// Both 11 and 31 have a multiple of five conjugate output pairs. Share
+// each pair of inputs across the ten independent vector accumulators.
+// Preserve the order of each lane, rounding once per multiply-add.
+@inline(always)
+@overflow(wrap)
+priv fn odd_five(mut buf: [IQ], a: u64, m: u64, r: u64, x: IQ, tmp: [IQ], kernel: [simd<f64,2>]) {
+    assert (r == 11 || r == 31) && tmp.len() >= r && kernel.len() >= r*(r/2+1)
+    for i in 0..r/10 {
+        let l = 1+5*i
+        let p = kernel[l*r..(l+5)*r]
+        let c0 = x.lanes(); let c1 = c0; let c2 = c0; let c3 = c0; let c4 = c0
+        let s0 = std.simd.f64x2.splat(0.0); let s1 = s0; let s2 = s0; let s3 = s0; let s4 = s0
+        for j in 1..=r/2 {
+            let u = tmp[j].lanes(); let v = tmp[r-j].lanes()
+            let a0 = p[j]; let a1 = p[j+r]; let a2 = p[j+2*r]; let a3 = p[j+3*r]; let a4 = p[j+4*r]
+            c0 = u.fma(std.simd.f64x2.splat(a0.lane(0)),c0)
+            s0 = v.fma(std.simd.f64x2.splat(a0.lane(1)),s0)
+            c1 = u.fma(std.simd.f64x2.splat(a1.lane(0)),c1)
+            s1 = v.fma(std.simd.f64x2.splat(a1.lane(1)),s1)
+            c2 = u.fma(std.simd.f64x2.splat(a2.lane(0)),c2)
+            s2 = v.fma(std.simd.f64x2.splat(a2.lane(1)),s2)
+            c3 = u.fma(std.simd.f64x2.splat(a3.lane(0)),c3)
+            s3 = v.fma(std.simd.f64x2.splat(a3.lane(1)),s3)
+            c4 = u.fma(std.simd.f64x2.splat(a4.lane(0)),c4)
+            s4 = v.fma(std.simd.f64x2.splat(a4.lane(1)),s4)
+        }
+        buf[a+l*m] = unpack(c0.add(s0)); buf[a+(r-l)*m] = unpack(c0.sub(s0))
+        buf[a+(l+1)*m] = unpack(c1.add(s1)); buf[a+(r-1-l)*m] = unpack(c1.sub(s1))
+        buf[a+(l+2)*m] = unpack(c2.add(s2)); buf[a+(r-2-l)*m] = unpack(c2.sub(s2))
+        buf[a+(l+3)*m] = unpack(c3.add(s3)); buf[a+(r-3-l)*m] = unpack(c3.sub(s3))
+        buf[a+(l+4)*m] = unpack(c4.add(s4)); buf[a+(r-4-l)*m] = unpack(c4.sub(s4))
+    }
+}
+
+test "fused radices 11 and 31 agree with scalar columns to rounding precision" {
+    let tmp: [IQ; 32] = [IQ {}; 32]
+    for r in [11u64,31] {
+        let p = Fourier.new(r)
+        let a = Vec.filled(7*r,IQ {}); let b = Vec.filled(7*r,IQ {})
+        for k in 0..7u64 {
+            for i in 0..r {
+                tmp[i] = phasor((i*i+3*k).to_f64()*0.29).scale(if (i+k)%4 == 0 { 1e-8 } else { 3e6 })
+            }
+            odd_outputs(mut a,k,7,r,tmp[0],tmp,p.stages[0].kernel)
+            odd_five(mut b,k,7,r,tmp[0],tmp,p.stages[0].kernel)
+        }
+        // Each input has magnitude at most 3e6. Scale the absolute error
+        // by the largest possible pair sum, including cancelling columns.
+        let limit = 3e6*r.to_f64()*4.0*2.220446049250313e-16
+        for i in 0..a.len() { assert a[i].sub(b[i]).norm() <= limit }
+    }
+}
+
+// Plans are built from at most 2^25 points. Products and sums below are
+// bounded by one full stage. Use a fixed radix inside each hot loop so the
+// tap offsets and lengths are independent of the stage dispatch.
+@inline(always)
+@overflow(wrap)
+priv fn stage(st: Stage, r: u64, m: u64, mut buf: [IQ], unit: bool = false) {
+    let paired = r > 5
+    assert st.span == m && r == st.radix && st.twiddle.len() == (if unit { 0u64 } else if paired { m*(r-1) } else { m*r })
+    let tmp: [IQ; 32] = [IQ {}; 32]
+    let tw = st.twiddle.view_of()
+    // No stage resizes its buffer. Count complete groups once, so the
+    // compiler can prove the butterfly indices stay inside the fixed span.
+    let size = buf.len()
+    assert size%(m*r) == 0
+    for group in 0..size/(m*r) {
+        let base = group*(m*r)
+        for k in 0..m {
+            let a = base + k
+            let x = buf[a]
+            if r == 2 {
+                let y = buf[a+m].mul(tw[k+m])
+                buf[a] = x.add(y)
+                buf[a+m] = x.sub(y)
+            } else if r == 3 {
+                let y = buf[a+m].mul(tw[k+m])
+                let z = buf[a+2*m].mul(tw[k+2*m])
+                let sum = y.add(z)
+                let c = x.sub(sum.scale(0.5))
+                let diff = y.sub(z).scale(0.8660254037844386)
+                let s = IQ { i: diff.q, q: -diff.i }
+                buf[a] = x.add(sum)
+                buf[a+m] = c.add(s)
+                buf[a+2*m] = c.sub(s)
+            } else if r == 4 {
+                let y = buf[a+m].mul(tw[k+m])
+                let z = buf[a+2*m].mul(tw[k+2*m])
+                let w = buf[a+3*m].mul(tw[k+3*m])
+                let even = x.add(z)
+                let odd = y.add(w)
+                let d = x.sub(z)
+                let e = IQ { i: y.q-w.q, q: w.i-y.i }
+                buf[a] = even.add(odd)
+                buf[a+m] = d.add(e)
+                buf[a+2*m] = even.sub(odd)
+                buf[a+3*m] = d.sub(e)
+            } else if r == 5 {
+                let y = if unit { buf[a+m] } else { buf[a+m].mul(tw[k+m]) }
+                let z = if unit { buf[a+2*m] } else { buf[a+2*m].mul(tw[k+2*m]) }
+                let w = if unit { buf[a+3*m] } else { buf[a+3*m].mul(tw[k+3*m]) }
+                let v = if unit { buf[a+4*m] } else { buf[a+4*m].mul(tw[k+4*m]) }
+                let odd = y.add(v)
+                let even = z.add(w)
+                let mid = x.sub(odd.add(even).scale(0.25))
+                let d = odd.sub(even).scale(0.5590169943749475)
+                let b = IQ { i: y.q-v.q, q: v.i-y.i }
+                let c = IQ { i: z.q-w.q, q: w.i-z.i }
+                let s1 = b.scale(0.9510565162951535).add(c.scale(0.5877852522924731))
+                let s2 = b.scale(0.5877852522924731).sub(c.scale(0.9510565162951535))
+                buf[a] = x.add(odd).add(even)
+                buf[a+m] = mid.add(d).add(s1)
+                buf[a+2*m] = mid.sub(d).add(s2)
+                buf[a+3*m] = mid.sub(d).sub(s2)
+                buf[a+4*m] = mid.add(d).sub(s1)
+            } else {
+                let total = x
+                let column = if unit { tw } else { tw[k*(r-1)..(k+1)*(r-1)] }
+                for j in 1..=r/2 {
+                    let u = if unit { buf[a+j*m] } else { buf[a+j*m].mul(column[2*j-2]) }
+                    let v = if unit { buf[a+(r-j)*m] } else { buf[a+(r-j)*m].mul(column[2*j-1]) }
+                    let sum = u.add(v)
+                    tmp[j] = sum
+                    tmp[r-j] = IQ { i: v.q-u.q, q: u.i-v.i }
+                    total = total.add(sum)
+                }
+                buf[a] = total
+                if r == 31 || r == 11 { odd_five(mut buf,a,m,r,x,tmp,st.kernel) }
+                else { odd_outputs(mut buf,a,m,r,x,tmp,st.kernel) }
+            }
+        }
+    }
+}
+
+priv fn radix_transform(p: Fourier, input: [IQ], mut buf: [IQ], inverse: bool, power_only: bool = false) {
+    for j in 0..p.order.len() {
+        let z = input[p.order[j]]
+        buf[j] = if inverse { z.conj() } else { z }
+    }
+    for st in p.stages {
+        match st.radix {
+            2 => stage(st,2,st.span,mut buf), 3 => stage(st,3,st.span,mut buf),
+            4 => stage(st,4,st.span,mut buf), 5 => stage(st,5,st.span,mut buf,!p.lags.is_empty()),
+            11 => stage(st,11,st.span,mut buf,!p.lags.is_empty()), 31 => stage(st,31,st.span,mut buf,!p.lags.is_empty()),
+            _ => stage(st,st.radix,st.span,mut buf),
+        }
+    }
+    if !p.lags.is_empty() {
+        let tmp = buf.to_vec()
+        for j in 0..p.n { buf[j] = tmp[p.lags[j].to_u64()] }
+    }
+    if inverse && !power_only { for x in mut buf { x.q = -x.q } }
+}
+
+pub fn Fourier.native_grid(p: Fourier) -> bool { p.n is 10230 | 20460 | 30690 }
+
+// A code spectrum, when supplied, is already in digit-reversed order.
+// Traverse it linearly while loading the rotated input at the first stage.
+pub fn Fourier.order_code(p: Fourier, code: [IQ], mut out: [IQ]) {
+    assert p.native_grid() && code.len() == p.n && out.len() == p.n
+    for i in 0..p.n { out[i] = code[p.order[i]] }
+}
+
+@inline(always)
+priv fn operand(x: IQ, code: [IQ], index: u64) -> IQ {
+    if code.is_empty() { x.conj() } else { x.mul(code[index]).conj() }
+}
+
+// L1 C/A, CM and Q5 share the factors 3, 5, 11 and 31 on their native
+// sample grids. Fuse the digit reversal and unit-twiddle first stage. No
+// final conjugation is needed for the noncoherent sum of squared norms.
+@inline(always)
+@overflow(wrap)
+priv fn native_inverse(p: Fourier, input: [IQ], mut buf: [IQ], n: u64, code: [IQ]) {
+    let r = if n == 20460 { 4u64 } else { 2u64 }
+    let count = if n == 30690 { 6u64 } else { 5u64 }
+    assert p.stages.len() == count && p.stages[0].radix == r && input.len() == n && buf.len() == n && p.order.len() == n
+    let order = p.order.view_of()
+    for j in 0..n/r {
+        let at = j*r
+        let a = operand(input[order[at]],code,at)
+        let b = operand(input[order[at+1]],code,at+1)
+        if r == 2 {
+            buf[at] = a.add(b)
+            buf[at+1] = a.sub(b)
+        } else {
+            let c = operand(input[order[at+2]],code,at+2)
+            let d = operand(input[order[at+3]],code,at+3)
+            let even = a.add(c); let odd = b.add(d)
+            let x = a.sub(c); let y = IQ { i: b.q-d.q, q: d.i-b.i }
+            buf[at] = even.add(odd); buf[at+1] = x.add(y)
+            buf[at+2] = even.sub(odd); buf[at+3] = x.sub(y)
+        }
+    }
+    stage(p.stages[1],3,r,mut buf)
+    if n == 30690 { stage(p.stages[2],3,6,mut buf) }
+    stage(p.stages[count-3],5,n/1705,mut buf,true)
+    stage(p.stages[count-2],11,n/341,mut buf,true)
+    stage(p.stages[count-1],31,n/31,mut buf,true)
+}
+
+// A complete circular row can remain in transform order between dwells.
+// Truncated linear correlations must select the requested lags immediately.
+fn Fourier.accumulate(p: Fourier, work: [IQ], mut result: [IQ], mut power: [f64], first: bool, code: [IQ] = []) {
+    assert work.len() == p.n && result.len() == p.n && power.len() <= p.n
+    assert code.is_empty() || (p.native_grid() && code.len() == p.n)
+    // Pass an explicit fixed-size view through every native stage.
+    if p.n == 20460 { native_inverse(p,work,mut result[..20460],20460,code) }
+    else if p.n == 30690 { native_inverse(p,work,mut result[..30690],30690,code) }
+    else if p.n == 10230 { native_inverse(p,work,mut result[..10230],10230,code) }
+    else if p.chirp.is_empty() { radix_transform(p,work,mut result,true,true) }
+    else { p.transform(work,mut result,true) }
+    if !p.lags.is_empty() && power.len() != p.n {
+        for j in 0..power.len() {
+            let x = result[p.lags[j].to_u64()].power()
+            power[j] = if first { x } else { power[j]+x }
+        }
+    } else if first { for j in 0..power.len() { power[j] = result[j].power() } }
+    else { for j in 0..power.len() { power[j] += result[j].power() } }
+}
+
+fn Fourier.restore_lags(p: Fourier, power: [f64], mut row: [f64]) {
+    assert p.n == p.lags.len() && power.len() == p.n && row.len() == p.n
+    for j in 0..p.n { row[j] = power[p.lags[j].to_u64()] }
+}
+
+pub fn Fourier.transform(p: Fourier, input: [IQ], mut output: [IQ], inverse: bool) {
+    assert input.len() == p.n && output.len() == p.n
+    if p.chirp.is_empty() {
+        radix_transform(p, input, mut output, inverse)
+        return
+    }
+    let m = p.order.len()
+    let a = Vec.filled(m, IQ {})
+    let b = Vec.filled(m, IQ {})
+    for j in 0..p.n {
+        let z = if inverse { input[j].conj() } else { input[j] }
+        a[j] = z.mul(p.chirp[j])
+    }
+    radix_transform(p, a, mut b, false)
+    for k in 0..m { b[k] = b[k].mul(p.convolution[k]) }
+    radix_transform(p, b, mut a, true)
+    for j in 0..p.n {
+        let z = a[j].mul(p.chirp[j]).scale(1.0 / m.to_f64())
+        output[j] = if inverse { z.conj() } else { z }
+    }
+}

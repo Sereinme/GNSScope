@@ -1,0 +1,1937 @@
+namespace gnsscope
+
+// The probe uses the same host event decoder, hit testing and action handler
+// as the window. It never enqueues a job or commits workspace preferences.
+priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let ok = window_step(mut runner,mut s,|mut state,move msg,mut cmds| {
+        let before = state.panel
+        let action = state.resolve_palette(move msg)
+        state.apply(move action) catch { e => state.error = library.explain(e) }
+        panel_focus(mut cmds,before,mut state)
+    })
+    if !ok { fail .Archive("Unexpected native window exit") }
+    sync_focus(mut runner,mut s)
+    let now = runner.now_ns()
+    sync_hint(mut runner,mut s,now)
+    s.offscreen_replay()?
+    sync_images(mut runner,mut s)
+    if !s.error.is_empty() { fail .Archive(s.error.clone()) }
+}
+
+priv fn post(handle: u64, kind: u32, a: i64, b: i64, mods: u64 = 0) needs { ui.WindowHost } fails { receiver.Error } {
+    if ui.WindowHost.post_event(handle,kind.to_u64(),mods,a,b) != 1 { fail .Archive("Host event rejected") }
+}
+
+priv fn click(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, x: i64, y: i64)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let handle = runner.window_handle(.Main)
+    for k in [ui.engine.EV_MOVE,ui.engine.EV_DOWN,ui.engine.EV_UP] { post(handle,k,16*x,16*y)? }
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
+priv fn drag_between(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, x: i64, y: i64, dx: i64, dy: i64)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let handle = runner.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,x*16,y*16)?; post(handle,ui.engine.EV_DOWN,x*16,y*16)?
+    turn(mut runner,mut s)?
+    for step in [1i64,2,3,4] {
+        post(handle,ui.engine.EV_MOVE,x*16+dx*4*step,y*16+dy*4*step)?
+        turn(mut runner,mut s)?
+    }
+    post(handle,ui.engine.EV_UP,(x+dx)*16,(y+dy)*16)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
+// Resolve controls after text shaping. Hug-sized buttons can shift by more
+// than a hit target between the platform CJK fonts. Send real pointer events
+// at the presented center so a clipped or occluded control still fails QA.
+priv fn control_bounds(mut runner: ui.app.Runner<Window,Msg>, node: ui.Id, name: str, target: Window = .Main) -> Option<ui.Rect> fails { receiver.Error } {
+    let .Some(slot) = runner.find_slot(target) else { fail .Archive("Missing window for $name") }
+    let .Some(window) = runner.take_slot(slot) else { fail .Archive("Missing window slot") }
+    defer runner.restore_slot(slot,move window)
+    window.session.scene.rect_of(node)
+}
+
+priv fn presented(mut runner: ui.app.Runner<Window,Msg>, node: ui.Id, name: str, target: Window = .Main) -> ui.Rect fails { receiver.Error } {
+    let .Some(box) = control_bounds(mut runner,node,name,target)? else { fail .Archive("Missing control $name") }
+    if box.w < 1.0 || box.h < 1.0 { fail .Archive("Empty control $name") }
+    box
+}
+
+priv fn hit_control(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, scope: ui.Id, name: str)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let box = presented(mut runner,scope.child(name),name)?
+    click(mut runner,mut s,(box.x+box.w*0.5).round().to_i64(),(box.y+box.h*0.5).round().to_i64())?
+}
+
+priv fn main_view() -> ui.Id { ui.Id.root().child("root").child("workspace").child("body").child("main") }
+priv fn analysis_view() -> ui.Id { main_view().child("middle").child("analysis") }
+
+priv fn menu_view() -> ui.Id { ui.Id.root().child("root").child("context").child("menu") }
+
+priv fn probe_hints(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let base = ui.Id.root().child("root")
+    let bar = base.child("workspace").child("bar")
+    let before = s.analysis.location
+    keypress(mut r,mut s,ui.engine.HOST_KEY_TAB.to_i64())?
+    if !s.hint.visible || !s.hint.keyboard || s.hint.node != bar.child("runs") || !s.hint.text.contains("B") {
+        fail .Archive("Keyboard hint missing · ${s.hint.text}")
+    }
+    let target = bar.child("commands")
+    let c = presented(mut r,target,"command button")?
+    let handle = r.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,(c.x+c.w*0.5).to_i64()*16,(c.y+c.h*0.5).to_i64()*16)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.hint.node != target || s.hint.visible || !s.hint.text.contains("K") { fail .Archive("Pointer hint missing or premature · ${s.hint.text}") }
+    let due = s.hint.due
+    sync_hint(mut r,mut s,due-1)
+    if s.hint.visible { fail .Archive("Pointer delay was skipped") }
+    sync_hint(mut r,mut s,due); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let b = presented(mut r,base.child("hint").child("bubble"),"command hint")?
+    if b.x+b.w > s.w || b.y < c.y+c.h || !s.hint.visible { fail .Archive("Clipped or unstable hint") }
+    post(handle,ui.engine.EV_MOVE,2*16,2*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.hint.visible || s.analysis.location != before { fail .Archive("Stale hint or changed cursor") }
+}
+
+priv fn right_click(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, node: ui.Id, expected: MenuTarget)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let box = presented(mut r,node,"context target")?
+    let handle = r.window_handle(.Main)
+    let x = (box.x+box.w*0.5).round().to_i64()*16; let y = (box.y+box.h*0.5).round().to_i64()*16
+    let before = s.analysis.location
+    post(handle,ui.engine.EV_MOVE,x,y)?
+    for k in [ui.engine.EV_DOWN,ui.engine.EV_UP] { post(handle,k,x,y,65536)? }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.panel != .Context || s.hint.visible || s.hint.due != 0 || !(s.menu is .Some(m) && m.target == expected && m.origin == node) || s.analysis.location != before {
+        fail .Archive("Right click changed the replay or opened the wrong menu")
+    }
+    let body = presented(mut r,menu_view(),"object menu")?
+    if body.x < 0.0 || body.x+body.w > s.w || body.y < 0.0 || body.y+body.h > s.h { fail .Archive("Clipped object menu") }
+}
+
+priv fn probe_menus(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let tabs = analysis_view().child("tabs").index(0)
+    let tab = tabs.child("Navigation")
+    right_click(mut r,mut s,tab,.Tab(.Navigation))?
+    hit_control(mut r,mut s,tabs,"Signal")?
+    if s.panel != .Closed || s.analysis.location != before { fail .Archive("Menu backdrop activated a tab") }
+    right_click(mut r,mut s,tab,.Tab(.Navigation))?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed || s.analysis.location != before { fail .Archive("Menu escape changed the replay") }
+    post(r.window_handle(.Main),ui.engine.EV_KEY,ui.engine.HOST_KEY_F10.to_i64(),0,2)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.panel != .Context || !(s.menu is .Some(m) && m.origin == tab) { fail .Archive("Shift+F10 lost the originating tab") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_DOWN.to_i64())?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    let l = s.analysis.location
+    if s.panel != .Closed || !l.split || l.side != 1 || l.panes.right.page != .Navigation || l.panes.left != before.panes.left || l.epoch != before.epoch {
+        fail .Archive("Open tab in the other pane")
+    }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != before { fail .Archive("Menu navigation added more than one history item") }
+    let prn = s.analysis.current.rows[0].prn
+    let row = analysis_view().child("pane-0-Overview").child("satellites").index(prn)
+    right_click(mut r,mut s,row,.Satellite(prn))?
+    hit_control(mut r,mut s,menu_view(),"choice-2")?
+    let tracked = s.analysis.location
+    if !tracked.split || tracked.side != 1 || !tracked.active().single || tracked.active().page != .Tracking || tracked.active().prn != prn ||
+        tracked.active().metric != s.analysis.tracking_metric() ||
+        tracked.epoch != before.epoch || tracked.panes.left != before.panes.left { fail .Archive("Track row in other pane") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != before { fail .Archive("Satellite context history") }
+}
+
+priv fn probe_docks(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let initial = s.prefs.widths()
+    let body = ui.Id.root().child("root").child("workspace").child("body")
+    let middle = main_view().child("middle")
+    let rail = main_view().child("transport")
+    for left in [true,false] {
+        let node = if left { body.child("left-rule") } else { middle.child("right-rule") }
+        let rect = presented(mut runner,node,"sidebar divider")?
+        let time = presented(mut runner,rail,"timeline")?
+        let x = (rect.x+rect.w*0.5).round().to_i64(); let y = (rect.y+rect.h*0.5).round().to_i64()
+        let handle = runner.window_handle(.Main)
+        post(handle,ui.engine.EV_MOVE,x*16,y*16)?; turn(mut runner,mut s)?
+        let active = false; divider_cursor(mut runner,mut s,mut active)
+        if !active { fail .Archive("Missing divider resize cursor") }
+        let dx = if left { 71i64 } else { -86i64 }
+        drag_between(mut runner,mut s,x,y,dx,0)?
+        let moved = presented(mut runner,node,"resized sidebar")?
+        let transport = presented(mut runner,rail,"resized timeline")?
+        if s.resizing.is_some() || moved.x != rect.x+dx.to_f32() || s.analysis.location != before ||
+            transport.x+transport.w != time.x+time.w || transport.y != time.y ||
+            transport.x != (if left { time.x+dx.to_f32() } else { time.x }) { fail .Archive("Sidebar gesture changed timeline alignment") }
+        post(handle,ui.engine.EV_MOVE,700*16,610*16)?; turn(mut runner,mut s)?
+        divider_cursor(mut runner,mut s,mut active)
+        if active { fail .Archive("Stale divider cursor") }
+    }
+    let changed = s.prefs.widths()
+    if changed.left != initial.left+71.0 || changed.right != initial.right+86.0 { fail .Archive("Wrong sidebar widths") }
+    hit_control(mut runner,mut s,ui.Id.root().child("root").child("workspace").child("bar"),"focus")?
+    s.apply(.Entry("双栏"))?; s.apply(.SaveLayout)?
+    if !s.focus || s.prefs.layouts[0].widths != .Some(changed) { fail .Archive("Focus discarded sidebar dimensions") }
+    for code in [98i64,105,98] { keypress(mut runner,mut s,code,true)? }
+    if s.focus || s.prefs.left || s.prefs.right { fail .Archive("Sidebar toggle shortcuts") }
+    s.prefs.left_width = initial.left; s.prefs.right_width = initial.right
+    s.apply(.LoadLayout(0))?
+    if !s.focus || !s.prefs.left || !s.prefs.right || s.prefs.widths() != changed || s.analysis.location != before {
+        fail .Archive("Layout did not restore both widths at the same epoch")
+    }
+    s.apply(.Focus)?
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    let content = dialog.child("contents")
+    let first = content.child("layout-0")
+    s.apply(.Show(.Presets))?; runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    let handle = runner.window_handle(.Main)
+    hit_control(mut runner,mut s,content,"title")?
+    post(handle,ui.engine.EV_TEXT,0,0x5341)?; turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    hit_control(mut runner,mut s,first,"rename")?
+    keypress(mut runner,mut s,97,true)?
+    for c in [0x5de6i64,0x53f3,0x680f] { post(handle,ui.engine.EV_TEXT,0,c)? }
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    if s.panel != .Presets || s.entry != "十" || s.prefs.layouts[0].title != "左右栏" { fail .Archive("Layout rename changed the new item name") }
+    hit_control(mut runner,mut s,first,"update")?
+    hit_control(mut runner,mut s,dialog.child("options"),"confirm")?
+    if s.prefs.layouts[0].focus == .Some(true) || s.prefs.layouts[0].widths != .Some(changed) { fail .Archive("Layout did not update") }
+    hit_control(mut runner,mut s,first,"delete")?
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Presets || s.prefs.layouts.len() != 1 { fail .Archive("Escape removed a layout") }
+    hit_control(mut runner,mut s,first,"delete")?
+    hit_control(mut runner,mut s,dialog.child("options"),"confirm")?
+    if !s.prefs.layouts.is_empty() || s.entry != "十" || s.analysis.location != before { fail .Archive("Layout removal changed replay") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    s.prefs = Preferences {}; s.analysis.back.clear(); s.analysis.ahead.clear()
+    runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
+priv fn keypress(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, code: i64, command: bool = false)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let mods = if command { 1u64 } else { 0u64 }
+    post(runner.window_handle(.Main),ui.engine.EV_KEY,code,0,mods)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
+priv fn check_focus(mut r: ui.app.Runner<Window,Msg>, which: Window, expected: ui.Id, reason: str) fails { receiver.Error } {
+    let .Some(slot) = r.find_slot(which) else { fail .Archive("Missing keyboard target window") }
+    let .Some(window) = r.take_slot(slot) else { fail .Archive("Missing focus slot") }
+    defer r.restore_slot(slot,move window)
+    let scene = window.session.scene
+    if scene.focused() != expected || !scene.focus_visible() || scene.control(expected).is_none() {
+        fail .Archive("$reason · ${scene.focused().bits} expected ${expected.bits}")
+    }
+}
+
+priv fn probe_keys(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let prn = s.analysis.current.rows[0].prn
+    s.apply(.Satellite(0,prn))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let row = analysis_view().child("tabs").index(0)
+    hit_control(mut r,mut s,row,"Tracking")?
+    let start = s.analysis.location
+    let n = s.analysis.back.len()
+    let tab = ui.engine.HOST_KEY_TAB.to_i64()
+    let right = ui.engine.HOST_KEY_RIGHT.to_i64(); let left = ui.engine.HOST_KEY_LEFT.to_i64()
+    let enter = ui.engine.HOST_KEY_ENTER.to_i64(); let space = ui.engine.HOST_KEY_SPACE.to_i64()
+    for (key,target) in [(right,"Navigation"),(ui.engine.HOST_KEY_END.to_i64(),"Compare"),(right,"Overview"),
+        (left,"Compare"),(ui.engine.HOST_KEY_HOME.to_i64(),"Overview"),(ui.engine.HOST_KEY_DOWN.to_i64(),"Signal")] {
+        keypress(mut r,mut s,key)?
+        check_focus(mut r,.Main,row.child(target),"Page group focus · $target")?
+        if s.analysis.location != start || s.analysis.back.len() != n { fail .Archive("Browsing tabs changed the replay") }
+    }
+    keypress(mut r,mut s,tab)?
+    post(r.window_handle(.Main),ui.engine.EV_KEY,tab,0,2)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    check_focus(mut r,.Main,row.child("Tracking"),"Shift+Tab should restore the selected page")?
+    keypress(mut r,mut s,right)?; keypress(mut r,mut s,enter)?
+    if s.analysis.location.active().page != .Navigation || s.analysis.location.epoch != start.epoch ||
+        s.analysis.location.active().prn != prn || s.analysis.back.len() != n+1 { fail .Archive("Enter should navigate exactly once") }
+    keypress(mut r,mut s,left)?; keypress(mut r,mut s,space)?
+    if s.analysis.playing || s.analysis.location != start { fail .Archive("Space started playback from a page button") }
+    let group = analysis_view().child("pane-0-Tracking").child("measurements")
+    hit_control(mut r,mut s,group,"Frequency")?
+    keypress(mut r,mut s,right)?
+    check_focus(mut r,.Main,group.child("Error"),"Tracking metric focus")?
+    if s.analysis.location.active().chart() != .Frequency { fail .Archive("Arrow applied the new metric") }
+    keypress(mut r,mut s,space)?
+    if s.analysis.location.active().chart() != .Error || s.analysis.location.epoch != start.epoch || s.analysis.playing {
+        fail .Archive("Metric activation changed the cursor")
+    }
+    s.analysis.location = before; s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_compact_keys(mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location; let old = std.mem.replace(mut s.draft,Draft.new(desktop_defaults(.L1Ca)))
+    s.w = 540.0; s.h = 520.0; s.prefs.zh = false; s.settings_size = ui.Size.new(490.0,400.0)
+    let r = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    for _ in 0..3u64 { turn(mut r,mut s)? }
+    let tabs = analysis_view().child("tabs"); let first = tabs.index(0); let last = tabs.index(1)
+    let enter = ui.engine.HOST_KEY_ENTER.to_i64(); let tab = ui.engine.HOST_KEY_TAB.to_i64()
+    let right = ui.engine.HOST_KEY_RIGHT.to_i64(); let end = ui.engine.HOST_KEY_END.to_i64()
+    hit_control(mut r,mut s,first,"Tracking")?
+    let tracked = s.analysis.location
+    for (code,id) in [(right,last.child("Navigation")),(end,last.child("Compare")),(right,first.child("Overview"))] {
+        keypress(mut r,mut s,code)?; check_focus(mut r,.Main,id,"Wrapped English analysis tabs")?
+        if s.analysis.location != tracked { fail .Archive("Moving through wrapped tabs changed the analysis") }
+    }
+    keypress(mut r,mut s,enter)?
+    if s.analysis.location != start { fail .Archive("Wrapped tabs changed the epoch") }
+    query_palette(mut r,mut s,"about")?; keypress(mut r,mut s,enter)?
+    if !s.settings || s.settings_page != .About || s.panel != .Closed { fail .Archive("About command did not open settings") }
+    let pref = ui.Id.root().child("prefs"); let settings = pref.child("tabs")
+    let win = r.window_handle(.Preferences)
+    let body = pref.child("body")
+    for page in [SettingsPage.About,.Replay] {
+        let name = library.name(page)
+        let button = if page == .About { body.child(name).child("links").child("updates") } else { body.child(name).child("reveal") }
+        let rect = presented(mut r,button,name,.Preferences)?
+        if rect.y+rect.h > 400.0 || rect.x+rect.w > 490.0 { fail .Archive("Clipped $name action") }
+        if page == .About {
+            for code in [tab,tab,ui.engine.HOST_KEY_LEFT.to_i64(),enter] {
+                post(win,ui.engine.EV_KEY,code,0)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+            }
+            check_focus(mut r,.Preferences,settings.child("Replay"),"Narrow settings tabs")?
+        }
+    }
+    post(win,ui.engine.EV_KEY,ui.engine.HOST_KEY_ESCAPE.to_i64(),0)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.settings || s.analysis.location != start { fail .Archive("Closing narrow settings changed the replay") }
+    s.apply(.Draft)?; r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let draft = main_view().child("middle").child("draft")
+    let fields = draft.child("settings").child("group-L1Ca-Input")
+    let signals = fields.child("family").child("editor").child("signals")
+    hit_control(mut r,mut s,signals,"L1 C/A")?; keypress(mut r,mut s,end)?
+    check_focus(mut r,.Main,signals.child("B1I"),"Signal focus")?
+    if s.draft.family != .L1Ca || s.draft.modified { fail .Archive("Unconfirmed signal selection modified the draft") }
+    keypress(mut r,mut s,enter)?
+    if s.draft.family != .B1I || !s.draft.modified { fail .Archive("Signal choice was not committed") }
+    hit_control(mut r,mut s,draft.child("heading"),"clear")?
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    let keep = dialog.child("contents").child("choice").child("back")
+    check_focus(mut r,.Main,keep,"Retain draft by default")?
+    for expected in [dialog.child("contents").child("choice").child("ok"),dialog.child("heading").child("close"),keep] {
+        keypress(mut r,mut s,tab)?; check_focus(mut r,.Main,expected,"Modal Tab must remain in the dialog")?
+    }
+    keypress(mut r,mut s,enter)?
+    if s.panel != .Closed || s.draft.family != .B1I || !s.draft.modified || s.analysis.location != start { fail .Archive("Keep draft did not preserve state") }
+    s.draft = move old; s.editing = false; s.settings_page = .General; s.settings_size = ui.Size.new(744.0,488.0)
+    s.analysis.back.clear(); s.analysis.ahead.clear(); s.hint = Hint {}; s.w = 1440.0; s.h = 900.0; s.prefs = Preferences {}
+}
+
+priv fn probe_calendar(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let old = std.mem.replace(mut s.draft,Draft.new(desktop_defaults(.L1Ca)))
+    s.apply(.Draft)?
+    let settings = main_view().child("middle").child("draft").child("settings")
+    let fields = settings.child("group-L1Ca-定位")
+    let date = fields.child("recording_date").child("editor")
+    let modal = ui.Id.root().child("root").child("modal").child("dialog")
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,settings.child("sections"),"定位")?
+    hit_control(mut r,mut s,fields.child("week-mode"),"录制日期")?
+    s.apply(.Set("recording_date","2024-01-31"))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,date,"calendar")?
+    check_focus(mut r,.Main,s.calendar.day_id(modal),"Recording day focus")?
+    hit_control(mut r,mut s,modal.child("month"),"month-1")?
+    if s.panel != .Calendar || std.time.format_date(std.time.civil_from_days(s.calendar.day)) != "2024-02-29" {
+        fail .Archive("Calendar did not clamp to leap day")
+    }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed || s.draft.read("recording_date") != "2024-01-31" { fail .Archive("Closing the calendar changed a date") }
+    check_focus(mut r,.Main,date.child("calendar"),"Return focus to calendar button")?
+    s.apply(.Set("recording_date","2026-07-01"))?
+    hit_control(mut r,mut s,date,"calendar")?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_DOWN.to_i64())?
+    let next = Calendar { day: s.calendar.day+7 }
+    check_focus(mut r,.Main,next.day_id(modal),"Calendar week navigation")?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    if s.panel != .Closed || s.draft.read("recording_date") != "2026-07-08" || s.draft.config()?.reference() != .Some(2426) {
+        fail .Archive("Chosen date did not supply the same reference week as typed input")
+    }
+    hit_control(mut r,mut s,date,"calendar")?
+    let point = presented(mut r,Calendar { day: next.day-7 }.day_id(modal),"July 1")?
+    click(mut r,mut s,(point.x+point.w*0.5).to_i64(),(point.y+point.h*0.5).to_i64())?
+    if s.draft.config()?.reference() != .Some(2425) || s.analysis.location != before || s.panel != .Closed {
+        fail .Archive("Recording date selection changed the replay")
+    }
+    s.draft = move old; s.editing = false
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_settings_keys(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let win = r.window_handle(.Preferences)
+    let before = s.analysis.location; let was = s.prefs.zh
+    let prefs = ui.Id.root().child("prefs")
+    let body = prefs.child("body"); let tabs = body.child("tabs"); let root = body.child("General")
+    let tab = ui.engine.HOST_KEY_TAB.to_i64(); let enter = ui.engine.HOST_KEY_ENTER.to_i64()
+    let right = ui.engine.HOST_KEY_RIGHT.to_i64()
+    for (code,id) in [(tab,prefs.child("heading").child("done")),(tab,tabs.child("General")),(right,tabs.child("Replay")),
+        (enter,tabs.child("Replay")),(right,tabs.child("About")),(enter,tabs.child("About")),
+        (ui.engine.HOST_KEY_HOME.to_i64(),tabs.child("General")),(enter,tabs.child("General")),
+        (tab,root.child("language").child(if was { "zh" } else { "en" })),
+        (right,root.child("language").child(if was { "en" } else { "zh" }))] {
+        post(win,ui.engine.EV_KEY,code,0)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        check_focus(mut r,.Preferences,id,"Settings window grouping")?
+        if code == enter && tabs.child(library.name(s.settings_page)) != id { fail .Archive("Settings page did not open") }
+        if code == right && tabs.child(library.name(s.settings_page)) == id { fail .Archive("Settings page changed before confirmation") }
+        if s.prefs.zh != was { fail .Archive("Language changed before confirmation") }
+    }
+    for key in [enter,right,enter,tab] {
+        post(win,ui.engine.EV_KEY,key,0)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        if key == right && s.prefs.zh == was { fail .Archive("Language selection or arrow navigation failed") }
+    }
+    let selected = if s.prefs.system_theme == .Some(true) { "system" } else if s.prefs.dark { "dark" } else { "light" }
+    check_focus(mut r,.Preferences,root.child("appearance").child(selected),"Appearance selection on Tab")?
+    if s.analysis.location != before || s.prefs.zh != was { fail .Archive("Settings keyboard leaked into the replay") }
+}
+
+priv fn query_palette(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, text: str)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    if s.panel != .Commands { keypress(mut r,mut s,107,true)? }
+    else { keypress(mut r,mut s,97,true)? }
+    let handle = r.window_handle(.Main)
+    let b: [u8] = text
+    for c in b {
+        if c == 32 { post(handle,ui.engine.EV_KEY,ui.engine.HOST_KEY_SPACE.to_i64(),0)? }
+        else { post(handle,ui.engine.EV_TEXT,0,c.to_i64())? }
+    }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.command != text || s.panel != .Commands || s.command_row != 0 { fail .Archive("Command field did not receive $text · ${s.command}") }
+}
+
+priv fn probe_palette(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let original = s.analysis.location
+    let enter = ui.engine.HOST_KEY_ENTER.to_i64()
+    let esc = ui.engine.HOST_KEY_ESCAPE.to_i64()
+    let down = ui.engine.HOST_KEY_DOWN.to_i64(); let up = ui.engine.HOST_KEY_UP.to_i64()
+    keypress(mut r,mut s,107,true)?
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    let field = presented(mut r,dialog.child("command"),"command field")?
+    keypress(mut r,mut s,up)?
+    if s.command_row+1 != s.palette().rows.len() { fail .Archive("Command wrap to last result failed") }
+    let results = dialog.child("matches")
+    let last = presented(mut r,results.index(s.command_row),"selected command")?
+    if last.y <= field.y+field.h || last.y+last.h >= 800.0 { fail .Archive("Command selection scrolled out of view") }
+    keypress(mut r,mut s,down)?
+    if s.command_row != 0 { fail .Archive("Command wrap to first result failed") }
+    let handle = r.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,720*16,450*16)?; post(handle,ui.engine.EV_SCROLL,0,-16000)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.command_row != 1 || presented(mut r,dialog.child("command"),"search")? != field { fail .Archive("Command wheel or fixed search failed") }
+    click(mut r,mut s,305,71)?
+    if s.panel != .Closed || s.analysis.location != original { fail .Archive("Palette dismissal leaked into background") }
+    query_palette(mut r,mut s,"export")?
+    keypress(mut r,mut s,down)?; keypress(mut r,mut s,down)?; keypress(mut r,mut s,enter)?
+    if s.panel != .Figure || s.analysis.location != original { fail .Archive("Filtered keyboard selection missed the figure") }
+    keypress(mut r,mut s,esc)?
+    query_palette(mut r,mut s,"navigation")?
+    hit_control(mut r,mut s,results.index(0),"title")?
+    if s.panel != .Closed || s.analysis.location.active().page != .Navigation { fail .Archive("Command click did not open navigation") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != original { fail .Archive("Command navigation lost history") }
+    for q in ["-1 s","G16 unknown","C99","9999999999999 s","#9999999"] {
+        query_palette(mut r,mut s,q)?; keypress(mut r,mut s,enter)?
+        if s.panel != .Commands || !s.palette().rows.is_empty() || s.analysis.location != original { fail .Archive("Unavailable target changed the replay") }
+    }
+    keypress(mut r,mut s,esc)?
+    if s.analysis.cm is .Some(cm) {
+        let prn = s.analysis.current.rows[0].prn
+        let sv = radio.Family.L2C.sv(prn)
+        let expected = if cm == .Rune { Chart.Frequency } else { Chart.Strength }
+        let lock = if cm == .Rune { "$sv coherence" } else { "$sv squared coherence" }
+        let unavailable = if cm == .Rune { "$sv squared coherence" } else { "$sv coherence" }
+        query_palette(mut r,mut s,unavailable)?; keypress(mut r,mut s,enter)?
+        if s.panel != .Commands || !s.palette().rows.is_empty() || s.analysis.location != original {
+            fail .Archive("CM command substituted a different measurement")
+        }
+        keypress(mut r,mut s,esc)?
+        for (q,metric) in [(sv.clone(),expected),(lock.clone(),Chart.Lock)] {
+            query_palette(mut r,mut s,q)?; keypress(mut r,mut s,enter)?
+            if s.analysis.levels.locked == 0 {
+                if s.panel != .Commands || !s.palette().rows.is_empty() || s.analysis.location != original {
+                    fail .Archive("CM command used an unconfirmed reading")
+                }
+                keypress(mut r,mut s,esc)?
+            } else {
+                let pane = s.analysis.location.active()
+                if s.panel != .Closed || pane.page != .Tracking || pane.metric != metric || pane.prn != prn ||
+                    s.analysis.current.rows[0].state() != .Locked { fail .Archive("Wrong CM command target for $q") }
+                keypress(mut r,mut s,91,true)?
+                if s.analysis.location != original { fail .Archive("CM command lost the original cursor") }
+            }
+        }
+    }
+    if s.analysis.current.example == .Some(.Demo) {
+        query_palette(mut r,mut s,"5.2 s")?; keypress(mut r,mut s,enter)?
+        let lost = s.analysis.location
+        if lost.epoch != 51 || s.panel != .Closed { fail .Archive("Relative-time command failed") }
+        for q in ["G16 DLL","g16 PLL","G16 C/N0","G16 Doppler","G16 phase"] {
+            query_palette(mut r,mut s,q)?; keypress(mut r,mut s,enter)?
+            let p = s.analysis.location.active()
+            let metric: Chart = match q { "G16 DLL" => .Error, "g16 PLL" => .Lock, "G16 phase" => .Phase, "G16 Doppler" => .Frequency, _ => .Strength }
+            if s.analysis.location.epoch != 50 || p.prn != 16 || p.page != .Tracking || p.metric != metric || s.panel != .Closed {
+                fail .Archive("Wrong nearest confirmed reading for $q")
+            }
+            keypress(mut r,mut s,91,true)?
+            if s.analysis.location != lost { fail .Archive("A diagnostic command took more than one history step") }
+        }
+        query_palette(mut r,mut s,"PDOP")?; keypress(mut r,mut s,enter)?
+        if s.analysis.location.active().metric != .Pdop || s.analysis.location.active().page != .Position || s.analysis.location.epoch != 51 {
+            fail .Archive("PDOP command changed the epoch")
+        }
+        query_palette(mut r,mut s,"loss")?; keypress(mut r,mut s,enter)?
+        if s.analysis.location.event_kind != .Some(.Loss) || !s.analysis.location.log || s.analysis.location.epoch != 51 {
+            fail .Archive("LOSS command did not open the filtered log")
+        }
+        query_palette(mut r,mut s,"lock-restored")?; keypress(mut r,mut s,enter)?
+        if s.analysis.location.incident != .Some(.Restored) || s.analysis.location.epoch != 63 || s.analysis.location.event_slot != .Some(1) {
+            fail .Archive("Recovery command skipped a simultaneous event")
+        }
+        keypress(mut r,mut s,esc)?
+        if s.analysis.location.log { fail .Archive("Escape did not return from event log") }
+    }
+    s.analysis.location = original; s.analysis.seek(original.epoch)?; s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+@derive(std.Json)
+pub struct Timing { page: Page, frames: u64, mean_ms: f64, median_ms: f64, p95_ms: f64, missed: u64 }
+
+// Derive the expected hit from the presented graph, including the plot's
+// right margin. Both the macOS probe and the offscreen probe use this path.
+pub struct MotionTarget { kind: Chart, origin: f32, width: f32, y: i64 }
+
+priv fn motion_target(mut r: ui.app.Runner<Window,Msg>, page: Page, metric: Chart) -> MotionTarget fails { receiver.Error } {
+    let pane = analysis_view().child("pane-0-${library.name(page)}")
+    let (id,kind,left,right) = match page {
+        .Tracking => (pane.child("chart-${library.name(metric)}"),metric,54.0f32,3.0f32),
+        .Acquisition => (pane.child("matrix"),Chart.Grid,57.0f32,0.0f32),
+        .Signal => (pane.child("waterfall"),Chart.Waterfall,56.0f32,0.0f32),
+        _ => (main_view().child("transport").child("scrub"),Chart.Time,0.0f32,0.0f32),
+    }
+    let rect = presented(mut r,id,library.name(kind))?
+    if rect.w < left+right+21.0 { fail .Archive("Graph is too narrow to sample") }
+    MotionTarget { kind, origin: rect.x+left, width: rect.w-left-right, y: (rect.y+rect.h*0.5).round().to_i64() }
+}
+
+pub fn MotionTarget.x(t: MotionTarget, i: u64) -> i64 {
+    (t.origin+10.0+(i*19%(t.width-20.0).to_u64()).to_f32()).round().to_i64()
+}
+
+pub fn MotionTarget.hit(t: MotionTarget, hover: Option<Hover>, x: i64) -> bool {
+    hover is .Some(h) && h.kind == t.kind && h.side == 0 && (t.origin+t.width*h.x-x.to_f32()).abs() <= 1.0
+}
+
+priv fn measure_page(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, page: Page, n: u64, screenshots: str) -> Timing
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    s.navigate(0,page)?
+    if page == .Tracking { s.apply(.Metric(0,s.analysis.tracking_metric()))? }
+    r.invalidate(.Main)
+    let handle = r.window_handle(.Main)
+    let timings = Vec.with_capacity<u64>(n)
+    let total = 0u64
+    let missed = 0u64
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    let target = motion_target(mut r,page,s.analysis.location.active().chart())?
+    for i in 0..n+6 {
+        let start = std.sys.Clock.now()
+        let x = target.x(i)
+        post(handle,ui.engine.EV_MOVE,x*16,target.y*16)?
+        turn(mut r,mut s)?
+        let duration = std.sys.Clock.now()-start
+        if !target.hit(s.analysis.hover,x) { fail .Archive("No new ${library.name(target.kind)} at ($x, ${target.y})") }
+        if i >= 6 {
+            total += duration
+            if duration > 16666667 { missed += 1 }
+            timings.push(duration)
+        }
+    }
+    if !screenshots.is_empty() {
+        let out = "$screenshots/${library.name(page)}.png"
+        if (std.sys.Fs.exists(out) ?? true) || ui.WindowHost.screenshot(handle,out) != 1 { fail .Archive("Cannot write $out") }
+    }
+    timings.sort()
+    Timing { page, frames: n, mean_ms: total.to_f64()*1e-6/n.to_f64(), median_ms: timings[n/2].to_f64()*1e-6,
+        p95_ms: timings[(n*95-1)/100].to_f64()*1e-6, missed }
+}
+
+// Exercise nested table routing with both panes actually visible. The chart
+// has a shorter placeholder when no residual was published (e.g. strict L5).
+priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let handle = runner.window_handle(.Main)
+    let sv = s.analysis.current.rows[0].prn
+    s.focus = true
+    let pane = Pane { page: .Observations, prn: sv }
+    s.analysis.location = Location { epoch: before.epoch, split: true, panes: Panes { left: pane, right: pane } }
+    runner.invalidate(.Main)
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    let table = analysis_view().child("views").child("pane-1-Observations").child("satellites")
+    let heading = table.child("labels")
+    hit_control(mut runner,mut s,heading,"Strength")?
+    let sorted = s.analysis.location.panes.right.table ?? SatelliteTable {}
+    if sorted.key != .Strength || !sorted.descending { fail .Archive("Table header did not sort by C/N₀") }
+    hit_control(mut runner,mut s,heading,"Strength")?
+    if (s.analysis.location.panes.right.table ?? SatelliteTable {}).descending { fail .Archive("Sort order did not reverse") }
+    let rect = presented(mut runner,heading.child("Strength"),"C/N₀ column")?
+    post(handle,ui.engine.EV_MOVE,(rect.x+rect.w*0.5).round().to_i64()*16,(rect.y+rect.h+15.0).round().to_i64()*16)?
+    post(handle,ui.engine.EV_SCROLL,-16000,0)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    let l = s.analysis.location
+    let scrolled = l.panes.right.table ?? SatelliteTable {}
+    if scrolled.offset <= 0.0 || l.side != 0 || l.panes.right.prn != sv || l.panes.left != pane || l.epoch != before.epoch {
+        fail .Archive("Horizontal wheel missed the table or changed replay state")
+    }
+    hit_control(mut runner,mut s,table.child("navigation"),"previous")?
+    let back = s.analysis.location.panes.right.table ?? SatelliteTable {}
+    if back.offset >= scrolled.offset { fail .Archive("Table column control did not pan back") }
+    hit_control(mut runner,mut s,table.child("navigation"),"next")?
+    if s.analysis.location != l { fail .Archive("Table column control did not restore the viewport") }
+    let order = scrolled.order(colors(s.prefs),s.analysis.current.rows,s.analysis.levels)
+    let j = if order.len() > 1 && order[0].prn == sv { 1u64 } else { 0u64 }
+    let row = presented(mut runner,table.index(order[j].prn),"sorted satellite")?
+    click(mut runner,mut s,(row.x+row.w*0.5).round().to_i64(),(row.y+row.h*0.5).round().to_i64())?
+    let expected = l
+    expected.side = 1
+    expected.panes.right.prn = if order[j].prn == sv { 0 } else { order[j].prn }
+    if s.analysis.location != expected { fail .Archive("Sorted table row changed the wrong selection") }
+    if s.analysis.current.candidates.choice().is_some() {
+        let layout = Location { split: true, epoch: before.epoch,
+            panes: Panes { left: pane, right: Pane { page: .Position } } }
+        s.analysis.location = layout
+        runner.invalidate(.Main)
+        turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        // The focus layout gives each pane (1440 - 1) / 2 points. Position
+        // reserves the last 34% of the padded content for satellite geometry.
+        let plot = SkyPlot.new(687.5*0.34,248.0)
+        for pt in plot.points(s.analysis.current.rows,0) {
+            let .Some(b) = pt.label else { continue }
+            click(mut runner,mut s,1202+b.x.round().to_i64(),182+b.y.round().to_i64())?
+            let chosen = layout; chosen.side = 1; chosen.panes.right.prn = pt.prn
+            if s.analysis.location != chosen { fail .Archive("Position sky label selected the wrong pane") }
+            click(mut runner,mut s,1190+pt.at.x.round().to_i64(),174+pt.at.y.round().to_i64())?
+            chosen.panes.right.prn = 0
+            if s.analysis.location != chosen { fail .Archive("Position sky click changed the timeline or the other pane") }
+            break
+        }
+        if s.analysis.current.example == .Some(.Demo) {
+            // Select the first fix in the right pane while the left stays active.
+            s.analysis.location = layout
+            runner.invalidate(.Main); turn(mut runner,mut s)?
+            let chart = analysis_view().child("views").child("pane-1-Position").child("spatial").child("track")
+            let box = presented(mut runner,chart,"trajectory")?
+            let .Some(path) = project_path(s.analysis,box.w,box.h,false) else { fail .Archive("Missing position path") }
+            let x = (box.x+path.points[0].at.x).round().to_i64()
+            let y = (box.y+path.points[0].at.y).round().to_i64()
+            let expected = path.hit(x.to_f32()-box.x,y.to_f32()-box.y)
+            let .Some(fix) = expected else { fail .Archive("No path point") }
+            post(handle,ui.engine.EV_MOVE,x*16,y*16)?
+            turn(mut runner,mut s)?; turn(mut runner,mut s)?
+            if s.analysis.preview(1) != fix.epoch || s.analysis.location != layout { fail .Archive("Position hover moved or missed the cursor") }
+            click(mut runner,mut s,x,y)?
+            let seek = layout; seek.side = 1; seek.epoch = fix.epoch
+            if s.analysis.location != seek || s.analysis.current.sample != s.analysis.file.marks[fix.epoch].sample { fail .Archive("Trajectory click selected another fix") }
+            keypress(mut runner,mut s,91,true)?
+            if s.analysis.location != layout { fail .Archive("Position seek lost the original active pane") }
+        }
+    }
+    s.focus = false; s.analysis.location = before
+    runner.invalidate(.Main)
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
+priv fn probe_delay(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, scope: ui.Id, key: radio.Key,
+    grid: analysis.ProfileGrid, raw: bool, pilot: bool)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let location = s.analysis.location
+    let panel = scope.child(library.component(key.part))
+    let chart = presented(mut runner,panel.child("profile"),"delay grid")?
+    let buttons = panel.child("profile-tools")
+    let index = if pilot { grid.count/2+1 } else { grid.count/2-1 }
+    let x = (chart.x+43.0+(chart.w-46.0)*index.to_f32()/(grid.count-1).to_f32()).round().to_i64()
+    let y = (chart.y+chart.h*0.5).round().to_i64()
+    let expected = DelayCursor { key, chip: grid.chip(index) }
+    post(runner.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    let .Some(h) = s.analysis.hover else { fail .Archive("Missing delay hover") }
+    if h.side != 1 || h.delay != .Some(expected) || s.analysis.preview(1) != location.epoch || s.analysis.location != location {
+        fail .Archive("Delay preview changed time or component")
+    }
+    click(mut runner,mut s,x,y)?
+    let state = s.analysis.location.active().profile ?? ProfileView {}
+    let cursor = if pilot { state.pilot } else { state.data }
+    if cursor != .Some(expected) || state.selected != .Some(key) || s.analysis.location.panes.left != location.panes.left ||
+        s.analysis.location.epoch != location.epoch { fail .Archive("Delay selection was not scoped to its component") }
+    if grid.complex {
+        hit_control(mut runner,mut s,buttons,"iq")?
+        if (s.analysis.location.active().profile ?? ProfileView {}).iq == state.iq { fail .Archive("Signed profile switch failed") }
+    }
+    if key.part == .Ca {
+        hit_control(mut runner,mut s,buttons,"ideal")?
+        if !(s.analysis.location.active().profile ?? ProfileView {}).ideal { fail .Archive("Ideal response switch failed") }
+    }
+    hit_control(mut runner,mut s,buttons,"figure")?
+    let selection = paper.Selection { plot: .Profile, branch: if pilot { .Pilot } else { .Data }, epoch: .Some(location.epoch), prn: key.prn, raw }
+    if s.panel != .Figure || s.figure.selection() != selection || s.figure.id != s.selected { fail .Archive("Profile export changed component") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    hit_control(mut runner,mut s,buttons,"centre")?
+    let centred = s.analysis.location.active().profile ?? ProfileView {}
+    let prompt = if pilot { centred.pilot } else { centred.data }
+    if prompt != .Some(DelayCursor { key, chip: 0.0 }) || s.analysis.location.epoch != location.epoch { fail .Archive("Prompt reset failed") }
+}
+
+priv fn probe_profiles(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let .Some(id) = s.index(s.selected) else { return }
+    let imported = s.runs[id].summary.history.is_some()
+    for i in 0..s.analysis.current.rows.len() {
+        let r = s.analysis.current.rows[i]
+        let grid = analysis.profile_grid(r.data,imported)
+        let data = r.data.key; let raw = r.data.state != .Locked
+        let pilot: Option<(radio.Key,analysis.ProfileGrid,bool)> = .None
+        if r.pilot is .Some(p) && analysis.profile_grid(p,imported) is .Some(g) { pilot = .Some((p.key,g,p.state != .Locked)) }
+        if grid.is_none() && pilot.is_none() { continue }
+        s.focus = true
+        let pane = Pane { page: .Tracking, prn: data.prn }
+        s.analysis.location = Location { epoch: before.epoch, split: true, panes: Panes { right: pane } }
+        runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        let view = analysis_view().child("views").child("pane-1-Tracking")
+        hit_control(mut runner,mut s,view.child("measurements"),"Profile")?
+        if s.analysis.location.side != 1 || s.analysis.location.active().metric != .Profile { fail .Archive("Profile chose another pane") }
+        let filtered = s.analysis.location
+        hit_control(mut runner,mut s,view.child("channel-tools"),"raw")?
+        if !s.analysis.location.active().raw_channels() || s.analysis.location.panes.left != filtered.panes.left || s.analysis.location.epoch != filtered.epoch {
+            fail .Archive("Raw channels crossed panes or moved playback")
+        }
+        keypress(mut runner,mut s,114)?
+        if s.analysis.location.active().raw_channels() { fail .Archive("Raw channel shortcut did not restore filtering") }
+        let unfiltered = (grid.is_some() && raw) || (pilot is .Some(pair) && pair.2)
+        if unfiltered { keypress(mut runner,mut s,114)? }
+        let scope = view.child("profiles")
+        if data.part == .Cd && s.analysis.current.rows[i].pilot.is_some() { scope = scope.child("both") }
+        if grid is .Some(g) { probe_delay(mut runner,mut s,scope,data,g,unfiltered,false)? }
+        if pilot is .Some(values) { probe_delay(mut runner,mut s,scope,values.0,values.1,unfiltered,true)? }
+        s.analysis.location = before; s.analysis.hover = .None; s.focus = false
+        runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        return
+    }
+    if s.analysis.current.example == .Some(.Demo) { fail .Archive("Demo has no measured profile") }
+}
+
+priv fn check_channel_rows(a: Analysis, side: u64, key: radio.Key, imported: bool) needs { std.sys.Fs } fails { receiver.Error } {
+    if side >= a.channels.len() || a.channels[side].key != .Some(key) { fail .Archive("Channel selection or cache key changed") }
+    let c = a.channels[side]; let (lo,hi) = a.plot_range(side)
+    let fd = a.file.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    for i in lo..hi {
+        let e = a.file.marks[i].read(fd)?
+        if !c.has(i) || c.at(i) != analysis.channel_sample(e,key,imported) { fail .Archive("Channel history differs from replay at $i") }
+    }
+}
+
+priv fn probe_channels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location; let .Some(idx) = s.index(s.selected) else { return }
+    let f = s.runs[idx].config.family; let imported = s.runs[idx].summary.history.is_some()
+    let preview = s.runs[idx].config.preview; let demo = s.analysis.current.example == .Some(.Demo)
+    let prn = if demo { 16u64 } else { focused(s.analysis.current,Pane {}) }
+    let n = s.analysis.length()
+    let window = if demo { PlotWindow { first: 40, end: 80 } } else { PlotWindow { first: n-std.num.min(72u64,n), end: n } }
+    let pane = Pane { page: .Tracking, prn, window: .Some(window) }
+    let key = pane.channel_key(s.analysis.current,f,preview)
+    let left = Pane { page: .Tracking, prn, metric: .Profile, profile: .Some(ProfileView { plot: .Some(.Sqm) }),
+        window: .Some(PlotWindow { first: 0, end: std.num.min(17u64,n) }) }
+    let at = if demo { 51u64 } else { start.epoch }
+    s.focus = true; s.analysis.location = Location { epoch: at, split: true, panes: Panes { left, right: pane } }
+    s.analysis.seek(at)?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let view = analysis_view().child("views").child("pane-1-Tracking")
+    let tools = view.child("channel-tools"); let chart = view.child("channel-history")
+    let title = chart.child("title")
+    hit_control(mut r,mut s,tools,"Arms")?
+    if s.analysis.location.side != 1 || s.analysis.location.active().channel_plot() != .Arms || s.analysis.location.panes.left != left {
+        fail .Archive("Amplitude selection affected the other pane")
+    }
+    check_channel_rows(s.analysis,0,key,imported)?; check_channel_rows(s.analysis,1,key,imported)?
+    if !preview && f is .L1C | .L2C && f.pilot() is .Some(pilot) {
+        hit_control(mut r,mut s,title,library.component(pilot))?
+        let other = radio.Key { part: pilot, prn }
+        check_channel_rows(s.analysis,1,other,imported)?; check_channel_rows(s.analysis,0,key,imported)?
+        key = other
+    }
+    let wanted = paper.Selection { plot: .Correlators, prn, first: window.first, end: .Some(window.end), branch: if is_pilot(key) { .Pilot } else { .Data } }
+    hit_control(mut r,mut s,title,"figure")?
+    if s.panel != .Figure || s.figure.selection() != wanted { fail .Archive("Amplitude figure lost branch or interval") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    keypress(mut r,mut s,114)?; keypress(mut r,mut s,113)?
+    if !s.analysis.location.active().raw_channels() || s.analysis.location.active().channel_plot() != .Sqm { fail .Archive("SQM shortcut failed") }
+    hit_control(mut r,mut s,title,"figure")?
+    wanted.plot = .Sqm
+    if s.panel != .Figure || s.figure.selection() != wanted || s.figure.raw { fail .Archive("Raw values reached SQM") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    keypress(mut r,mut s,105)?
+    if s.analysis.location.active().channel_plot() != .Prompt { fail .Archive("Prompt shortcut failed") }
+    s.open_figure()?; wanted.plot = .PromptIQ; wanted.raw = true
+    if s.figure.selection() != wanted { fail .Archive("Prompt figure lost the raw selection") }
+    s.apply(.Show(.Closed))?; r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    keypress(mut r,mut s,114)?
+    let layout = s.analysis.location
+    if layout.active().raw_channels() || layout.panes.left != left || layout.epoch != at || s.figure.selection() != wanted {
+        fail .Archive("Prompt mode changed the cursor or an already frozen selection")
+    }
+    let dots = constellation(s.analysis.channels[1],window.first,window.end,false,600.0,200.0)
+    if !dots.dots.is_empty() {
+        let box = presented(mut r,chart.child("constellation"),"prompt constellation")?
+        let g = constellation(s.analysis.channels[1],window.first,window.end,false,box.w,box.h)
+        let pt = g.dots[0].at
+        let x = (box.x+pt.x).round().to_i64(); let y = (box.y+pt.y).round().to_i64()
+        let .Some(hit) = g.hit(x.to_f32()-box.x,y.to_f32()-box.y) else { fail .Archive("Prompt hit test lost the first sample") }
+        post(r.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        let pick = PromptPick { run: s.selected, key, epoch: hit }
+        if s.analysis.location != layout || s.analysis.preview(1) != hit || s.analysis.preview(0) != at ||
+            !(s.analysis.hover is .Some(h) && h.prompt == .Some(pick)) { fail .Archive("Prompt preview moved playback or missed the point") }
+        click(mut r,mut s,x,y)?
+        if s.analysis.location.epoch != hit || s.analysis.location.side != 1 || s.analysis.current.sample != s.analysis.file.marks[hit].sample {
+            fail .Archive("Prompt click did not seek to the measured point")
+        }
+        keypress(mut r,mut s,91,true)?
+        if s.analysis.location != layout { fail .Archive("Prompt history did not restore both windows") }
+    } else if demo { fail .Archive("No prompt samples in demo") }
+    keypress(mut r,mut s,101)?
+    if demo {
+        let c = s.analysis.channels[1]
+        if c.at(50).is_none() || c.at(63).is_none() || (c.at(51) is .Some(d) && d.visible(false)) { fail .Archive("G16 correlators filled a loss") }
+        let rect = presented(mut r,chart.child("amplitudes"),"channel amplitudes")?
+        let x = (rect.x+rect.w*0.39).round().to_i64(); let y = (rect.y+33.0).round().to_i64()
+        post(r.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        let seek = s.analysis.preview(1)
+        click(mut r,mut s,x,y)?
+        if s.analysis.location.epoch != seek || seek == at { fail .Archive("Amplitude preview $seek and seek ${s.analysis.location.epoch} differ") }
+        // Moving time outside the other pane's first 17 samples follows
+        // the cursor there. Zooming the right pane must then leave it alone.
+        let followed = Pane { window: .Some(PlotWindow { first: seek-8, end: seek+9 }), ..left }
+        if s.analysis.location.panes.left != followed { fail .Archive("Linked seek lost the other channel window") }
+        post(r.window_handle(.Main),ui.engine.EV_SCROLL,0,16000)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        let (lo,hi) = s.analysis.plot_range(1)
+        if hi-lo >= window.end-window.first || s.analysis.location.epoch != seek || s.analysis.location.panes.left != followed { fail .Archive("Channel zoom crossed panes") }
+        s.open_figure()?
+        if s.figure.first != lo || s.figure.end != hi || s.figure.plot != .Correlators || s.figure.raw { fail .Archive("Zoomed interval was not frozen") }
+        s.apply(.Show(.Closed))?; r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    }
+    keypress(mut r,mut s,100)?
+    if s.analysis.location.active().channel_plot() != .Delay { fail .Archive("Delay shortcut failed") }
+    s.focus = false; s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear(); s.analysis.channels.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_grid(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let pane = Pane { page: .Acquisition }
+    let layout = Location { epoch: before.epoch, split: true, panes: Panes { left: pane, right: pane } }
+    // A late reacquisition may only contain a summary. Find a stored scan
+    // without assuming that all epochs between fixes contain a matrix.
+    let at = before.epoch+1; let checked = false
+    while at > 0 {
+        at -= 1
+        let mark = s.analysis.file.marks[at]
+        if (mark.scans ?? 0) == 0 || mark.saved_grids == .Some(0) { continue }
+        layout.epoch = at; s.analysis.location = layout; s.analysis.scan_cache()?
+        let .Some(i) = s.analysis.scans[1].pick(pane) else { continue }
+        let peak = s.analysis.scans[1].peaks[i].clone()
+        if !matrix_ok(peak) { continue }
+        s.focus = true; s.analysis.seek(at)?
+        runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        let scope = analysis_view().child("views").child("pane-1-Acquisition")
+        let tools = scope.child("grid-tools")
+        let handle = runner.window_handle(.Main)
+        let chart = presented(mut runner,scope.child("matrix"),"acquisition matrix")?
+        let x = (chart.x+57.0+(chart.w-57.0)*0.42).round().to_i64()
+        let y = (chart.y+(chart.h-23.0)*0.59).round().to_i64()
+        let fx = (x.to_f32()-chart.x-57.0)/(chart.w-57.0); let fy = (y.to_f32()-chart.y)/(chart.h-23.0)
+        let full = pane.grid().window(peak)
+        let cell = full.hit(peak,fx,fy)
+        post(handle,ui.engine.EV_MOVE,16*x,16*y)?
+        turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        let .Some(h) = s.analysis.hover else { fail .Archive("Missing grid hover") }
+        if h.kind != .Grid || h.side != 1 || full.hit(peak,h.x,h.y) != cell || s.analysis.location != layout {
+            fail .Archive("Grid hover moved the selection or chose another cell")
+        }
+        let reading = s.analysis.grid_reading(1,peak,s.texture(1,i))
+        if reading.index != cell || reading.best != peak_bin(peak) || reading.hz != analysis.search_bin(peak,false,cell/peak.columns).center {
+            fail .Archive("Grid hover and inspector disagree")
+        }
+        click(mut runner,mut s,x,y)?
+        if s.analysis.location.side != 1 || s.analysis.location.active().bin != .Some(cell) { fail .Archive("Grid click missed the measured cell") }
+        post(handle,ui.engine.EV_SCROLL,0,16000)?
+        turn(mut runner,mut s)?; turn(mut runner,mut s)?
+        let zoomed = s.analysis.location.active().grid()
+        if (std.num.max(peak.rows,peak.columns) > 3 && zoomed.zoom != 2) || !zoomed.window(peak).contains(peak,cell) {
+            fail .Archive("Wheel zoom lost the original grid point")
+        }
+        drag_between(mut runner,mut s,x,y,-85,18)?
+        let g = s.analysis.location.active().grid()
+        if peak.columns > 12 && g.left == zoomed.left { fail .Archive("Heatmap did not pan") }
+        hit_control(mut runner,mut s,tools,"zoom-peak")?
+        let zoom = s.analysis.location.active().grid().window(peak)
+        if s.analysis.location.active().bin != .Some(peak_bin(peak)) || !zoom.contains(peak,peak_bin(peak)) { fail .Archive("Peak outside its viewport") }
+        click(mut runner,mut s,x,y)?
+        let selected = zoom.hit(peak,fx,fy)
+        hit_control(mut runner,mut s,tools,"linear")?
+        let p = s.analysis.location.active()
+        if s.analysis.grid_reading(1,peak,s.texture(1,i)).index != selected { fail .Archive("Inspector lost the selected cell") }
+        if p.bin != .Some(selected) || p.grid_epoch != .Some(at) || !p.grid().linear || s.heatmaps[1].window != .Some(p.grid().window(peak)) ||
+            s.heatmaps[0].window != .Some(full) { fail .Archive("Grid unit, selection or texture not scoped to the right pane") }
+        hit_control(mut runner,mut s,tools,"mode")?
+        let surface = presented(mut runner,scope.child("surface"),"acquisition surface")?
+        drag_between(mut runner,mut s,(surface.x+0.4*surface.w).round().to_i64(),(surface.y+0.5*surface.h).round().to_i64(),100,23)?
+        let rotated = s.analysis.location.active()
+        if !rotated.surface || rotated.grid().yaw == p.grid().yaw || rotated.grid().tilt == p.grid().tilt || rotated.bin != p.bin ||
+            s.analysis.grid_drag.is_some() { fail .Archive("Surface rotation did not capture the mouse or changed the selected cell") }
+        hit_control(mut runner,mut s,tools,"figure")?
+        if s.panel != .Figure { fail .Archive("Grid figure button missed") }
+        for plot in [paper.Plot.Acquisition,.LagSlice,.DopplerSlice] {
+            s.change_figure(.Plot(plot))?
+            let expected = paper.Selection { plot, prn: peak.key.prn, epoch: .Some(at), matrix: .Some(i), bin: .Some(selected), linear: true }
+            if s.figure.selection() != expected {
+                fail .Archive("Grid export lost the original matrix, cell or unit")
+            }
+        }
+        keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+        hit_control(mut runner,mut s,tools,"mode")?; hit_control(mut runner,mut s,tools,"reset")?
+        layout.side = 1
+        if s.analysis.location != layout { fail .Archive("Grid reset changed replay or the opposite pane") }
+        s.focus = false; checked = true; break
+    }
+    s.analysis.location = before; s.analysis.hover = .None; s.analysis.seek(before.epoch)?
+    if !checked && s.analysis.current.example == .Some(.Demo) { fail .Archive("Demo has no measured acquisition grid") }
+    runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
+priv fn probe_inspector(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let origin = s.analysis.location
+    let dir = main_view().child("middle").child("inspector")
+    let body = dir.child("scroll-false")
+    let old = s.folds
+    let .Some(idx) = s.index(s.selected) else { fail .Archive("Missing inspected run") }
+    let cm = s.runs[idx].config.preview
+    if cm && control_bounds(mut r,body.child("fold-Solution"),"PVT")?.is_some() {
+        fail .Archive("CM tracking exposed a position solution panel")
+    }
+    for (group,closed) in [(Detail.Run,false),(.Run,true),(.Satellite,true),(.Solution,false),(.Solution,true),(.Satellite,false)] {
+        if cm && group == .Solution { continue }
+        hit_control(mut r,mut s,body,"fold-${library.name(group)}")?
+        if s.folds[group.slot()] != .Some(closed) || s.analysis.location != origin { fail .Archive("Inspector disclosure changed the cursor") }
+    }
+    hit_control(mut r,mut s,body.child("cursor"),"fold-Epoch")?
+    if s.folds[Detail.Epoch.slot()] != .Some(true) { fail .Archive("Inspector epoch did not collapse") }
+    if s.analysis.current.example == .Some(.Demo) {
+        s.apply(.Seek(39))?; s.apply(.Satellite(0,16))?
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        hit_control(mut r,mut s,body.child("cursor"),"pin")?
+        s.apply(.Page(0,.Tracking))?; s.apply(.Seek(50))?
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        let controls = analysis_view().child("pane-0-Tracking").child("anchors")
+        hit_control(mut r,mut s,controls,"a")?
+        if s.analysis.armed != .Some(Armed { side: 0, second: false }) || s.analysis.location.active().a.is_some() { fail .Archive("A was placed before confirmation") }
+        keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+        keypress(mut r,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
+        keypress(mut r,mut s,98)?
+        let range = s.analysis.interval(0,s.rate())
+        if range.prn != 16 || range.a.is_none() || range.b.is_none() || range.difference().is_some() ||
+            !range.delta().contains("0.100 s") || s.analysis.location.pin != .Some(39) { fail .Archive("A/B leaked the pinned epoch") }
+        let one = s.analysis.interval_stats(0,s.rate())
+        if one.len() != 1 || one[0].count != 1 { fail .Archive("The lost sample was counted as a zero") }
+        hit_control(mut r,mut s,controls,"b")?
+        keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+        if s.analysis.armed.is_some() || s.analysis.interval(0,s.rate()) != range { fail .Archive("Cancelling marker B moved an endpoint") }
+        hit_control(mut r,mut s,controls,"b")?
+        let chart = presented(mut r,analysis_view().child("pane-0-Tracking").child("chart-Strength"),"C/N0 graph")?
+        let records = s.analysis.back.len()
+        click(mut r,mut s,(chart.x+54.0+(chart.w-57.0)*63.0/119.0).round().to_i64(),(chart.y+50.0).round().to_i64())?
+        let both = s.analysis.interval_stats(0,s.rate())
+        if s.analysis.location.epoch != 51 || s.analysis.location.active().b != .Some(63) || s.analysis.back.len() != records ||
+            both.len() != 1 || both[0].count != 2 || !s.analysis.interval(0,s.rate()).delta().contains("1.300 s") {
+            fail .Archive("Interval did not span G16 loss without moving replay")
+        }
+        hit_control(mut r,mut s,body,"fold-Interval")?
+        hit_control(mut r,mut s,controls,"clear")?
+        if s.analysis.location.active().a.is_some() || s.analysis.location.active().b.is_some() { fail .Archive("A/B did not clear") }
+        hit_control(mut r,mut s,body.child("cursor"),"pin")?
+        let values = readings(s.analysis.file.marks,51,16,.Some(.Ca))
+        for q in values {
+            if q is .Some(v) && v.sample == s.analysis.file.marks[50].sample { continue }
+            fail .Archive("Lost G16 did not expose its last measurements")
+        }
+        s.apply(.Page(0,.Acquisition))?; s.apply(.Satellite(0,0))?
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        hit_control(mut r,mut s,body,"fold-Scan")?
+        if s.folds[Detail.Scan.slot()] != .Some(true) || s.folds[Detail.Epoch.slot()] != .Some(true) { fail .Archive("Inspector section state leaked") }
+    }
+    s.folds = old; s.analysis.location = origin; s.analysis.seek(origin.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+// The headless workbench has in-memory preferences. Exercise the same
+// controls as a live user without adding a single label to the source DB.
+priv fn probe_projects(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    if !s.unattended || s.runs.is_empty() { fail .Archive("Expected an isolated replay") }
+    let prefs = s.prefs.clone(); let selected = s.selected; let before = s.analysis.location
+    let handle = r.window_handle(.Main); let esc = ui.engine.HOST_KEY_ESCAPE.to_i64()
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    let projects = dialog.child("projects"); let first = projects.child("list").child("item-0")
+    let picker = dialog.child("picker"); let dock = picker.child("library")
+    let contents = dialog.child("contents")
+    let id = s.runs[0].id
+    let key = recording_key(s.runs[0])
+    keypress(mut r,mut s,102,true)?
+    hit_control(mut r,mut s,picker.child("filters"),"projects")?
+    for ch in [0x6d4bi64,0x8bd5] { post(handle,ui.engine.EV_TEXT,0,ch)? }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.organizer.text != "测试" { fail .Archive("Project name field did not receive focus") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    hit_control(mut r,mut s,first,"rename")?
+    if s.organizer.rename != "测试" { fail .Archive("Wrong project selected for rename") }
+    hit_control(mut r,mut s,projects.child("edit"),"name")?
+    keypress(mut r,mut s,97,true)?; post(handle,ui.engine.EV_TEXT,0,65)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,projects.child("edit"),"save")?
+    if s.prefs.catalog().names != ["A"] { fail .Archive("Project rename did not commit") }
+    hit_control(mut r,mut s,first,"add")?
+    hit_control(mut r,mut s,projects.child("sources"),"source-$id")?
+    hit_control(mut r,mut s,projects.child("confirm"),"back")?
+    if !s.prefs.project_for(s.runs[0]).is_empty() { fail .Archive("Cancelled recording move changed the library") }
+    hit_control(mut r,mut s,projects.child("sources"),"source-$id")?
+    hit_control(mut r,mut s,projects.child("confirm"),"save")?
+    if s.panel != .Library || s.organizer.scope != .Some("A") { fail .Archive("Recording move left the wrong filter") }
+    for run in s.runs { if (s.prefs.project_for(run) == "A") != (recording_key(run) == key) { fail .Archive("Moved the wrong recording") } }
+    hit_control(mut r,mut s,picker.child("scope"),"group")?
+    let records = dock.child("records"); let name = "collection-$id"
+    hit_control(mut r,mut s,records,name)?
+    if !s.organizer.folded(key) { fail .Archive("Recording did not collapse") }
+    hit_control(mut r,mut s,records,name)?
+    hit_control(mut r,mut s,records.child("job-$id").child("title"),"options")?
+    if s.panel != .Record || s.target != id || !s.organizer.inherit || s.group != "A" { fail .Archive("Run editor lost recording membership") }
+    post(handle,ui.engine.EV_TEXT,0,66)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,contents.child("membership"),"choose")?
+    keypress(mut r,mut s,esc)?
+    if s.panel != .Record || s.entry != "B" || !s.organizer.inherit { fail .Archive("Project picker discarded the draft") }
+    hit_control(mut r,mut s,contents.child("membership"),"choose")?
+    hit_control(mut r,mut s,projects.child("list").child("none"),"select")?
+    hit_control(mut r,mut s,contents.child("edit"),"save")?
+    if s.panel != .Closed || s.title(s.runs[0]) != "B" || !s.prefs.project_for(s.runs[0]).is_empty() || s.matches(s.runs[0]) {
+        fail .Archive("Explicitly unassigned run remained in recording project")
+    }
+    keypress(mut r,mut s,102,true)?; hit_control(mut r,mut s,dock.child("project"),"clear")?
+    if s.organizer.scope.is_some() || !s.matches(s.runs[0]) || s.selected != selected || s.analysis.location != before {
+        fail .Archive("Project filter displaced the selected replay")
+    }
+    hit_control(mut r,mut s,dock.child("filters"),"stars")?
+    hit_control(mut r,mut s,picker.child("filters"),"ok")?
+    if s.filter != .Complete || !s.favorites || s.matches(s.runs[0]) { fail .Archive("Favorite and status filters did not combine") }
+    hit_control(mut r,mut s,records,"reset")?
+    if s.filter != .All || s.favorites || !s.matches(s.runs[0]) { fail .Archive("Show all did not reset the filters") }
+    keypress(mut r,mut s,esc)?
+    s.prefs = move prefs; s.organizer = Organizer {}; s.target = 0; s.entry = ""; s.group = ""
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_notes(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let origin = s.analysis.location
+    let transport = main_view().child("transport")
+    let controls = transport.child("controls")
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    let first = dialog.child("annotations").index(0)
+    let handle = r.window_handle(.Main)
+    let prn = s.analysis.current.rows[0].prn
+    let epoch = if s.analysis.current.example == .Some(.Demo) { 51u64 } else { s.analysis.last()/2 }
+    let sample = s.analysis.file.marks[epoch].sample
+    s.apply(.Satellite(0,prn))?; s.apply(.Seek(epoch))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,controls,"notes")?
+    if !s.notes.linked || s.notes.prn != prn || s.notes.sample != sample { fail .Archive("Note opened on the wrong snapshot") }
+    for ch in [0x9501i64,0x5b9a,35,52] { post(handle,ui.engine.EV_TEXT,0,ch)? }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.notes.text != "锁定#4" { fail .Archive("Annotation did not receive keyboard focus") }
+    s.apply(.Seek(origin.epoch))?; s.apply(.Satellite(0,0))?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    let .Some(row) = s.prefs.record(s.selected) else { fail .Archive("Annotation was not saved") }
+    if s.prefs.info[row].notes != [library.Annotation { sample, prn, text: "锁定#4" }] { fail .Archive("Note followed playback") }
+    hit_control(mut r,mut s,first,"edit")?
+    hit_control(mut r,mut s,dialog.child("anchor"),"link")?
+    hit_control(mut r,mut s,dialog.child("actions"),"add")?
+    if s.prefs.info[row].notes != [library.Annotation { sample, text: "锁定#4" }] { fail .Archive("Note did not unlink") }
+    hit_control(mut r,mut s,first,"remove")?; hit_control(mut r,mut s,first,"keep")?
+    hit_control(mut r,mut s,first,"goto")?
+    if s.panel != .Closed || s.analysis.location.epoch != epoch || s.analysis.location.active().prn != 0 { fail .Archive("Annotation seek") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != origin { fail .Archive("Note jump took more than one history step") }
+    s.apply(.Markers)?
+    s.apply(.Satellite(0,prn))?
+    let before = s.analysis.location
+    let rail = presented(mut r,transport.child("scrub"),"note marker rail")?
+    let marks = s.analysis.file.marks
+    let x = rail.x+3.0+x_time(marks[epoch],marks[0].sample,marks[origin.epoch].sample-marks[0].sample,rail.w-6.0)
+    let y = rail.y+23.0
+    post(handle,ui.engine.EV_MOVE,x.round().to_i64()*16,y.round().to_i64()*16)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    if !(s.analysis.hover is .Some(h) && s.note_at(h) == .Some(NoteHit { epoch, record: row, index: 0 })) || s.analysis.location != before {
+        fail .Archive("Annotation hover displaced the cursor or hit an event")
+    }
+    click(mut r,mut s,x.round().to_i64(),y.round().to_i64())?
+    if s.analysis.location.epoch != epoch || s.analysis.location.active().prn != 0 || s.analysis.location.event_slot.is_some() {
+        fail .Archive("Annotation marker chose another event")
+    }
+    hit_control(mut r,mut s,controls,"notes")?
+    hit_control(mut r,mut s,first,"remove")?; hit_control(mut r,mut s,first,"delete")?
+    if !s.prefs.info[row].notes.is_empty() { fail .Archive("Confirmed note deletion failed") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    s.prefs.info.clear(); s.apply(.Markers)?
+    s.analysis.location = origin; s.analysis.seek(origin.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_timeline(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let origin = s.analysis.location
+    let transport = main_view().child("transport")
+    let controls = transport.child("controls")
+    for m in [RailMetric.Power,.Pdop,.Strength,.Locked] {
+        hit_control(mut r,mut s,controls,"metric")?
+        if (s.analysis.location.timeline ?? .Locked) != m || s.analysis.location.epoch != origin.epoch || s.analysis.location.panes != origin.panes {
+            fail .Archive("Timeline metric switch changed the analysis context")
+        }
+    }
+    if s.analysis.location != origin { fail .Archive("Timeline metric cycle failed") }
+    if s.analysis.length() < 8 { return }
+    let rail = presented(mut r,transport.child("scrub"),"timeline")?
+    let y = rail.y.round().to_i64()+14
+    let x = rail.x.round().to_i64()
+    let w = rail.w.round().to_i64()
+    hit_control(mut r,mut s,controls,"plus")?
+    let zoomed = s.analysis.location
+    if zoomed.zoom != 2 { fail .Archive("Timeline zoom failed") }
+    let target = s.analysis.index_at((w/5).to_f32()/rail.w)
+    let n = s.analysis.back.len()
+    s.analysis.follow = true
+    drag_between(mut r,mut s,x+4*(w/5),y,-3*(w/5),0)?
+    if s.analysis.location.epoch != target || s.analysis.scrub.is_some() || s.analysis.follow || s.analysis.back.len() != n+1 {
+        fail .Archive("Timeline drag did not commit exactly once")
+    }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != zoomed { fail .Archive("Drag moved the zoom window before release") }
+    click(mut r,mut s,x+w/2,y)?
+    let at = s.analysis.location.epoch
+    click(mut r,mut s,x+w/2,y)?
+    if s.analysis.location.zoom != 1 || s.analysis.location.epoch != at || s.analysis.scrub.is_some() {
+        fail .Archive("Double click did not fit the complete replay")
+    }
+    s.analysis.location = origin; s.analysis.seek(origin.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_adjacent_losses(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location
+    let latest: [Option<EventRow>; 128] = [.None; 128]
+    let pair: Option<(EventRow,EventRow)> = .None
+    for ev in s.analysis.events.entries {
+        if ev.kind != .Loss || ev.prn == 0 || ev.prn > 63 || ev.row.epoch == 0 { continue }
+        let id = if ev.pilot { 64+ev.prn } else { ev.prn }
+        if latest[id] is .Some(earlier) { pair = .Some((earlier,ev.row)); break }
+        latest[id] = .Some(ev.row)
+    }
+    let .Some((first,next)) = pair else { return }
+    s.apply(.Review(first))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let original = s.analysis.location
+    let .Some(ev) = s.analysis.loss else { fail .Archive("No raw loss evidence") }
+    let .Some(prior) = ev.prior else { fail .Archive("Prior snapshot missing") }
+    if prior.epoch+1 != first.epoch || prior.sample != s.analysis.file.marks[first.epoch-1].sample || ev.next != .Some(next) {
+        fail .Archive("Incorrect adjacent snapshot or next loss")
+    }
+    let loss = analysis_view().child("loss")
+    hit_control(mut r,mut s,loss,"next")?
+    let .Some(after) = s.analysis.loss else { fail .Archive("Missing second loss") }
+    if after.row != next || after.previous != .Some(first) || after.key != ev.key { fail .Archive("Loss navigation crossed channels") }
+    hit_control(mut r,mut s,loss,"previous")?
+    if s.analysis.loss != .Some(ev) || s.analysis.location != original { fail .Archive("Previous loss did not restore the row") }
+    let .Some(event) = s.analysis.events.get(first) else { fail .Archive("Missing event index") }
+    let prior_id = if event.before == .Some(prior.epoch) { "lock-false" } else { "prior" }
+    hit_control(mut r,mut s,analysis_view().child("adjacent"),prior_id)?
+    if s.analysis.current.sample != prior.sample || s.analysis.loss.is_some() { fail .Archive("Prior evidence changed sample time") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.loss != .Some(ev) || s.analysis.location != original { fail .Archive("Back lost prior evidence") }
+    s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_events(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location
+    let transport = main_view().child("transport").child("controls")
+    let list = analysis_view().child("log")
+    let heading = list.child("heading")
+    let dock = ui.Id.root().child("root").child("workspace").child("body").child("library").child("records")
+    if s.runs.len() == 1 {
+        hit_control(mut runner,mut s,dock,"recent")?
+        hit_control(mut runner,mut s,dock,"highlights")?
+        if !s.organizer.hide_recent || !s.organizer.hide_events { fail .Archive("Sidebar sections did not collapse independently") }
+        hit_control(mut runner,mut s,dock,"highlights")?
+        let reviewed = 0u64
+        for j in s.analysis.events.highlights.clone() {
+            let ev = s.analysis.events.entries[j]
+            if ev.prn != 16 || !(ev.incident is .Confirmed | .Restored) { continue }
+            hit_control(mut runner,mut s,dock,"key-$j")?
+            let l = s.analysis.location
+            if l.epoch != ev.row.epoch || l.event_slot != .Some(ev.row.slot) || l.active().prn != 16 { fail .Archive("Key event lost its identity") }
+            keypress(mut runner,mut s,91,true)?; reviewed += 1
+        }
+        if reviewed != 2 || s.analysis.location != start { fail .Archive("Missing simulated highlights or broken event history") }
+        hit_control(mut runner,mut s,dock,"recent")?
+    }
+    let next = start.neighbour(s.analysis.events,true)
+    post(runner.window_handle(.Main),ui.engine.EV_KEY,ui.engine.HOST_KEY_RIGHT.to_i64(),0,2)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if next != .Some(EventRow { epoch: s.analysis.location.epoch, slot: s.analysis.location.event_slot ?? std.u64.MAX }) {
+        fail .Archive("Shift+Right skipped an event")
+    }
+    keypress(mut runner,mut s,91,true)?
+    for (id,kind,at) in [("loss",Incident.Confirmed,51u64),("recovered",Incident.Restored,63u64)] {
+        hit_control(mut runner,mut s,transport,id)?
+        if !s.analysis.location.log || s.analysis.location.epoch != at || s.analysis.location.incident != .Some(kind) {
+            fail .Archive("Visible event count did not open the matching row")
+        }
+        keypress(mut runner,mut s,91,true)?
+        if s.analysis.location != start { fail .Archive("Event count history failed") }
+    }
+    s.apply(.Markers)?; runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    click(mut runner,mut s,752,818)?
+    if s.analysis.location.active().prn != 0 || s.analysis.location.event_slot.is_some() { fail .Archive("Hidden marker intercepted the timeline") }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != start || s.prefs.hide_events != .Some(true) { fail .Archive("Hidden marker history failed") }
+    hit_control(mut runner,mut s,transport,"events")?
+    let log = s.analysis.location
+    if !log.log || log.epoch != start.epoch { fail .Archive("Event log moved the replay") }
+    hit_control(mut runner,mut s,heading,"earlier")?
+    if s.analysis.location.event_page != .Some(0) { fail .Archive("Previous page did not open page 1") }
+    if s.analysis.location.epoch != start.epoch { fail .Archive("Earlier event page moved the cursor") }
+    hit_control(mut runner,mut s,heading,"later")?
+    if s.analysis.location.event_page != .Some(1) { fail .Archive("Later event page failed") }
+    hit_control(mut runner,mut s,heading,"lock-log")?
+    hit_control(mut runner,mut s,list.index(0),"class-1")?
+    let filtered = s.analysis.location
+    if filtered.incident != .Some(.Confirmed) || filtered.event_kind.is_some() || filtered.epoch != start.epoch ||
+        filtered.neighbour(s.analysis.events,true) != .Some(EventRow { epoch: 51, slot: 0 }) { fail .Archive("Incident filter failed") }
+    hit_control(mut runner,mut s,list.index(0),"class-4")?
+    if s.analysis.location.incident != .Some(.Restored) { fail .Archive("Lock recovery filter failed") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
+    if s.analysis.location.epoch != 63 || s.analysis.location.event_slot != .Some(1) { fail .Archive("Wrong recovery record") }
+    keypress(mut runner,mut s,91,true)?
+    hit_control(mut runner,mut s,heading,"categories")?
+    hit_control(mut runner,mut s,list.index(0),"filter-3")?
+    let losses = s.analysis.location
+    if losses.event_kind != .Some(.Loss) || losses.event_page.is_some() { fail .Archive("Event filter failed") }
+    let row = list.child("rows-Loss-—-false-0").index(0)
+    right_click(mut runner,mut s,row,.Event(EventRow { epoch: 51, slot: 0 }))?
+    hit_control(mut runner,mut s,menu_view(),"choice-2")?
+    if s.panel != .Notes || s.notes.prn != 16 || !s.notes.linked || s.notes.sample != s.analysis.file.marks[51].sample ||
+        !s.analysis.location.log || s.analysis.location.event_slot != .Some(0) { fail .Archive("Annotation lost the event row") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != losses { fail .Archive("Event context history") }
+    click(mut runner,mut s,633,224)?
+    let selected = s.analysis.location
+    let evidence = s.analysis.events.get(EventRow { epoch: 51, slot: 0 })
+    let .Some(ev) = evidence else { fail .Archive("Missing loss entry") }
+    let .Some(raw) = s.analysis.loss else { fail .Archive("Missing G16 prior channel") }
+    if !(raw.prior is .Some(p) && p.state == .Some(.Locked) && p.epoch == 50 && p.sample+400000 == raw.sample &&
+        p.cn0.is_some() && p.doppler.is_some() && p.lock.is_some() && p.dll.is_some()) { fail .Archive("Missing G16 prior readings") }
+    if selected.log || selected.active().page != .Tracking || !selected.active().single || selected.active().prn != 16 ||
+        selected.epoch != 51 || selected.event_slot != .Some(0) || selected.panes.right != start.panes.right ||
+        ev.incident != .Confirmed || ev.before != .Some(50) || ev.after != .Some(63) { fail .Archive("Wrong G16 loss evidence") }
+    for after in [false,true] {
+        hit_control(mut runner,mut s,analysis_view().child("adjacent"),"lock-$after")?
+        if s.analysis.location.epoch != (if after { 63 } else { 50 }) { fail .Archive("Previous or next lock failed") }
+        keypress(mut runner,mut s,91,true)?
+        if s.analysis.location != selected { fail .Archive("History lost the selected event") }
+    }
+    hit_control(mut runner,mut s,analysis_view().child("loss"),"compare-sv")?
+    if s.panel != .Controls || s.controls.choices.len() != 7 || s.analysis.location != selected { fail .Archive("Comparison picker omitted a control or moved the loss") }
+    for item in s.controls.choices {
+        if item.epoch != 51 || item.prn == 16 { fail .Archive("Control satellite is not locked at loss time") }
+    }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_DOWN.to_i64())?
+    if s.controls.selected != 1 { fail .Archive("Control keyboard navigation") }
+    let other = s.controls.choices[1].prn
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed || s.analysis.location != selected { fail .Archive("Control picker cancellation affected replay") }
+    hit_control(mut runner,mut s,analysis_view().child("loss"),"compare-sv")?
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_DOWN.to_i64())?
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    if s.panel != .Closed || s.analysis.location.panes.right.prn != other || s.analysis.loss != .Some(raw) { fail .Archive("Selected comparison shifted the evidence") }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != selected { fail .Archive("Comparison added a spurious history step") }
+    hit_control(mut runner,mut s,analysis_view().child("loss"),"compare-sv")?
+    let candidates = ui.Id.root().child("root").child("modal").child("dialog").child("alternatives")
+    let item = presented(mut runner,candidates.index(0),"first control")?
+    click(mut runner,mut s,(item.x+item.w*0.5).round().to_i64(),(item.y+item.h*0.5).round().to_i64())?
+    let split = s.analysis.location
+    if !split.split || split.panes.right.prn != 3 || !split.panes.right.single || split.panes.left != selected.panes.left ||
+        split.epoch != 51 { fail .Archive("Satellite comparison changed the loss") }
+    let bar = analysis_view().child("tabs").child("panes")
+    hit_control(mut runner,mut s,bar.index(0),"close-0")?
+    if s.analysis.location.split || s.analysis.location.active() != split.panes.right || s.analysis.location.epoch != 51 {
+        fail .Archive("Close left did not preserve the right analysis")
+    }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != split || s.analysis.loss != .Some(raw) { fail .Archive("Back lost the paired control satellite") }
+    hit_control(mut runner,mut s,bar.index(1),"clear-1")?
+    if s.analysis.location.side != 1 || s.analysis.location.panes.right.prn != 0 || s.analysis.location.panes.right.single ||
+        s.analysis.location.panes.left != selected.panes.left { fail .Archive("Clear selection changed the other tracking pane") }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != split { fail .Archive("Back did not recover the control satellite") }
+    keypress(mut runner,mut s,91,true)?; keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != losses { fail .Archive("Review needs more than one history step") }
+    keypress(mut runner,mut s,93,true)?
+    hit_control(mut runner,mut s,transport,"events")?
+    hit_control(mut runner,mut s,heading,"selected")?; hit_control(mut runner,mut s,list.index(0),"filter-0")?
+    if !s.analysis.location.active().event_prn || s.analysis.location.event_kind.is_some() { fail .Archive("Satellite event filter failed") }
+    for slot in 0..3u64 {
+        keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
+        let at = s.analysis.location
+        if !at.log || at.epoch != 63 || at.event_slot != .Some(slot) || at.active().prn != 16 { fail .Archive("Skipped a co-timed G16 event") }
+    }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_LEFT.to_i64())?
+    if s.analysis.location.event_slot != .Some(1) { fail .Archive("Reverse event traversal failed") }
+    s.apply(.Markers)?
+    s.analysis.location = start; s.analysis.seek(start.epoch)?
+    runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    click(mut runner,mut s,752,818)?
+    if s.analysis.location.epoch != 51 || s.analysis.location.event_slot != .Some(0) || s.analysis.location.active().prn != 16 {
+        fail .Archive("Timeline marker did not open the selected loss")
+    }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location != start { fail .Archive("Timeline marker history") }
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+}
+
+priv fn probe_panes(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location
+    let prn = s.analysis.current.rows[0].prn
+    let bar = analysis_view().child("tabs").child("panes")
+    let left = Pane { page: .Overview, prn, a: .Some(0) }
+    let right = Pane { page: .Signal, prn, hold: true, peak_from: .Some(start.epoch), frequency_zoom: 2 }
+    s.analysis.location = Location { split: true, epoch: start.epoch, panes: Panes { left, right } }
+    for wide in [false,true] {
+        s.focus = wide
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        hit_control(mut r,mut s,bar.index(1),"side-1")?
+        let pair = s.analysis.location
+        if pair.side != 1 || pair.panes.left != left || pair.active() != right || pair.epoch != start.epoch { fail .Archive("Pane switch lost page or satellite") }
+        hit_control(mut r,mut s,bar.index(1),"clear-1")?
+        if s.analysis.location.active().prn != 0 || s.analysis.location.panes.left != left { fail .Archive("Clear leaked between panes") }
+        keypress(mut r,mut s,91,true)?
+        hit_control(mut r,mut s,bar.index(1),"close-1")?
+        if s.analysis.location.split || s.analysis.location.active() != left || s.analysis.location.epoch != start.epoch { fail .Archive("Close right lost the left analysis") }
+        keypress(mut r,mut s,91,true)?
+        if s.analysis.location != pair { fail .Archive("Back did not restore the pane pair") }
+        keypress(mut r,mut s,92,true)?
+        if s.analysis.location.split || s.analysis.location.active() != right || s.analysis.location.panes.right != left { fail .Archive("Split shortcut closed the active pane") }
+        keypress(mut r,mut s,91,true)?
+        if s.analysis.location != pair { fail .Archive("Peak origin leaked across split history") }
+        hit_control(mut r,mut s,bar.index(0),"side-0")?
+    }
+    s.focus = false; s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_viewport(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location
+    let demo = s.analysis.current.example == .Some(.Demo)
+    if !demo { return }
+    let side = Pane { page: .Tracking, prn: 16 }
+    s.analysis.location = Location { split: true, epoch: 51, panes: Panes { left: side, right: Pane { page: .Tracking, prn: 3 } } }
+    s.analysis.seek(51)?
+    let initial = s.analysis.location
+    let view = analysis_view().child("views").child("pane-1-Tracking")
+    let controls = view.child("anchors")
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let graph = presented(mut r,view.child("chart-Strength"),"right tracking plot")?
+    let x = (graph.x+54.0+(graph.w-57.0)*0.25).round().to_i64()
+    let y = (graph.y+graph.h*0.35).round().to_i64()
+    let handle = r.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,x*16,y*16)?; post(handle,ui.engine.EV_SCROLL,0,16000)?
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    let zoom = s.analysis.location
+    let (lo,hi) = s.analysis.plot_range(1)
+    if zoom.epoch != 51 || zoom.side != 1 || zoom.panes.left != side || zoom.zoom != 1 || lo != 15 || hi != 75 {
+        fail .Archive("Graph wheel missed the right pane · $lo / $hi")
+    }
+    let expected = s.analysis.plot_index(1,(x.to_f32()-graph.x-54.0)/(graph.w-57.0))
+    click(mut r,mut s,x,y)?
+    if s.analysis.location.epoch != expected || s.analysis.location.panes.left != side { fail .Archive("Graph seek used the timeline's scale") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != zoom { fail .Archive("Back changed the visible graph interval") }
+    hit_control(mut r,mut s,controls,"box")?
+    drag_between(mut r,mut s,x,y,((graph.w-57.0)*0.5).round().to_i64(),74)?
+    let p = s.analysis.location.active()
+    let (first,end) = s.analysis.plot_range(1)
+    if first <= lo || end >= hi || p.vertical_range(.Strength).is_none() || s.analysis.brush.is_some() || s.analysis.box_side.is_some() ||
+        s.analysis.location.epoch != 51 || s.analysis.location.panes.left != side { fail .Archive("Box zoom changed the linked cursor") }
+    s.open_figure()?
+    if s.figure.first != first || s.figure.end != end || s.figure.style()?.vertical != p.vertical_range(.Strength) { fail .Archive("Figure lost the visible graph bounds") }
+    s.apply(.Show(.Closed))?; r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,controls,"axis")?
+    if s.panel != .Axis { fail .Archive("Y axis editor did not open") }
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    hit_control(mut r,mut s,dialog.child("buttons"),"auto")?
+    if s.analysis.location.active().vertical.is_some() || s.analysis.plot_range(1) != (first,end) { fail .Archive("Automatic Y changed X limits") }
+    keypress(mut r,mut s,121)?
+    for ch in [51i64,48] { post(handle,ui.engine.EV_TEXT,0,ch)? }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,dialog.child("bounds").child("high"),"max")?
+    for ch in [51i64,53] { post(handle,ui.engine.EV_TEXT,0,ch)? }
+    turn(mut r,mut s)?; turn(mut r,mut s)?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    if s.panel != .Closed || s.analysis.location.active().vertical_range(.Strength) != .Some(analysis.Bounds { lo: 30.0, hi: 35.0 }) { fail .Archive("Manual Y limits were lost") }
+    let saved = s.analysis.location
+    hit_control(mut r,mut s,controls,"expand")?
+    let large = presented(mut r,analysis_view().child("expanded").child("chart-Strength"),"expanded chart")?
+    if !s.analysis.expanded || large.w < 1.8*graph.w || large.h < 2.0*graph.h { fail .Archive("Expanded chart stayed small") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.analysis.expanded || s.analysis.location != saved { fail .Archive("Expanded chart did not restore both panes") }
+    hit_control(mut r,mut s,controls,"fit")?
+    if s.analysis.location.panes != initial.panes || s.analysis.location.zoom != 1 || s.analysis.location.epoch != initial.epoch { fail .Archive("Graph reset moved replay") }
+    s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_cm(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let start = s.analysis.location
+    let prn = s.analysis.current.rows[0].prn
+    let .Some(i) = s.index(s.selected) else { fail .Archive("Missing CM run") }
+    let rune = s.runs[i].summary.history.is_some()
+    let expected = if rune { Chart.Frequency } else { Chart.Strength }
+    let overview = analysis_view().child("pane-0-Overview")
+    let _ = presented(mut r,overview.child("cm-metrics"),"CM readings")?
+    let _ = presented(mut r,overview.child("navigation-band"),"CM lock history")?
+    if s.analysis.cm != s.runs[i].cm_source() || s.analysis.interval(0,s.rate()).metric != expected {
+        fail .Archive("CM overview and time markers disagree")
+    }
+    if s.analysis.levels.locked != 0 {
+        let _ = presented(mut r,overview.child("chart-${library.name(expected)}"),"CM overview graph")?
+        s.plot_action(0,.Expand(expected))?
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        let _ = presented(mut r,analysis_view().child("expanded").child("chart-${library.name(expected)}"),"Expanded CM overview")?
+        keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+        if s.analysis.expanded || s.analysis.location != start { fail .Archive("CM overview lost its selection") }
+    }
+    s.plot_action(0,.Edit)?; s.entry = "-600"; s.group = "600"; s.plot_action(0,.Apply)?
+    let scale = analysis.Bounds { lo: -600.0, hi: 600.0 }
+    s.open_figure()?
+    if s.figure.plot != (if rune { paper.Plot.Doppler } else { paper.Plot.Cn0 }) || s.figure.style()?.vertical != .Some(scale) ||
+        s.analysis.location.active().vertical_range(expected) != .Some(scale) { fail .Archive("Wrong CM overview figure or limits") }
+    s.apply(.Show(.Closed))?; s.plot_action(0,.Fit)?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    hit_control(mut r,mut s,overview,"diagnostics")?
+    let view = analysis_view().child("pane-0-Navigation")
+    if s.analysis.location.active().page != .Navigation || s.analysis.location.epoch != start.epoch {
+        fail .Archive("CM diagnostics moved the time cursor")
+    }
+    if s.analysis.levels.locked != 0 {
+        let _ = presented(mut r,view.child("chart-Frequency"),"CM Doppler")?
+        let _ = presented(mut r,view.child("chart-Phase"),"CM carrier phase")?
+    } else {
+        for name in ["Frequency","Phase"] {
+            let _ = presented(mut r,view.child("none-$name"),"No CM $name")?
+            if control_bounds(mut r,view.child("chart-$name"),name)?.is_some() { fail .Archive("Unconfirmed CM graph") }
+        }
+    }
+    s.open_figure()?
+    if s.figure.plot != .Doppler || s.figure.prn != prn || s.figure.epoch != start.epoch {
+        fail .Archive("CM figure lost its satellite or time")
+    }
+    s.apply(.Show(.Closed))?
+    let target: Option<EventRow> = .None
+    for ev in s.analysis.events.entries {
+        if ev.prn != prn || !(ev.incident is .Confirmed | .Healthy | .Restored) { continue }
+        target = .Some(ev.row)
+        if ev.incident == .Confirmed { break }
+    }
+    if target is .Some(row) {
+        s.apply(.Seek(row.epoch))?
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        let before = s.analysis.location
+        let n = s.analysis.current.events.len()
+        if n > 4 { let _ = presented(mut r,view.child("cm-detail").child("events").child("all-events"),"CM events")? }
+        if row.slot+4 >= n {
+            let controls = view.child("cm-detail").child("events").child("cm-event-${row.slot}")
+            hit_control(mut r,mut s,controls,"select")?
+            let l = s.analysis.location
+            if l.epoch != row.epoch || l.event_slot != .Some(row.slot) || l.active().prn != prn || !l.active().single ||
+                l.active().page != .Tracking || l.active().metric != expected {
+                fail .Archive("CM event opened the wrong channel, measurement or publication")
+            }
+            let loops = analysis_view().child("pane-0-Tracking").child("loops")
+            let _ = presented(mut r,loops.child("chart-Frequency"),"CM event Doppler")?
+            let _ = presented(mut r,loops.child("chart-Lock"),"CM event coherence")?
+            if rune && control_bounds(mut r,loops.child("none-Strength"),"C/N₀")?.is_some() {
+                fail .Archive("Rune CM event opened an unrecorded series")
+            }
+            keypress(mut r,mut s,91,true)?
+            if s.analysis.location != before { fail .Archive("CM event did not return to the original diagnostics") }
+        }
+    }
+    s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_navigation(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    if s.index(s.selected) is .Some(i) && s.runs[i].config.preview { probe_cm(mut r,mut s)?; return }
+    if s.analysis.current.example != .Some(.Demo) { return }
+    let start = s.analysis.location
+    let pane = Pane { page: .Navigation, prn: 16 }
+    let left = Pane { page: .Tracking, prn: 3 }
+    s.focus = true
+    s.analysis.location = Location { split: true, epoch: 51, panes: Panes { left, right: pane } }
+    s.analysis.seek(51)?
+    let initial = s.analysis.location
+    let view = analysis_view().child("views").child("pane-1-Navigation")
+    let band = view.child("navigation-band")
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let plot = presented(mut r,band.child("messages"),"navigation status")?
+    let x = (plot.x+54.0+(plot.w-57.0)*63.0/119.0).round().to_i64()
+    let y = (plot.y+16.0).round().to_i64()
+    let handle = r.window_handle(.Main)
+    post(handle,ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    let at = s.analysis.preview(1)
+    if at != 63 || s.analysis.preview(0) != 51 || s.analysis.location != initial ||
+        s.analysis.events.locks(at).data.restored != 1u64<<16 { fail .Archive("NAV preview missed G16 restoration") }
+    click(mut r,mut s,x,y)?
+    if s.analysis.location.epoch != at || s.analysis.location.side != 1 { fail .Archive("NAV point did not seek the linked cursor") }
+    post(handle,ui.engine.EV_SCROLL,0,16000)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.analysis.location.active().window.is_none() || s.analysis.location.panes.left != left || s.analysis.location.zoom != 1 ||
+        s.analysis.location.epoch != at { fail .Archive("NAV wheel affected the other pane or moved time") }
+    hit_control(mut r,mut s,band.child("readout"),"fit")?
+    let restored = s.analysis.location
+    if restored.panes.right != pane { fail .Archive("NAV fit lost the selection") }
+    for confirmed in [true,false] {
+        hit_control(mut r,mut s,view.child("loss-links"),if confirmed { "confirmed" } else { "losses" })?
+        let l = s.analysis.location
+        if !l.log || !l.active().event_prn || l.active().prn != 16 || l.epoch != at || l.panes.left != left ||
+            (l.incident == .Some(.Confirmed)) != confirmed || (l.event_kind == .Some(.Loss)) == confirmed ||
+            l.neighbour(s.analysis.events,false) != .Some(EventRow { epoch: 51, slot: 0 }) { fail .Archive("NAV loss filter changed selection") }
+        keypress(mut r,mut s,91,true)?
+        if s.analysis.location != restored { fail .Archive("NAV filter changed navigation history") }
+    }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != initial { fail .Archive("NAV seek history lost the left pane") }
+    s.focus = false; s.analysis.location = start; s.analysis.seek(start.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_observations(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    if s.analysis.current.example != .Some(.Demo) { return }
+    let before = s.analysis.location
+    s.analysis.location = Location { epoch: 50, panes: Panes { left: Pane { page: .Observations, metric: .Residual } } }
+    s.analysis.seek(50)?
+    let view = analysis_view().child("pane-0-Observations")
+    let charts = view.child("history").child("charts")
+    let handle = r.window_handle(.Main)
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let count = presented(mut r,charts.child("Frequency").child("plot"),"Doppler availability")?
+    let x = (count.x+28.0+(count.w-31.0)*51.0/119.0).round().to_i64()
+    let y = (count.y+40.0).round().to_i64()
+    post(handle,ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.analysis.preview(0) != 51 || s.analysis.location.epoch != 50 || available_observations(s.analysis.file.marks[51],.Frequency) != .Some(7.0) {
+        fail .Archive("Availability preview did not exclude G16")
+    }
+    click(mut r,mut s,x,y)?
+    if s.analysis.location.epoch != 51 || s.analysis.location.active().prn != 0 { fail .Archive("Observation count selected a satellite") }
+    hit_control(mut r,mut s,view.child("legend").index(0),"G16")?
+    for m in [Chart.Strength,.Frequency,.Range] {
+        if observation_at(s.analysis.file.marks[51],16,m).is_some() || observation_at(s.analysis.file.marks[50],16,m).is_none() {
+            fail .Archive("G16 history did not preserve the loss interval")
+        }
+    }
+    let range = presented(mut r,charts.child("Range").child("plot"),"G16 pseudorange")?
+    click(mut r,mut s,(range.x+82.0+(range.w-85.0)*63.0/119.0).round().to_i64(),(range.y+35.0).round().to_i64())?
+    let restored = s.analysis.location.active()
+    if s.analysis.location.epoch != 63 || restored.prn != 16 || restored.chart() != .Range { fail .Archive("Pseudorange history lost G16 restoration") }
+    hit_control(mut r,mut s,view.child("measurements"),"isolate")?
+    let solo = view.child("observations")
+    let power = presented(mut r,solo.child("chart-Strength"),"G16 strength")?
+    let frequency = presented(mut r,solo.child("chart-Frequency"),"G16 Doppler")?
+    let distance = presented(mut r,solo.child("chart-Range"),"G16 pseudorange")?
+    if !(power.y < frequency.y && frequency.y < distance.y && power.x == distance.x && power.w == distance.w) { fail .Archive("Observation charts not aligned") }
+    let xx = (power.x+82.0+(power.w-85.0)*50.0/119.0).round().to_i64()
+    click(mut r,mut s,xx,(frequency.y+30.0).round().to_i64())?
+    if s.analysis.location.epoch != 50 || s.analysis.location.active().chart() != .Frequency { fail .Archive("Observation click lost the active metric") }
+    hit_control(mut r,mut s,view.child("anchors"),"a")?
+    click(mut r,mut s,xx,(power.y+30.0).round().to_i64())?
+    let p = s.analysis.location.active()
+    if p.chart() != .Strength || p.a != .Some(50) || s.analysis.location.epoch != 50 { fail .Archive("Observation marker changed the wrong plot") }
+    s.open_figure()?
+    if s.figure.plot != .Cn0 || s.figure.selection().prn != 16 { fail .Archive("G16 observation figure ignored active chart") }
+    s.apply(.Show(.Closed))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    keypress(mut r,mut s,120)?
+    let begin = (distance.x+82.0+(distance.w-85.0)*0.27).round().to_i64()
+    drag_between(mut r,mut s,begin,(distance.y+24.0).round().to_i64(),((distance.w-85.0)*0.5).round().to_i64(),46)?
+    let zoom = s.analysis.location.active()
+    if zoom.chart() != .Range || zoom.vertical_range(.Range).is_none() || zoom.vertical_range(.Strength).is_some() ||
+        zoom.window.is_none() || zoom.a != p.a || s.analysis.location.epoch != 50 { fail .Archive("Range box changed the cursor or another scale") }
+    keypress(mut r,mut s,103)?
+    let large = presented(mut r,analysis_view().child("expanded").child("chart-Range"),"expanded range")?
+    if large.h <= distance.h { fail .Archive("Single satellite range did not expand") }
+    s.open_figure()?
+    let (lo,hi) = s.analysis.plot_range(0)
+    if s.figure.plot != .Range || s.figure.first != lo || s.figure.end != hi || s.figure.style()?.vertical != zoom.vertical_range(.Range) {
+        fail .Archive("Pseudorange figure changed the measured interval")
+    }
+    s.apply(.Show(.Closed))?; s.apply(.Plot(0,.Expand(.Range)))?
+    s.analysis.location = before; s.analysis.seek(before.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn probe_run_pin(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    s.navigate(0,.Compare)?; r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let panel = analysis_view().child("pane-0-Compare").child("elapsed")
+    let controls = panel.child("tools")
+    hit_control(mut r,mut s,controls,"pin")?
+    let pinned = s.analysis.location
+    if s.baseline.id != s.selected || s.analysis.aligned.pairs.len() != s.analysis.length() || pinned.epoch != before.epoch || pinned.pin != before.pin {
+        fail .Archive("The run pin changed the cursor, inspector or match count")
+    }
+    hit_control(mut r,mut s,panel.child("time"),"previous")?
+    if s.analysis.location.epoch+1 != pinned.epoch { fail .Archive("Previous match skipped a publication") }
+    hit_control(mut r,mut s,panel.child("time"),"next")?
+    if s.analysis.location != pinned { fail .Archive("Next match lost the original cursor") }
+    hit_control(mut r,mut s,controls,"open")?
+    if s.panel != .Library { fail .Archive("Run selector did not open") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.analysis.location != pinned || s.baseline.id != s.selected { fail .Archive("Run menu disturbed the pin") }
+    hit_control(mut r,mut s,controls,"clear")?
+    if s.baseline.id != 0 || !s.analysis.aligned.pairs.is_empty() { fail .Archive("Unpin retained the reference index") }
+    s.analysis.location = before; s.analysis.hover = .None; s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+priv fn overview_history(s: Desk) -> ui.Id {
+    let pane = analysis_view().child("pane-0-Overview")
+    if s.analysis.current.candidates.choice().is_some() { pane.child("overview-plots").child("history") } else { pane }
+}
+
+priv fn probe_levels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let sv = 0u64
+    for i in 1..64u64 { if s.analysis.levels.by_prn[i].n > 0 { sv = i; break } }
+    if sv == 0 { return }
+    let modes = overview_history(s).child("caption-Strength").child("modes")
+    hit_control(mut r,mut s,modes,"Rows")?
+    let rows = s.analysis.location
+    if rows.active().levels != .Some(.Rows) || rows.panes.right != before.panes.right { fail .Archive("Independent C/N0 modes") }
+    let node = overview_history(s).child("level-rows").index(sv)
+    let rect = presented(mut r,node.child("lane"),"first C/N0 lane")?
+    let x = (rect.x+3.0+(rect.w-6.0)*0.38).round().to_i64(); let y = (rect.y+rect.h/2.0).round().to_i64()
+    let at = s.analysis.plot_index(0,(x.to_f32()-rect.x-3.0)/(rect.w-6.0))
+    post(r.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.analysis.location != rows || s.analysis.preview(0) != at || !(s.analysis.hover is .Some(h) && h.level_prn == sv) {
+        fail .Archive("Lane hover changed selection or lost the timestamp")
+    }
+    click(mut r,mut s,x,y)?
+    if s.analysis.location.epoch != at || s.analysis.location.active().prn != sv { fail .Archive("Lane hit did not select satellite and time") }
+    keypress(mut r,mut s,91,true)?
+    if s.analysis.location != rows { fail .Archive("Lane hit took multiple history steps") }
+    hit_control(mut r,mut s,modes,"Bars")?
+    let bars = overview_history(s).child("level-bars").index(sv)
+    hit_control(mut r,mut s,bars,"bar")?
+    if s.analysis.location.active().prn != sv || s.analysis.location.active().can_measure() || s.analysis.location.epoch != before.epoch {
+        fail .Archive("Snapshot bar changed time or exposed time measurement controls")
+    }
+    hit_control(mut r,mut s,bars,"satellite")?; hit_control(mut r,mut s,modes,"Overlay")?
+    if s.analysis.location != before { fail .Archive("C/N0 modes lost pane state") }
+    if s.analysis.current.example == .Some(.Demo) {
+        hit_control(mut r,mut s,modes,"Rows")?
+        s.apply(.Arm(.Some(Armed { side: 0, second: false })))?; r.invalidate(.Main); turn(mut r,mut s)?
+        let lane = presented(mut r,overview_history(s).child("level-rows").index(16).child("lane"),"G16 C/N0 lane")?
+        click(mut r,mut s,(lane.x+3.0+(lane.w-6.0)*51.0/119.0).round().to_i64(),(lane.y+lane.h*0.5).round().to_i64())?
+        let p = s.analysis.location.active()
+        if p.a != .Some(51) || p.prn != 16 || s.analysis.location.epoch != before.epoch ||
+            !(s.analysis.interval(0,s.rate()).a is .Some(marker) && marker.value.is_none()) { fail .Archive("Lost G16 lane must have an empty A reading") }
+    }
+    s.analysis.location = before; s.analysis.hover = .None; s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
+// An empty Rune CM search has controls but no cursor or timed charts. Check
+// the available actions without opening an OS save panel or enqueuing a run.
+priv fn probe_empty_cm(mut s: Desk, id: i64)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let r = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    for _ in 0..3u64 { turn(mut r,mut s)? }
+    let body = main_view().child("middle").child("waiting")
+    let _ = presented(mut r,body.child("empty-csv"),"CM observation export")?
+    if control_bounds(mut r,main_view().child("transport"),"timeline")?.is_some() || s.analysis.file.archived() {
+        fail .Archive("Empty CM search exposed a replay")
+    }
+    let requests = std.sync.Channel.new<ExportRequest>(1)
+    defer requests.release()
+    s.start_export(.Observations,"empty.csv",requests,std.sync.Atomic.new(false))?
+    let request = requests.try_recv() catch { _ => fail .Archive("Missing empty CM export") }
+    let .Data(job,_,table) = move request else { fail .Archive("Unexpected empty CM export") }
+    if job.id != id || table != .Observations || !job.summary.empty_cm() { fail .Archive("Wrong CM observation table") }
+    s.saving = false
+    hit_control(mut r,mut s,body.child("actions"),"copy")?
+    if !s.editing || s.draft.family != .L2C || s.draft.read("preview") != "true" || s.draft.read("file") != job.config.file ||
+        s.selected != id || s.active != 0 { fail .Archive("Empty CM draft lost the recording or started a run") }
+}
+
+pub fn probe(mut s: Desk, args: [str])
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host, std.tasks.Tasks } fails { receiver.Error } {
+    let id = std.num.parse_i64(args[2]) ?? 0
+    let frames = if args.len() >= 4 { std.num.parse_u64(args[3]) ?? 0 } else { 30u64 }
+    if frames == 0 || frames > 2000 { fail .Invalid("Expected 1–2000 frames") }
+    s.select(id)?
+    if s.opening.wanted != 0 { probe_index_read(mut s,id)? }
+    s.prefs = Preferences {}; s.w = 1440.0; s.h = 900.0
+    if s.analysis.file.phase == .Complete && s.analysis.length() == 0 && s.index(id) is .Some(i) && s.runs[i].summary.empty_cm() {
+        probe_empty_cm(mut s,id)?
+        std.sys.Stdio.write_out("[]\n") catch { _ => fail .Archive("Cannot write probe results") }
+        return
+    }
+    let single_cm = s.analysis.cm.is_some() && s.analysis.length() == 1
+    if (!single_cm && s.analysis.length() < 2) || s.analysis.file.phase != .Complete { fail .Invalid("Select a completed replay with at least two epochs") }
+    s.analysis.location = Location {}
+    // Start on Overview with the same tracking defaults as a fresh replay.
+    s.analysis.location.panes.left.metric = s.analysis.tracking_metric()
+    s.analysis.location.panes.right.metric = s.analysis.tracking_metric()
+    let end = s.analysis.last()
+    s.analysis.seek(end)?
+    if s.analysis.current.rows.is_empty() { fail .Invalid("The interaction probe requires a satellite row") }
+    if !single_cm { probe_compact_keys(mut s)? }
+    let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
+    defer runner.close()
+    runner.set_idle_wait_ms(0)
+    for _ in 0..3u64 { turn(mut runner,mut s)? }
+    if single_cm {
+        // One prompt has a real cursor and diagnostics but no motion to time.
+        probe_cm(mut runner,mut s)?
+        std.sys.Stdio.write_out("[]\n") catch { _ => fail .Archive("Cannot write probe results") }
+        return
+    }
+    probe_hints(mut runner,mut s)?
+    probe_keys(mut runner,mut s)?
+    probe_calendar(mut runner,mut s)?
+    probe_docks(mut runner,mut s)?
+    probe_menus(mut runner,mut s)?
+    probe_panes(mut runner,mut s)?
+    probe_palette(mut runner,mut s)?
+    probe_projects(mut runner,mut s)?
+    probe_timeline(mut runner,mut s)?
+    probe_viewport(mut runner,mut s)?
+    probe_navigation(mut runner,mut s)?
+    probe_observations(mut runner,mut s)?
+    probe_inspector(mut runner,mut s)?
+    probe_notes(mut runner,mut s)?
+    probe_adjacent_losses(mut runner,mut s)?
+    if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
+    probe_grid(mut runner,mut s)?
+    probe_profiles(mut runner,mut s)?
+    probe_channels(mut runner,mut s)?
+    probe_levels(mut runner,mut s)?
+    probe_run_pin(mut runner,mut s)?
+    probe_tables(mut runner,mut s)?
+    if s.analysis.current.candidates.choice().is_some() {
+        let points = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,0)
+        for pt in points {
+            if pt.label.is_none() { continue }
+            click(mut runner,mut s,949+pt.at.x.round().to_i64(),190+pt.at.y.round().to_i64())?
+            if s.analysis.location.active().prn != pt.prn { fail .Archive("Sky marker selection failed") }
+            let selected = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,pt.prn)
+            for dot in selected {
+                if dot.prn == pt.prn && dot.label is .Some(b) { click(mut runner,mut s,961+b.x.round().to_i64(),198+b.y.round().to_i64())? }
+            }
+            if s.analysis.location.active().prn != 0 || s.analysis.location.epoch != end || s.analysis.location.panes.right.prn != 0 {
+                fail .Archive("Sky label did not clear selection independently")
+            }
+            break
+        }
+    }
+    for i in 0..8u64 {
+        click(mut runner,mut s,298+116*i.to_i64(),71)?
+        if s.analysis.location.active().page != PAGES[i] { fail .Archive("Page hit testing failed at tab ${i+1}") }
+    }
+    click(mut runner,mut s,631,71)?
+    let sv = s.analysis.current.rows[0].prn
+    let legend = analysis_view().child("pane-0-Tracking").child("legend").index(0)
+    let name = s.runs[s.index(s.selected) ?? 0].config.family.sv(sv)
+    hit_control(mut runner,mut s,legend,name)?
+    if s.analysis.location.active().prn != sv { fail .Archive("Satellite selection failed") }
+    let selection = s.analysis.location
+    let visible = "show-$sv"
+    hit_control(mut runner,mut s,legend,visible)?
+    if s.analysis.location.active().shows(sv,sv) || s.analysis.location.active().prn != sv { fail .Archive("Hide changed the selected satellite") }
+    hit_control(mut runner,mut s,legend,visible)?
+    if s.analysis.location.active().hidden != (std.u64.MAX^(1u64<<sv)) { fail .Archive("Legend double-click did not isolate the curve") }
+    s.open_figure()?
+    if s.figure.selection().hidden != s.analysis.location.active().hidden || s.figure.selection().prn != 0 { fail .Archive("Figure ignored visibility") }
+    s.apply(.Show(.Closed))?
+    hit_control(mut runner,mut s,legend,visible)?; hit_control(mut runner,mut s,legend,visible)?
+    if s.analysis.location != selection { fail .Archive("Repeating a legend double-click did not restore all curves") }
+    let handle = runner.window_handle(.Main)
+    click(mut runner,mut s,88,150)?
+    for ch in [0x6d4bi64,0x8bd5,35,52] { post(handle,ui.engine.EV_TEXT,0,ch)? }
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if s.query != "测试#4" || s.selected != id { fail .Archive("Search input failed · ${s.query}") }
+    keypress(mut runner,mut s,97,true)?
+    post(handle,ui.engine.EV_TEXT,0,35)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if s.query != "#" { fail .Archive("Search selection failed · ${s.query}") }
+    s.query = ""
+    hit_control(mut runner,mut s,legend,name)?; hit_control(mut runner,mut s,legend,name)?
+    post(handle,ui.engine.EV_MOVE,632*16,833*16)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if s.analysis.location.epoch != end || s.analysis.hover.is_none() { fail .Archive("Hover moved the timeline or failed to preview") }
+    click(mut runner,mut s,632,833)?
+    let at = s.analysis.location.epoch
+    if at >= end || s.analysis.current.sample != s.analysis.file.marks[at].sample { fail .Archive("Timeline click failed") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_END.to_i64())?
+    if s.analysis.location.epoch != end { fail .Archive("End shortcut failed") }
+    keypress(mut runner,mut s,91,true)?
+    if s.analysis.location.epoch != at { fail .Archive("Back shortcut failed") }
+    keypress(mut runner,mut s,93,true)?
+    if s.analysis.location.epoch != end { fail .Archive("Forward shortcut failed") }
+    keypress(mut runner,mut s,92,true)?
+    if !s.analysis.location.split || s.analysis.location.panes.right.prn != 0 { fail .Archive("Split shortcut failed") }
+    s.apply(.Side(1))?; s.apply(.Page(1,.Signal))?
+    if s.analysis.location.panes.left.page != .Tracking || s.analysis.location.panes.left.prn != sv { fail .Archive("Pane state leaked") }
+    let panes = s.analysis.location
+    s.apply(.Show(.Figure))?
+    runner.invalidate(.Main)
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if s.figure.plot != .Spectrum || s.figure.selection().epoch != .Some(end) { fail .Archive("Incorrect figure pane") }
+    click(mut runner,mut s,305,71)?
+    if s.analysis.location != panes || s.panel != .Figure { fail .Archive("Input leaked behind the figure panel") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed || s.analysis.location != panes { fail .Archive("Figure dismissal changed selection") }
+    s.apply(.Side(0))?; s.apply(.Split)?
+    keypress(mut runner,mut s,107,true)?
+    if s.panel != .Commands { fail .Archive("Command shortcut failed") }
+    keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed { fail .Archive("Escape did not dismiss commands") }
+    keypress(mut runner,mut s,44,true)?
+    if runner.window_handle(.Preferences) == 0 { fail .Archive("Settings did not open") }
+    probe_settings_keys(mut runner,mut s)?
+    post(runner.window_handle(.Preferences),ui.engine.EV_QUIT,0,0)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    if runner.window_handle(.Preferences) != 0 || !s.unattended { fail .Archive("Settings close failed") }
+    s.apply(.Play)?
+    if !s.analysis.playing || s.analysis.location.epoch != 0 { fail .Archive("Playback did not rewind") }
+    s.apply(.Play)?; s.apply(.Seek(end))?
+    let results: Vec<Timing> = []
+    for page in [Page.Overview,.Tracking,.Acquisition,.Signal] {
+        if page == .Tracking && s.analysis.cm.is_some() && s.analysis.levels.locked == 0 && s.analysis.levels.by_prn[sv].n == 0 {
+            // A search with no measured series still has a working timeline.
+            // Assert its placeholder and never report timings for an absent graph.
+            s.navigate(0,.Tracking)?
+            let m = s.analysis.tracking_metric()
+            s.apply(.Metric(0,m))?
+            runner.invalidate(.Main); turn(mut runner,mut s)?; turn(mut runner,mut s)?
+            let pane = analysis_view().child("pane-0-Tracking")
+            let _ = presented(mut runner,pane.child("none-${library.name(m)}"),"No CM readings")?
+            if control_bounds(mut runner,pane.child("chart-${library.name(m)}"),"CM graph")?.is_some() {
+                fail .Archive("Missing measurements rendered as a curve")
+            }
+            continue
+        }
+        if page == .Signal {
+            let n = s.analysis.current.spectrum.len()
+            if n < 4 { continue }
+            s.navigate(0,.Signal)?
+            runner.invalidate(.Main)
+            turn(mut runner,mut s)?
+            keypress(mut runner,mut s,119)?; keypress(mut runner,mut s,112)?
+            let p = s.analysis.location.active()
+            if !p.waterfall || !p.hold || s.waterfalls[0].handle == 0 || s.analysis.location.panes.right.waterfall {
+                fail .Archive("Waterfall or peak hold failed")
+            }
+            keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
+            if s.analysis.location.epoch != end || s.analysis.location.active().cursor(n) != n/2+1 { fail .Archive("Spectrum arrow changed time") }
+            keypress(mut runner,mut s,114)?
+            if s.analysis.location.active().peak_from != .Some(end) { fail .Archive("Peak hold reset failed") }
+            keypress(mut runner,mut s,97)?; keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
+            keypress(mut runner,mut s,98)?
+            let band = s.analysis.interval_stats(0,s.rate())
+            if band.len() != 1 || band[0].count != 2 || s.analysis.location.epoch != end { fail .Archive("Frequency interval moved time or lost a bin") }
+            s.apply(.ClearAnchors(0))?
+            post(handle,ui.engine.EV_MOVE,621*16,512*16)?
+            turn(mut runner,mut s)?; turn(mut runner,mut s)?
+            let .Some(water) = s.analysis.hover else { fail .Archive("Missing waterfall cursor") }
+            if water.kind != .Waterfall || s.analysis.location.epoch != end { fail .Archive("Waterfall hover changed the selection") }
+            let b = analysis.band(s.analysis.file.marks,end,p.history_count(),s.rate())
+            let target = end
+            if b.hit(s.analysis.file.marks,water.y.to_f64()) is .Some(j) && s.analysis.spectra.get(j) is .Some(i) &&
+                s.analysis.spectra.rows[i].bins.len() == n { target = j }
+            click(mut runner,mut s,621,512)?
+            if s.analysis.location.epoch != target { fail .Archive("Waterfall did not seek") }
+            if s.analysis.location.epoch < end {
+                if s.analysis.location.active().peak_from != .Some(s.analysis.location.epoch) || s.analysis.location.active().cursor(n) >= n/2 {
+                    fail .Archive("Waterfall retained future data or wrong bin")
+                }
+                s.apply(.Back)?
+                if s.analysis.location.epoch != end || s.analysis.location.active().peak_from != .Some(end) { fail .Archive("Waterfall seek history") }
+            }
+        }
+        if page == .Acquisition {
+            s.navigate(0,.Acquisition)?
+            s.analysis.choose(0,0)
+            if s.analysis.scans.is_empty() || s.analysis.scans[0].pick(s.analysis.location.active()).is_none() { continue }
+            let i = s.analysis.scans[0].pick(s.analysis.location.active()) ?? 0
+            if s.analysis.scans[0].peaks[i].grid.is_empty() { continue }
+        }
+        results.push(measure_page(mut runner,mut s,page,frames,if args.len() > 4 { args[4] } else { "" })?)
+    }
+    std.sys.Stdio.write_out("${std.json.encode(results)}\n") catch { _ => fail .Archive("Cannot write probe results") }
+}

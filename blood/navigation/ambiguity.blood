@@ -1,0 +1,81 @@
+namespace navigation
+
+// A stationary Doppler fit supplies only a coarse position for predicting
+// code periods. Its clock drift and position never become receiver output.
+priv fn stationary(obs: [Observation]) -> Option<Point> {
+    if obs.len() < 6 { return .None }
+    let rx = Point {}
+    let drift = 0.0f64
+    let scale = 10000.0f64
+    for _ in 0..12u64 {
+        let q = QR.new()
+        let worst = 0.0f64; let rss = 0.0f64; let norm2 = 0.0f64
+        for o in obs {
+            if !o.doppler.is_finite() || !o.drift.is_finite() { return .None }
+            let theta = ROTATION*o.range/C
+            let delta = o.sat.position.rotate(theta).sub(rx)
+            let distance = delta.norm()
+            if !(distance > 1.0 && distance.is_finite()) { return .None }
+            let los = delta.scale(1.0/distance)
+            let v = o.velocity.rotate(theta)
+            let rate = los.dot(v)
+            let error = C*(o.drift-o.doppler/1575420000.0)-rate-drift
+            let d = los.scale(rate).sub(v).scale(scale/distance)
+            q.insert(d,error,1.0)
+            norm2 += 1.0+d.dot(d)
+            rss += error*error; worst = worst.max(error.abs())
+        }
+        let .Some(step) = q.solution() else { return .None }
+        // ||A||_F * ||A^+||_F bounds the spectral condition number.
+        // The inverse norm is already available from the triangular factor.
+        let .Some(shape) = q.dilution(rx.geodetic()) else { return .None }
+        if !(norm2.sqrt()*shape.gdop < 1000.0) { return .None }
+        if step.xyz.norm()*scale <= 1.0 && step.clock.abs() <= 0.0001 {
+            if rx.geodetic().height.abs() <= 25000.0 && worst <= 1.0 && rss <= 0.25*obs.len().to_f64() { return .Some(rx) }
+            return .None
+        }
+        rx = rx.add(step.xyz.scale(scale)); drift += step.clock
+        if !(rx.norm() <= 12756274.0 && drift.is_finite()) { return .None }
+    }
+    .None
+}
+
+// Correct pseudorange alone. Keep the original measured transmit instant,
+// fractional phase and satellite state. No one PRN defines the common bias.
+pub fn resolve_code_periods(m: Model, obs: [Observation], prior: Option<Point>) -> Option<(Point,Vec<Observation>)> {
+    if m.family != .L1Ca || obs.len() < m.min_sv || obs.len() < 4 || obs.len() > 32 { return .None }
+    let mask = 0u64
+    for o in obs {
+        if o.prn == 0 || o.prn > 32 || (mask&bit(o.prn)) != 0 || !o.cn0.is_finite() || !o.tx.is_finite() ||
+            !(o.range > 0.0 && o.range < C*0.15 && o.sat.position.norm() > 6378137.0 && o.sat.clock.abs() <= 0.01) { return .None }
+        mask |= bit(o.prn)
+    }
+    let rx = if prior is .Some(position) { position } else {
+        if obs.len() < 6 || solve(m,obs,Point {},mask).is_some() { return .None }
+        let .Some(seed) = stationary(obs) else { return .None }
+        seed
+    }
+    if !(rx.geodetic().height.abs() <= 100000.0) { return .None }
+    let offsets: [f64; 32] = [0.0; 32]
+    let ordered: Vec<f64> = []
+    for o in obs {
+        let distance = o.sat.position.rotate(ROTATION*o.range/C).sub(rx).norm()
+        let residual = o.range+C*o.sat.clock-distance
+        if !residual.is_finite() { return .None }
+        offsets[o.prn-1] = residual
+        ordered.push(residual)
+    }
+    ordered.sort_by_key(|x| (x*1000.0).round().to_i64())
+    let median = (ordered[(ordered.len()-1)/2]+ordered[ordered.len()/2])*0.5
+    let period = 0.001*C
+    let corrected = obs.to_vec()
+    let changed = false
+    for o in mut corrected {
+        let shift = ((median-offsets[o.prn-1])/period).round()
+        if shift == 0.0 || shift.abs() > 2.0 { continue }
+        o.range += shift*period
+        changed = true
+    }
+    if !changed || solve(m,corrected,rx,mask).is_none() { return .None }
+    .Some((rx,move corrected))
+}

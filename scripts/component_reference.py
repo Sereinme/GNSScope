@@ -66,12 +66,18 @@ def verify(raw):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
-    out = qa.fresh_directory(parser.parse_args().out)
-    raw = subprocess.check_output(['cargo', 'run', '--offline', '--locked', '--quiet', '--release',
-                                   '-p', 'gnss-core', '--example', 'component_codes'], cwd=qa.ROOT)
+    parser.add_argument('--blood', type=Path, help='Check the specified Blood workbench executable')
+    args = parser.parse_args()
+    out = qa.fresh_directory(args.out)
+    command = ([args.blood.resolve(), '--component-codes'] if args.blood else
+               ['cargo', 'run', '--offline', '--locked', '--quiet', '--release', '-p', 'gnss-core', '--example', 'component_codes'])
+    raw = subprocess.check_output(command, cwd=qa.ROOT)
     counts = verify(raw)
-    qa.save(out / 'summary.json', dict(passed=True, reference=s1_reference.COMMIT, sha256=s1_reference.SHA256,
-                                       dump_sha256=hashlib.sha256(raw).hexdigest(), compared=counts))
+    result = dict(passed=True, reference=s1_reference.COMMIT, sha256=s1_reference.SHA256,
+                  dump_sha256=hashlib.sha256(raw).hexdigest(), compared=counts)
+    if args.blood:
+        result['blood_sha256'] = qa.digest(args.blood)
+    qa.save(out / 'summary.json', result)
     print(counts)
 
 

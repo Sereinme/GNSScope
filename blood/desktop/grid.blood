@@ -1,0 +1,226 @@
+namespace gnsscope
+
+// A viewport is a range of whole, archived cells. A stored cursor is always
+// an absolute row-major index, independent of zoom, texture size and units.
+@derive(Copy, Eq, std.Json)
+pub struct GridView {
+    zoom: u64 = 1, left: u64 = 0, bottom: u64 = 0, linear: bool = false,
+    yaw: f64 = 26.0, tilt: f64 = 38.0,
+}
+
+@derive(Copy, Eq)
+pub struct GridAxis { first: u64, count: u64, lag: bool, extent: analysis.Bounds }
+
+@derive(Copy, Eq)
+pub struct GridWindow { x: GridAxis, y: GridAxis, linear: bool }
+
+@derive(Copy, Eq)
+pub struct GridDrag { side: u64, from: Vertex, start: GridView, moved: bool = false }
+
+@derive(Copy, Eq)
+pub enum GridAction { Down(Vertex), Move(Vertex), Up(Vertex), Cancel, Wheel(Vertex,bool), Zoom(bool), Peak, Reset, Scale, Surface, Figure }
+
+pub fn Pane.grid(p: Pane) -> GridView { p.grid_view ?? GridView {} }
+
+pub fn Pane.clear_grid(mut p: Pane) {
+    p.matrix = .None; p.bin = .None; p.grid_epoch = .None
+    if p.grid_view is .Some(g) { p.grid_view = .Some(GridView { linear: g.linear, yaw: g.yaw, tilt: g.tilt }) }
+}
+
+pub fn matrix_ok(p: radio.Peak) -> bool {
+    p.rows >= 2 && p.columns >= 2 && p.columns <= 65536 && p.rows <= 65536 && analysis.grid_dimensions(p)
+}
+
+priv fn grid_count(n: u64, zoom: u64) -> u64 {
+    let z = std.num.max(1u64,std.num.min(zoom,256u64))
+    std.num.min(n,std.num.max(3u64,(n+z-1)/z))
+}
+
+priv fn grid_axis(p: radio.Peak, lag: bool, from: u64, zoom: u64) -> GridAxis {
+    let n = if lag { p.columns } else { p.rows }
+    let count = grid_count(n,zoom)
+    let first = std.num.min(from,n-count)
+    let bounds = analysis.Bounds { lo: analysis.search_bin(p,lag,first).range.lo, hi: analysis.search_bin(p,lag,first+count-1).range.hi }
+    GridAxis { first, count, extent: bounds, lag }
+}
+
+pub fn GridView.window(g: GridView, p: radio.Peak) -> GridWindow {
+    GridWindow { x: grid_axis(p,true,g.left,g.zoom), y: grid_axis(p,false,g.bottom,g.zoom), linear: g.linear }
+}
+
+pub fn GridAxis.hit(a: GridAxis, p: radio.Peak, t: f32) -> u64 {
+    let value = a.extent.at(t.to_f64().clamp(0.0,1.0))
+    let lo = a.first; let hi = a.first+a.count-1
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if value < analysis.search_bin(p,a.lag,mid).range.hi { hi = mid } else { lo = mid+1 }
+    }
+    lo
+}
+
+pub fn GridAxis.point(a: GridAxis, p: radio.Peak, i: u64) -> f32 {
+    let b = analysis.search_bin(p,a.lag,i)
+    let pos = if a.lag && p.axes.is_none() { b.range.at(0.5) } else { b.center }
+    a.extent.fraction(pos).to_f32()
+}
+
+pub fn GridWindow.hit(w: GridWindow, p: radio.Peak, x: f32, y: f32) -> u64 {
+    w.y.hit(p,1.0-y)*p.columns+w.x.hit(p,x)
+}
+
+pub fn GridWindow.contains(w: GridWindow, p: radio.Peak, i: u64) -> bool {
+    let x = i%p.columns; let y = i/p.columns
+    x >= w.x.first && x < w.x.first+w.x.count && y >= w.y.first && y < w.y.first+w.y.count
+}
+
+priv fn offset(n: u64, count: u64, pos: f64) -> u64 { pos.round().clamp(0.0,(n-count).to_f64()).to_u64() }
+
+// Choose the closest possible pointer anchor while keeping the original
+// cell in view, even at the very first or last pixel of a dense Rune grid.
+priv fn anchored(p: radio.Peak, lag: bool, cell: u64, zoom: u64, fraction: f32) -> u64 {
+    let n = if lag { p.columns } else { p.rows }
+    let count = grid_count(n,zoom)
+    let lo = cell-std.num.min(cell,count-1); let hi = std.num.min(cell,n-count)
+    let f = fraction.clamp(0.0,1.0)
+    while lo+1 < hi {
+        let middle = (lo+hi)/2
+        if grid_axis(p,lag,middle,zoom).point(p,cell) > f { lo = middle } else { hi = middle }
+    }
+    let left = (grid_axis(p,lag,lo,zoom).point(p,cell)-f).abs()
+    let right = (grid_axis(p,lag,hi,zoom).point(p,cell)-f).abs()
+    if left <= right { lo } else { hi }
+}
+
+priv fn GridView.zoom_at(mut g: GridView, p: radio.Peak, cell: u64, zoom: u64, anchor: Vertex) {
+    let z = 1u64
+    while z < zoom && z < 256 && grid_count(std.num.max(p.columns,p.rows),z) > 3 { z *= 2 }
+    g.zoom = z
+    g.left = anchored(p,true,cell%p.columns,z,anchor.x)
+    g.bottom = anchored(p,false,cell/p.columns,z,1.0-anchor.y)
+}
+
+priv fn GridView.slide(mut g: GridView, p: radio.Peak, drag: GridDrag, pt: Vertex, rotate: bool) {
+    let old = drag.start
+    let dx = (pt.x-drag.from.x).to_f64(); let dy = (pt.y-drag.from.y).to_f64()
+    if rotate {
+        g.yaw = (old.yaw+dx*270.0).rem_euclid(360.0)
+        g.tilt = (old.tilt+dy*90.0).clamp(8.0,82.0)
+    } else {
+        let view = old.window(p)
+        g.left = offset(p.columns,view.x.count,view.x.first.to_f64()-dx*view.x.count.to_f64())
+        g.bottom = offset(p.rows,view.y.count,view.y.first.to_f64()+dy*view.y.count.to_f64())
+    }
+}
+
+pub fn Analysis.grid_action(mut a: Analysis, side: u64, action: GridAction) {
+    if action == .Cancel { a.grid_drag = .None; a.hover = .None; return }
+    let pane = a.location.panes.at(side)
+    if side >= a.scans.len() || pane.page != .Acquisition { return }
+    let scan = a.scans[side]
+    let .Some(i) = scan.pick(pane) else { return }
+    let p = scan.peaks[i]
+    if !matrix_ok(p) { return }
+    let g = pane.grid()
+    let center = Vertex { x: 0.5, y: 0.5 }
+    match action {
+        .Move(pt) | .Up(pt) => {
+            if a.grid_drag is .Some(active) && active.side == side {
+                let drag = active
+                let release = action is .Up(_)
+                if (pt.x-drag.from.x).abs() > 0.006 || (pt.y-drag.from.y).abs() > 0.014 { drag.moved = true }
+                if drag.moved { g.slide(p,drag,pt,pane.surface) }
+                if release && !pane.surface && (!drag.moved || g.zoom == 1) { pane.bin = .Some(g.window(p).hit(p,pt.x,pt.y)) }
+                a.grid_drag = if release { .None } else { .Some(drag) }
+            } else {
+                a.hover = if !pane.surface && pt.x >= 0.0 && pt.x <= 1.0 && pt.y >= 0.0 && pt.y <= 1.0 {
+                    .Some(Hover { kind: .Grid, side, x: pt.x, y: pt.y })
+                } else { .None }
+                return
+            }
+        },
+        .Down(pt) => a.grid_drag = .Some(GridDrag { side, from: pt, start: g }),
+        .Wheel(pt,inward) => {
+            let cell = g.window(p).hit(p,pt.x,pt.y)
+            g.zoom_at(p,cell,if inward { std.num.min(g.zoom,256u64)*2 } else { g.zoom/2 },pt)
+            pane.bin = .Some(cell)
+        },
+        .Zoom(inward) => {
+            let cell = if pane.bin is .Some(n) && n < p.grid.len() { n } else { peak_bin(p) }
+            g.zoom_at(p,cell,if inward { std.num.min(g.zoom,256u64)*2 } else { g.zoom/2 },center)
+        },
+        .Peak => { let best = peak_bin(p); pane.bin = .Some(best); g.zoom_at(p,best,8,center) },
+        .Reset => { g = GridView {}; pane.bin = .None },
+        .Scale => g.linear = !g.linear,
+        .Surface => pane.surface = !pane.surface,
+        .Figure | .Cancel => return,
+    }
+    if g.zoom > 1 {
+        let w = g.window(p)
+        let cell = if pane.bin is .Some(n) { n } else { peak_bin(p) }
+        if !w.contains(p,cell) { pane.bin = .Some(w.hit(p,0.5,0.5)) }
+    }
+    pane.grid_view = if (g == GridView {}) { .None } else { .Some(g) }
+    pane.grid_epoch = if pane.bin.is_some() || pane.matrix.is_some() || g.zoom > 1 { scan.epoch } else { .None }
+    a.location.panes.set(side,pane); a.location.side = side; a.hover = .None
+}
+
+pub fn grid_input(mut v: ui.View<Msg>, side: u64, surface: bool) {
+    v.on_input { move e =>
+        let inset = if surface { 0.0f32 } else { 57.0f32 }
+        let pt = Vertex { x: (e.x-inset)/(e.rect.w-inset).max(1.0), y: e.y/(e.rect.h-23.0).max(1.0) }
+        let outside = pt.x < 0.0 || pt.x > 1.0 || pt.y < 0.0 || pt.y > 1.0
+        match e.kind {
+            .Down { button: .Left, .. } => if outside { .Pass } else { .Send(.Grid(side,.Down(pt))) },
+            .Move => .Send(.Grid(side,.Move(pt))),
+            .Up { button: .Left } => .Send(.Grid(side,.Up(pt))),
+            .Leave | .Cancel => .Send(.Grid(side,.Cancel)),
+            .Wheel { dy, .. } => if dy == 0.0 || outside { .Pass } else if surface { .Send(.Grid(side,.Zoom(dy < 0.0))) }
+                else { .Send(.Grid(side,.Wheel(pt,dy < 0.0))) },
+            _ => .Pass,
+        }
+    }
+}
+
+test "zoomed physical coordinates round trip nonuniform Rune cells, lag buckets and boundary hits" {
+    let p = radio.Peak { key: radio.Key { part: .Ca, prn: 4 }, sample: 2, period: 10230, columns: 13, rows: 7,
+        first_hz: -600.0, step: 200.0, grid: Vec.filled(91,1.0) }
+    for irregular in [false,true] {
+        if irregular { p.axes = .Some(radio.GridAxes { lags: [0.0,100.0,200.0,501.0,505.0,506.0,507.0,509.0,621.0,780.0,860.0,960.0,1000.0],
+            frequencies: [-510.0,-140.0,-20.0,20.0,40.0,62.0,810.0], best: 45 }) }
+        for zoom in [1u64,2,4,8,16] {
+            for cell in 0..p.grid.len() {
+                let g = GridView {}; g.zoom_at(p,cell,zoom,Vertex { x: 0.5, y: 0.5 })
+                let w = g.window(p); assert w.contains(p,cell)
+                assert w.hit(p,w.x.point(p,cell%p.columns),1.0-w.y.point(p,cell/p.columns)) == cell
+                assert w.hit(p,0.0,1.0) == w.y.first*p.columns+w.x.first
+                assert w.hit(p,1.0,0.0) == (w.y.first+w.y.count-1)*p.columns+w.x.first+w.x.count-1
+                for f in [0.0f32,1.0] {
+                    g.zoom_at(p,cell,zoom,Vertex { x: f, y: f })
+                    assert g.window(p).contains(p,cell)
+                }
+            }
+        }
+    }
+}
+
+test "grid selections follow the original scan across rotation, panning and reset" {
+    let p = radio.Peak { key: radio.Key { part: .Ca, prn: 4 }, sample: 2, period: 2046, columns: 128, rows: 21,
+        first_hz: -5000.0, step: 500.0, grid: Vec.filled(2688,1.0) }
+    p.grid[1390] = 5.0
+    let pane = Pane { page: .Acquisition }
+    let a = Analysis { location: Location { epoch: 90, split: true, panes: Panes { left: pane, right: pane } },
+        scans: [ScanCache {}, ScanCache { epoch: .Some(42), peaks: [p.clone()] }] }
+    a.grid_action(1,.Peak)
+    let selected = a.location.active(); assert selected.grid().zoom == 8 && selected.grid_epoch == .Some(42) && selected.bin == .Some(1390)
+    let start = Vertex { x: 0.5, y: 0.5 }; let stop = Vertex { x: 0.8, y: 0.9 }
+    a.grid_action(1,.Down(start)); a.grid_action(1,.Move(stop)); a.grid_action(1,.Up(stop))
+    let slid = a.location.active()
+    assert slid.grid().left < selected.grid().left && slid.grid().bottom > selected.grid().bottom && slid.bin == selected.bin
+    a.grid_action(1,.Scale); a.grid_action(1,.Surface)
+    a.grid_action(1,.Down(start)); a.grid_action(1,.Move(stop)); a.grid_action(1,.Up(stop))
+    let rotated = a.location.active()
+    assert rotated.grid().linear && rotated.surface && rotated.grid().yaw > 100.0 && rotated.grid().tilt > 70.0
+    assert rotated.grid().left == slid.grid().left && rotated.bin == selected.bin && a.grid_drag.is_none()
+    a.grid_action(1,.Surface); a.grid_action(1,.Reset)
+    assert a.location.panes.left == pane && a.location.panes.right == pane && a.location.epoch == 90
+}

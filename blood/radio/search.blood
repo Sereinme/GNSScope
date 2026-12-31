@@ -1,0 +1,323 @@
+namespace radio
+
+// Some recorded grids retain individual coordinates around the peak.
+// Keep these exact for readout even when the matrix is downsampled.
+@derive(Eq, std.Json)
+pub struct GridAxes { lags: Vec<f64>, frequencies: Vec<f64>, best: u64 }
+
+@derive(Eq, std.Json)
+pub struct Peak {
+    key: Key, sample: u64, lag: u64 = 0, frequency: f64 = 0.0,
+    ratio: f64 = 0.0, distinct: bool = false, detected: bool = false,
+    secondary: Option<u64> = .None, refined: Option<f64> = .None, cancelled_source: Option<u64> = .None,
+    guided: bool = false,
+    recovered_lag: Option<u64> = .None, recovered_ratio: Option<f64> = .None,
+    // Local power maxima for display. Detection always uses the complete
+    // linear-power row, including the bins below the display resolution.
+    columns: u64 = 0, rows: u64 = 0, first_hz: f64 = 0.0, step: f64 = 0.0,
+    grid: Vec<f64> = [], slice: Vec<f64> = [], period: u64 = 0,
+    axes: Option<GridAxes> = .None, scans: Option<u64> = .None,
+}
+
+// A tracked pilot narrows the admissible data delay and Doppler. Retain
+// the full-row noise estimate and evaluate all relative symbol signs.
+pub fn guided_data(key: Key, data: [IQ], sample: u64, rate: u64, intermediate: f64, hz: f64,
+    origin: f64, threshold: f64, cancel: std.sync.Atomic<bool>) -> Peak {
+    let n = rate/100
+    let count = data.len()/n-1
+    assert key.part == .Cd && count >= 1 && count <= 4
+    let plan = Fourier.new(2*n)
+    let wave = key.wave()
+    let work = Vec.filled(2*n,IQ {})
+    let code = Vec.filled(2*n,IQ {})
+    for i in 0..n { work[i].i = wave[i*wave.len()/n].to_f64() }
+    plan.transform(work,mut code,false)
+    let step = -TAU*(intermediate+hz)/rate.to_f64()
+    let rot = phasor(step)
+    let powers: Vec<Vec<IQ>> = []
+    for j in 0..count {
+        let mixer = phasor(step*(j*n).to_f64())
+        for i in 0..2*n {
+            work[i] = data[j*n+i].mul(mixer)
+            mixer = mixer.mul(rot)
+        }
+        let spectrum = Vec.filled(2*n,IQ {})
+        plan.transform(work,mut spectrum,false)
+        for i in 0..2*n { spectrum[i] = spectrum[i].mul(code[i].conj()) }
+        plan.transform(spectrum,mut work,true)
+        powers.push(work[..n].to_vec())
+    }
+    let period = n.to_f64()*(1.0-hz/1575420000.0)
+    let chip = rate.to_f64()/1023000.0
+    let best = Peak { key, sample, period: n, guided: true, frequency: hz }
+    for mask in 0..(1u64<<(count-1)) {
+        if cancel.load(.Relaxed) { return move best }
+        let sum = 0.0f64
+        let max = 0.0f64
+        let lag = 0u64
+        for k in 0..n {
+            let z = powers[0][k]
+            for j in 1..count {
+                z = if mask&(1u64<<(j-1)) != 0 { z.sub(powers[j][k]) } else { z.add(powers[j][k]) }
+            }
+            let x = z.power()
+            sum += x
+            let d = k.to_f64()-origin
+            if x > max && (d-(d/period).round()*period).abs() < 0.25*chip { max = x; lag = k }
+        }
+        let ratio = max*n.to_f64()/sum.max(1.0)
+        if ratio > best.ratio { best.ratio = ratio; best.lag = lag; best.distinct = true; best.detected = ratio >= threshold }
+    }
+    move best
+}
+
+pub struct Search {
+    rate: u64, period: u64, linear: bool = false, integrations: u64,
+    width: f64, step: f64, threshold: f64, sample: u64 = 0, center: f64 = 0.0,
+    columns: u64 = 128, real_input: bool = false,
+}
+
+// One transform at each fractional Doppler offset, shared by all PRNs.
+// Integer-bin offsets are rotations of the spectrum. Positive Doppler
+// advances the input carrier, and lag is the local code origin in samples.
+pub struct Bank {
+    spec: Search, priv plan: Fourier, priv spectra: Vec<Vec<IQ>>,
+    priv shifts: Vec<u64>, priv indices: Vec<u64>, priv bins: u64,
+    priv offsets: Vec<f64>, priv raw: Vec<IQ>, priv pad: u64,
+}
+
+pub fn Search.prepare<T: Sample>(s: Search, data: [T]) -> Bank {
+    s.prepare_bounded(data,8388608)
+}
+
+@inline priv fn spectrum<T: Sample>(plan: Fourier, input: [T], delta: IQ, mut samples: [IQ], mut out: [IQ]) {
+    let mixer = IQ { i: 1.0 }
+    for k in 0..plan.n {
+        samples[k] = input[k].iq().mul(mixer)
+        mixer = mixer.mul(delta)
+    }
+    plan.transform(samples,mut out,false)
+}
+
+// A non-divisor Doppler step can give each row a different fractional
+// frequency. Cache whole sets up to 128 MiB, then regenerate the remaining
+// spectra from the same bounded acquisition window, in the original order.
+pub fn Search.prepare_bounded<T: Sample>(s: Search, data: [T], capacity: u64) -> Bank {
+    let n = if s.linear { 2*s.period } else { s.period }
+    assert data.len() >= (s.integrations-1)*s.period+n
+    let bins = (s.width/s.step).floor().to_u64()
+    let plan = Fourier.new(n)
+    let shifts: Vec<u64> = []
+    let indices: Vec<u64> = []
+    let offsets: Vec<f64> = []
+    let spectra: Vec<Vec<IQ>> = []
+    let raw: Vec<IQ> = []
+    let unit = s.rate.to_f64() / n.to_f64()
+    // Duplicate only the narrow Doppler sweep at the edges. Every cached
+    // spectrum then yields a contiguous view for a native inverse transform.
+    let extent = (s.width/unit).ceil().to_u64()+1
+    let pad = if plan.native_grid() && extent < n/2 { extent } else { 0u64 }
+    let samples = Vec.filled(n, IQ {})
+    for j in 0..=2*bins {
+        let hz = (j.to_f64()-bins.to_f64())*s.step
+        let integer = (hz/unit+1e-10).floor()
+        shifts.push(integer.rem_euclid(n.to_f64()).to_u64())
+        let offset = hz-integer*unit
+        let idx = 0u64
+        while idx < offsets.len() && (offsets[idx]-offset).abs() > 1e-7 { idx += 1 }
+        indices.push(idx*s.integrations)
+        if idx != offsets.len() { continue }
+        offsets.push(offset)
+        if (idx+1)*s.integrations*(n+2*pad) > capacity {
+            if raw.is_empty() { raw = expand(data[..(s.integrations-1)*s.period+n]) }
+            continue
+        }
+        let phase = -TAU*(s.center+offset)/s.rate.to_f64()
+        let delta = phasor(phase)
+        for t in 0..s.integrations {
+            let out = Vec.filled(n+2*pad, IQ {})
+            spectrum(plan,data[t*s.period..],delta,mut samples,mut out[pad..pad+n])
+            if pad != 0 {
+                out.copy_within(0,n,pad)
+                out.copy_within(n+pad,pad,pad)
+            }
+            spectra.push(move out)
+        }
+    }
+    Bank { spec: s.clone(), plan: move plan, spectra: move spectra, shifts: move shifts, indices: move indices,
+        bins, offsets: move offsets, raw: move raw, pad }
+}
+
+// Each span is contiguous after splitting once at the circular shift. The
+// loop bounds are identical for the input, the replica and the output.
+@inline(always)
+@overflow(wrap)
+priv fn products(input: [IQ], code: [IQ], mut out: [IQ]) {
+    assert out.len() == input.len() && code.len() == input.len()
+    for i in 0..input.len() { out[i] = input[i].mul(code[i]) }
+}
+
+// Power order matters for both the receiver's threshold and equal maxima.
+// A grid bucket spans [ceil(c*N/W), ceil((c+1)*N/W)). Computing its edge
+// once per column avoids dividing at every lag on the diagnostic path.
+@inline
+@overflow(wrap)
+priv fn row_peak(power: [f64], mut grid: [f64]) -> (u64,f64) {
+    let sum = 0.0f64; let peak = 0u64; let maximum = 0.0f64
+    let n = power.len(); let w = grid.len()
+    if w == 0 {
+        for j in 0..n {
+            let v = power[j]
+            sum += v
+            if v > maximum { peak = j; maximum = v }
+        }
+    } else {
+        let j = 0u64
+        for i in 0..w {
+            let end = ((i+1)*n+w-1)/w
+            let local = 0.0f64
+            while j < end {
+                let v = power[j]
+                sum += v
+                if v > maximum { peak = j; maximum = v }
+                if v > local { local = v }
+                j += 1
+            }
+            grid[i] = local
+        }
+    }
+    (peak,sum)
+}
+
+test "bucket maxima use the exact lag partition and preserve the earliest equal peak" {
+    let power = [0.0f64,2.0,9.0,4.0,5.0,9.0,6.0,0.0,0.0,1.0,3.0]
+    for width in 0..=power.len() {
+        let grid = Vec.filled(width,0.0f64); let expected = grid.clone()
+        if width > 0 {
+            for j in 0..power.len() {
+                let i = j*width/power.len()
+                expected[i] = expected[i].max(power[j])
+            }
+        }
+        let (peak,sum) = row_peak(power,mut grid)
+        assert peak == 2 && sum == 39.0 && grid == expected
+    }
+}
+
+pub fn Bank.find(b: Bank, key: Key, cancel: std.sync.Atomic<bool>, plot: bool = true) -> Peak {
+    let n = b.plan.n
+    let period = b.spec.period
+    let wave = key.wave()
+    let work = Vec.filled(n, IQ {})
+    let code = Vec.filled(n, IQ {})
+    let columns = if plot { std.num.min(period,b.spec.columns) } else { 0u64 }
+    let rows = b.indices.len()
+    let best = Peak { key, sample: b.spec.sample, period, rows, columns,
+        first_hz: -b.bins.to_f64()*b.spec.step, step: b.spec.step, grid: Vec.filled(columns*rows, 0.0) }
+    if wave.is_empty() { return move best }
+    for i in 0..period { work[i].i = wave[(i*wave.len())/period].to_f64() }
+    b.plan.transform(work, mut code, false)
+    for z in mut code { z.q = -z.q }
+    let ordered: Vec<IQ> = []
+    if b.pad != 0 && !b.spectra.is_empty() {
+        b.plan.order_code(code,mut work)
+        ordered = std.mem.take(mut work)
+        if !b.raw.is_empty() { work = Vec.filled(n,IQ {}) }
+    }
+    // When every row can use the ordered code, recycle the natural-order
+    // spectrum for the inverse transform. Mixed cache hits need both orders.
+    let result = if !ordered.is_empty() && b.raw.is_empty() { std.mem.take(mut code) } else { Vec.filled(n,IQ {}) }
+    let scratch = Vec.filled(if b.raw.is_empty() { 0u64 } else { n },IQ {})
+    let power = Vec.filled(period, 0.0f64)
+    let row_power = Vec.filled(if b.plan.native_grid() && n == period { n } else { 0u64 },0.0f64)
+    let chip = (period+key.part.chips()-1)/key.part.chips()
+    let strongest = 0.0f64
+    let row_maxima = Vec.with_capacity<f64>(if key.part == .Ca { rows } else { 0u64 })
+    for row in 0..rows {
+        if cancel.load(.Relaxed) { best.detected = false; return move best }
+        let shift = b.shifts[row]
+        for t in 0..b.spec.integrations {
+            let index = b.indices[row]+t
+            if b.pad != 0 && index < b.spectra.len() {
+                let start = (shift+b.pad)%n
+                b.plan.accumulate(b.spectra[index][start..start+n],mut result,mut power,t == 0,ordered)
+                continue
+            }
+            let input = if index < b.spectra.len() { b.spectra[index].view_of() } else {
+                if cancel.load(.Relaxed) { best.detected = false; return move best }
+                let phase = -TAU*(b.spec.center+b.offsets[index/b.spec.integrations])/b.spec.rate.to_f64()
+                spectrum(b.plan,b.raw[t*period..],phasor(phase),mut work,mut scratch)
+                scratch.view_of()
+            }
+            let cut = n-shift
+            products(input[shift..],code[..cut],mut work[..cut])
+            products(input[..shift],code[cut..],mut work[cut..])
+            b.plan.accumulate(work,mut result,mut power,t == 0)
+        }
+        let lag_power = if row_power.is_empty() { power.view_of() } else {
+            b.plan.restore_lags(power,mut row_power)
+            row_power.view_of()
+        }
+        let (peak,sum) = row_peak(lag_power,mut best.grid[row*columns..(row+1)*columns])
+        if key.part == .Ca { row_maxima.push(lag_power[peak]) }
+        if sum <= 0.0 { continue }
+        let ratio = lag_power[peak]*period.to_f64()/sum
+        if key.part == .Ca {
+            if lag_power[peak] <= strongest { continue }
+            strongest = lag_power[peak]
+            let excluded = if period > 5 { 2u64 } else { 0u64 }
+            for j in 0..=2*excluded { sum -= lag_power[(peak+period+j-excluded)%period] }
+            ratio = strongest*(period-2*excluded-1).to_f64()/sum.max(1e-30)
+        } else if ratio <= best.ratio { continue }
+        best.ratio = ratio
+        best.lag = peak
+        best.frequency = best.first_hz + row.to_f64()*b.spec.step
+        best.distinct = true
+        for k in 0..period {
+            let d = if peak >= k { peak-k } else { k-peak }
+            if d >= chip && period-d >= chip && lag_power[k]*2.0 > lag_power[peak] {
+                best.distinct = false
+                break
+            }
+        }
+        best.detected = ratio >= b.spec.threshold && (!b.spec.linear || best.distinct)
+        if columns > 0 {
+            best.slice.clear()
+            let radius = std.num.min(32u64,period/2)
+            for j in 0..=2*radius { best.slice.push(lag_power[(peak+period+j-radius)%period]) }
+        }
+    }
+    // A C/A cross-correlation can carry perfectly valid LNAV from another
+    // satellite. Check both code and Doppler contrast before opening a loop.
+    // Ignore the entire main lobe of the 1 ms coherent integration. Use full
+    // resolution row maxima even when plot storage is disabled.
+    if key.part == .Ca && best.distinct {
+        for row in 0..row_maxima.len() {
+            let frequency = best.first_hz+row.to_f64()*b.spec.step
+            // For I-only samples the conjugate at -IF-f is the same signal.
+            if b.spec.real_input {
+                let sum = frequency+best.frequency+2.0*b.spec.center
+                let rate = b.spec.rate.to_f64()
+                if (sum-(sum/rate).round()*rate).abs() < 1000.0 { continue }
+            }
+            if (frequency-best.frequency).abs() >= 1000.0 && row_maxima[row]*1.5 > strongest {
+                best.distinct = false
+                break
+            }
+        }
+    }
+    if key.part == .Ca { best.detected = best.detected && best.distinct }
+    move best
+}
+
+// The optional PRN mask controls only plot storage. All keys compete at
+// full resolution using exactly the same input spectra.
+pub fn Bank.scan(b: Bank, keys: [Key], parallel: bool, cancel: std.sync.Atomic<bool>,
+    plots: [bool; 64] = [true; 64]) -> Vec<Peak> needs { std.tasks.Tasks } {
+    if parallel && keys.len() > 1 {
+        return std.tasks.par_map(keys) { key => b.find(key,cancel,plots[key.prn]) }
+    }
+    let results: Vec<Peak> = []
+    for key in keys { results.push(b.find(key,cancel,plots[key.prn])) }
+    move results
+}

@@ -1,0 +1,96 @@
+namespace gnsscope
+
+pub struct Catalog { path: str = "", entries: Vec<history.Item> = [], latest: i64 = 0 }
+
+pub fn Desk.browse_rune(mut s: Desk, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { ui.desktop.Host } fails { receiver.Error } {
+    let result = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(s.t("Choose a Rune task library","选择 Rune 任务库")) }) catch {
+        _ => fail .Invalid("Cannot open the file dialog. Use --rune-import."),
+    }
+    if result is .Some(paths) && !paths.is_empty() { s.open_rune(paths[0],tasks,cancel)? }
+}
+
+pub fn Desk.open_rune(mut s: Desk, path: str, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
+    if s.saving { fail .Invalid("Wait for the current operation to finish") }
+    if path == s.store.path || path.is_empty() { fail .Invalid("Select the Rune library") }
+    cancel.store(false,.Release)
+    if tasks.try_send(.Catalog(path.clone())) is .Err(_) { fail .Archive("History worker unavailable") }
+    s.panel = .History; s.saving = true; s.browsing = true; s.error = ""; s.info = ""
+}
+
+pub fn Desk.import_rune(mut s: Desk, id: i64, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if s.saving || s.pending.is_some() { fail .Invalid("Wait for the current operation to finish") }
+    let item = history.find(s.catalog.entries,id)?
+    let r = history.reserve(s.store,item)?
+    cancel.store(false,.Release)
+    if tasks.try_send(.Import(r.clone(),s.catalog.path.clone())) is .Err(_) {
+        history.discard(s.store,r)?; fail .Archive("History worker unavailable")
+    }
+    s.pending = .Some(move r); s.saving = true; s.error = ""; s.info = ""
+}
+
+pub fn Desk.dump_rune(mut s: Desk, id: i64, events: bool, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { ui.desktop.Host } fails { receiver.Error } {
+    if s.saving { fail .Invalid("Wait for the current operation to finish") }
+    let item = history.find(s.catalog.entries,id)?
+    let ext = if events { "csv" } else { "jsonl" }
+    let name = "Rune-${item.id}.$ext"
+    let path = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some(name), allowed_extensions: [ext] }) catch {
+        _ => fail .Invalid("Cannot open the file dialog. Use --rune-export."),
+    }
+    let .Some(file) = path else { return }
+    cancel.store(false,.Release)
+    if tasks.try_send(.Original(s.catalog.path.clone(),id,events,move file)) is .Err(_) { fail .Archive("History worker unavailable") }
+    s.saving = true; s.error = ""; s.info = ""
+}
+
+pub fn history_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let cat = s.catalog
+    v.row("files",ui.Box { gap: 7.0, align: .Center }) { mut v =>
+        let title = std.path.file_name_in(std.path.host_flavor(),cat.path) ?? "rune-runs.sqlite3"
+        cell(mut v,"source",title,.Fill,k.accent,13.0,ui.FACE_MEDIUM)
+        if s.saving { button(mut v,k,"stop",k.t("Cancel operation","取消操作"),.StopExport,.Normal) }
+        else { button(mut v,k,"open",k.t("Choose library…","选择任务库…"),.BrowseRune,.Primary) }
+    }
+    label(mut v,k.t("Read-only · Import creates an independent replay without reading IQ.","只读浏览 · 导入生成独立回放，无需读取 IQ 文件。"),k.muted,12.0)
+    if s.saving {
+        let detail = if s.pending.is_some() { k.t("Checking and copying records…","正在校验并复制历史数据…") }
+            else if s.browsing { k.t("Reading catalog…","正在读取目录…") } else { k.t("Working…","处理中…") }
+        label(mut v,detail,k.accent,12.5)
+    } else if cat.latest > 0 {
+        let id = cat.latest
+        button(mut v,k,"replay",k.t("Open imported run #$id","打开已导入任务 #$id"),.Select(id),.Primary,.Fill)
+    } else if !cat.path.is_empty() && cat.entries.is_empty() { label(mut v,k.t("No saved analyses","没有历史任务"),k.faint,12.0) }
+    for j in 0..cat.entries.len() {
+        let r = cat.entries[j]
+        let id = r.id
+        let tag = r.config.signal_id()
+        let name = std.path.file_name_in(std.path.host_flavor(),r.config.file) ?? "—"
+        v.col("record-$id",ui.Box { gap: 5.0 }) { mut v =>
+            line(mut v,k,"divider")
+            v.row("title",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                label(mut v,"#$id  $tag",k.text,13.0,ui.FACE_SEMIBOLD)
+                cell(mut v,"name",name,.Fill,k.muted,12.0)
+                if r.ready() && !s.saving { button(mut v,k,"copy",k.t("Import","导入"),.ImportRune(id),.Normal) }
+            }
+            if !r.ready() {
+                label(mut v,if r.problem.is_empty() { r.outcome.clone() } else { r.problem.clone() },k.amber,12.0)
+                return
+            }
+            let rate = r.config.rate.to_f64()
+            let duration = if r.samples == 0 { "—" } else { "${fmt(r.samples.to_f64()/rate,3)} s" }
+            v.row("original",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                cell(mut v,"duration","${fmt(rate/1e6,3)} Msps   ·   $duration",.Fill,k.faint,11.5)
+                if !s.saving {
+                    button(mut v,k,"epochs",k.t("Epochs · JSONL","历元 · JSONL"),.DumpRune(id,false),.Quiet,.Hug,24.0,11.5)
+                    if r.config.family == .L5 { button(mut v,k,"events",k.t("Events · CSV","事件 · CSV"),.DumpRune(id,true),.Quiet,.Hug,24.0,11.5) }
+                }
+            }
+            if r.config.family == .L5 {
+                let policy = library.policy(r.config.policy)
+                label(mut v,"$policy   ·   ${k.t("V01 lacks payload checksums.","V01 归档无载荷校验和。")}",k.amber,11.5)
+            }
+        }
+    }
+}

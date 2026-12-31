@@ -1,0 +1,118 @@
+namespace paper
+
+priv fn text<T: std.Json>(val: Option<T>) -> str {
+    if val is .Some(x) { return library.name(x) }
+    ""
+}
+
+priv fn sample_row(d: analysis.Datum, r: receiver.Row, m: analysis.Metric, pref: analysis.Selection) -> Row {
+    let part = r.data.key.part; let segment = r.data.segment
+    if r.pilot is .Some(p) && (p.key.part == .Q5 || r.source == .Some(p.key.part) ||
+        (part == .Cm && m == .Cn0 && pref.locks == .Pilot)) { part = p.key.part; segment = p.segment }
+    let row = Row { sample: d.sample, elapsed_s: d.elapsed, gps: d.gps, x: .Some(d.axis),
+        prn: .Some(r.prn), component: .Some(part), segment: .Some(segment), qualified: .Some(r.status), used: .Some(r.used) }
+    if m == .Cn0 {
+        row.y = analysis.strength(r,pref.locks)
+        if !analysis.locked(r,pref.locks) { row.status = .Unlocked }
+    } else if !d.pvt_due { row.status = .NotSampled }
+    else if r.data.key.part == .Cm && pref.locks != .Data && !analysis.locked(r,pref.locks) { row.status = .Unlocked }
+    else if !r.used { row.status = .NotUsed }
+    else { row.y = r.residual }
+    if row.status == .Observed && row.y.is_none() { row.status = .Missing }
+    row
+}
+
+// Raw observations can greatly outnumber publications. Read them one epoch
+// at a time on the export worker and check that the frozen source still
+// matches. A mismatch aborts the sibling temporary file before publication.
+priv fn visit_inputs(h: Header, store: library.Store, index: u64, data: [analysis.Datum], cancel: std.sync.Atomic<bool>,
+    emit: |Row| -> () fails E) needs { std.sys.Fs } fails { receiver.Error, E } {
+    let .Some(recipe) = h.recipe else { fail .Invalid("Missing plot selection") }
+    let .Some(m) = h.metric else { fail .Invalid("Missing plot metric") }
+    let identity = h.sources[h.curves[index].run]
+    for run in store.runs()? {
+        if run.id != identity.id { continue }
+        if run.phase != .Complete || run.started != identity.started_ns { fail .Archive("The source run changed") }
+        let at = 0u64
+        let digest = store.visit_checked(run,cancel) { e =>
+            if at < data.len() && data[at].sample == e.sample {
+                if inside(.Some(data[at].axis),h.style.horizontal) {
+                    for r in e.rows {
+                        if h.prn.is_some() && h.prn != .Some(r.prn) { continue }
+                        emit(sample_row(data[at],r,m,recipe.selection))?
+                    }
+                }
+                at += 1
+            }
+        }?
+        if at != data.len() || analysis.hex_digest(digest) != identity.records_sha256 {
+            fail .Archive("The source records changed. Recalculate the experiment.")
+        }
+        return
+    }
+    fail .Archive("The source run is no longer available")
+}
+
+priv fn csv_prefix(h: Header, i: u64) -> str {
+    let c = h.curves[i]; let source = h.sources[c.run]
+    let constellation = if source.settings.family == .B1I { "BDS" } else { "GPS" }
+    let origin = match source.declared_origin { .Synthetic => "simulated", .Recorded => "recorded", .Unknown => "file_unverified" }
+    "${source.id},$constellation,${source.settings.signal_id()},$origin,${library.policy(source.settings.policy)},${source.research_only}"
+}
+
+priv fn csv_line(h: Header, i: u64, row: Row, prefix: str) -> str {
+    let c = h.curves[i]
+    let part = if row.component is .Some(v) { library.component(v) } else { "" }
+    let role = if c.input { "input" } else { "trace" }
+    let time = if row.gps is .Some(t) { "${t.week},${t.tow}" } else { "," }
+    let xyz = if row.ecef is .Some(p) { "${p.x},${p.y},${p.z}" } else { ",," }
+    let iq = if row.iq is .Some(z) { "${z.i},${z.q}" } else { "," }
+    let base = if h.recipe is .Some(r) { "${r.selection.base}" } else { "" }
+    let unit = if h.spectrum is .Some(s) { s.unit.clone() } else if h.grid.is_some() { "linear" } else { "" }
+    let dbfs = if unit == "dBFS" { text(row.power) } else { "" }
+    let bounds = if row.column is .Some(x) { "${x.lo},${x.hi}" } else { "," }
+    let band = if row.cell is .Some(y) { "${y.lo},${y.hi}" } else { "," }
+    let scan = if h.grid is .Some(g) && row.power is .Some(power) {
+        let db = if g.peak == 0.0 { "NaN" } else if power == 0.0 { "-Inf" } else { "${10.0*(power.log10()-g.peak.log10())}" }
+        ",${g.index},${row.bin == .Some(g.selected)},${g.ratio},$db"
+    } else { "" }
+    "$prefix,$part,${text(row.prn)},${text(row.segment)},${library.csv_text(c.label)},$role,${h.time_basis},${row.sample},${row.elapsed_s},$time,${text(row.bin)},${text(row.x)},${library.csv_text(h.x_label)},${text(row.y)},${library.csv_text(h.y_label)},$dbfs,${state_token(row.status)},${row.break_before},$xyz,$iq,$base,${text(row.power)},$unit,${text(row.qualified)},${text(row.used)},${text(row.candidate)},$bounds,$band$scan\n"
+}
+
+priv struct Stream {
+    data: std.bytes.Bytes, json: bool, first: bool = true,
+}
+
+priv fn Stream.flush(mut s: Stream, fd: std.os.Fd) needs { std.sys.Fs } fails { receiver.Error } {
+    if !s.data.is_empty() { library.write(fd,s.data.view_of())?; s.data.clear() }
+}
+
+priv fn Stream.add(mut s: Stream, fd: std.os.Fd, h: Header, i: u64, row: Row, prefix: str) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.json {
+        if !s.first { s.data.push_byte(44) }
+        s.data.push_str(std.json.encode(row)); s.first = false
+    } else { s.data.push_str(csv_line(h,i,row,prefix)) }
+    if s.data.len() >= 65536 { s.flush(fd)? }
+}
+
+priv fn write_table(doc: Document, store: library.Store, series: [Vec<analysis.Datum>], fd: std.os.Fd,
+    json: bool, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    let h = doc.head
+    let s = Stream { data: std.bytes.Bytes.with_capacity(70000), json }
+    if json { library.write(fd,"{\"metadata\":${std.json.encode(h)},\"rows\":[")? }
+    else {
+        let scan = if h.grid.is_some() { ",matrix_index,selected,peak_ratio,relative_db" } else { "" }
+        library.write(fd,"run_id,constellation,signal,source_kind,policy,research_only,component,prn,segment,series,role,time_basis,sample,elapsed_s,gps_week,gps_sow,bin,x,x_unit,y,y_unit,power_dbfs,status,break_before,ecef_x_m,ecef_y_m,ecef_z_m,correlator_i,correlator_q,baseline_id,power,power_unit,range_status,used_in_fix,candidate,x_low,x_high,y_low,y_high$scan\n")?
+    }
+    for i in 0..h.curves.len() {
+        let c = h.curves[i]
+        if json { if i > 0 { s.data.push_byte(44) }; s.data.push_byte(91); s.first = true }
+        let prefix = csv_prefix(h,i)
+        if h.metric.is_some() && c.input {
+            visit_inputs(h,store,i,series[c.run],cancel) { row => s.add(fd,h,i,row,prefix)? }?
+        } else { visit(doc,i,series,cancel) { row => s.add(fd,h,i,row,prefix)? }? }
+        if json { s.data.push_byte(93) }
+    }
+    if json { s.data.push_str("]}\n") }
+    s.flush(fd)?
+}

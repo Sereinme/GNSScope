@@ -1,0 +1,137 @@
+namespace gnsscope
+
+@derive(Copy, Eq)
+pub struct ControlReading { prn: u64, epoch: u64, sample: u64, cn0: f64, hz: f64 }
+
+pub struct ControlPicker {
+    run: i64 = 0, row: Option<EventRow> = .None, target: u64 = 0, selected: u64 = 0,
+    first: u64 = 0, last: u64 = 0, choices: Vec<ControlReading> = [],
+}
+
+// Visit each publication at most once in increasing distance from the
+// selected sample, preferring the earlier record when equally far away.
+// Only confirmed channels with both displayed measurements are eligible.
+pub fn controls(marks: [library.Mark], at: u64, first: u64, end: u64, target: u64) -> Vec<ControlReading> {
+    let rows: Vec<ControlReading> = []
+    if end > marks.len() || first >= end || at >= marks.len() || target == 0 || target > 63 { return move rows }
+    let origin = marks[at].sample
+    let seen = 1u64<<target
+    let lo = std.num.max(first,std.num.min(at+1,end)); let hi = lo
+    while lo > first || hi < end {
+        let j = hi
+        if lo > first && (hi == end || origin-marks[lo-1].sample <= marks[hi].sample-origin) { lo -= 1; j = lo }
+        else { hi += 1 }
+        let .Some(items) = marks[j].traces else { continue }
+        let start = rows.len()
+        for t in items {
+            if t.weak || t.prn == 0 || t.prn > 63 || (seen&(1u64<<t.prn)) != 0 || measure(t,.Frequency).is_none() || !t.hz.is_finite() { continue }
+            let .Some(x) = measure(t,.Strength) else { continue }
+            if !x.is_finite() { continue }
+            seen |= 1u64<<t.prn
+            let item = ControlReading { prn: t.prn, epoch: j, sample: marks[j].sample, cn0: x, hz: t.hz }
+            let i = rows.len()
+            while i > start && rows[i-1].prn > item.prn { i -= 1 }
+            rows.insert(i,item) catch { _ => assert false }
+        }
+    }
+    move rows
+}
+
+pub fn Desk.open_controls(mut s: Desk) {
+    let a = s.analysis
+    let .Some(ev) = a.loss else { return }
+    let l = a.location
+    if l.split || l.log || ev.row.epoch != l.epoch || l.event_slot != .Some(ev.row.slot) || l.active().prn != ev.key.prn { return }
+    let (first,end) = a.plot_range(l.side)
+    let choices = controls(a.file.marks,l.epoch,first,end,ev.key.prn)
+    s.controls = ControlPicker { run: s.selected, row: .Some(ev.row), target: ev.key.prn, choices: move choices,
+        first: a.file.marks[first].sample, last: a.file.marks[end-1].sample }
+    s.analysis.playing = false; s.analysis.follow = false; s.analysis.hover = .None; s.panel = .Controls
+}
+
+pub fn ControlPicker.step(mut p: ControlPicker, forward: bool) {
+    let n = p.choices.len()
+    if n > 0 { p.selected = (p.selected+if forward { 1u64 } else { n-1 })%n }
+}
+
+pub fn Desk.compare_satellite(mut s: Desk, i: u64) {
+    let p = s.controls; let l = s.analysis.location
+    if s.panel != .Controls || i >= p.choices.len() || p.run != s.selected || l.split || l.log || l.active().prn != p.target { return }
+    let .Some(ev) = s.analysis.loss else { return }
+    if p.row != .Some(ev.row) || ev.row.epoch != l.epoch || l.event_slot != .Some(ev.row.slot) { return }
+    let other = p.choices[i].prn
+    s.analysis.remember()
+    s.analysis.location.split = true; s.analysis.location.side = 0
+    s.analysis.location.panes.right = Pane { page: .Tracking, prn: other, single: true, window: l.panes.left.window }
+    s.analysis.hover = .None; s.panel = .Closed; s.controls = ControlPicker {}
+}
+
+pub fn control_picker(mut v: ui.View<Msg>, s: Desk, k: Ink, height: f32) {
+    let p = s.controls
+    let n = p.choices.len()
+    let f = s.display_family()
+    let rate = s.rate()
+    let window = "${f.sv(p.target)}    ·    ${fmt(p.first.to_f64()/rate,3)} – ${fmt(p.last.to_f64()/rate,3)} s"
+    label(mut v,window,k.muted,12.5,ui.FACE_MEDIUM)
+    if n == 0 {
+        label(mut v,k.t("No other confirmed channel in this window.","此时间窗内没有其他可用的确认锁定通道。"),k.muted,13.0)
+        return
+    }
+    v.key(.Up,ui.Mods {},.ControlStep(false)); v.key(.Down,ui.Mods {},.ControlStep(true))
+    v.key(.Enter,ui.Mods {},.UseControl(p.selected))
+    v.row("labels",ui.Box { pad: ui.Insets.xy(10.0,0.0), gap: 5.0 }) { mut v =>
+        cell(mut v,"sv","SV",fixed(42.0),k.muted,11.5)
+        table_value(mut v,"sample",k.t("Nearest lock · s","最近锁定 · s"),0.0,k.muted,true)
+        table_value(mut v,"strength","C/N₀ · dB-Hz",113.0,k.muted,true)
+        table_value(mut v,"doppler",k.t("Doppler · Hz","多普勒 · Hz"),112.0,k.muted,true)
+    }
+    let size = ((height-207.0)/34.0).max(1.0).to_u64()
+    let start = std.num.min(std.num.max(n,size)-size,p.selected-std.num.min(p.selected,size/2))
+    v.col("alternatives",ui.Box { gap: 4.0 }) { mut v =>
+        for j in start..std.num.min(start+size,n) {
+            let item = p.choices[j]
+            let active = j == p.selected
+            let style = v.style(ui.Style { bg: .Some(if active { k.active } else { k.bar }), hover_bg: .Some(k.hover), radius: 5.0 })
+            let sv = f.sv(item.prn)
+            let t = fmt(item.sample.to_f64()/rate,3)
+            v.row_ix(j,ui.Box { h: fixed(30.0), style, gap: 5.0, align: .Center, pad: ui.Insets.xy(10.0,0.0) }) { mut v =>
+                cell(mut v,"sv",sv,fixed(42.0),k.series(item.prn),12.5,ui.FACE_SEMIBOLD)
+                table_value(mut v,"sample",t,0.0,if item.epoch == s.analysis.location.epoch { k.text } else { k.amber })
+                table_value(mut v,"strength",fmt(item.cn0,2),113.0,k.text)
+                table_value(mut v,"doppler",fmt(item.hz,2),112.0,k.text)
+            }
+            v.on_click(.UseControl(j)); v.describe_click_label("$sv · $t s")
+        }
+    }
+    let selected = p.selected
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
+        if e.kind is .Wheel { dy, .. } && dy != 0.0 {
+            if (dy > 0.0 && selected+1 == n) || (dy < 0.0 && selected == 0) { return .Take }
+            return .Send(.ControlStep(dy > 0.0))
+        }
+        .Pass
+    }
+    v.row("guide",ui.Box { align: .Center }) { mut v =>
+        label(mut v,k.t("↑ ↓  Select     ↵  Compare     Esc  Cancel","↑ ↓  选择     ↵  对照     Esc  取消"),k.muted,11.5)
+        v.space(); label(mut v,"${p.selected+1} / $n",k.faint,11.5)
+    }
+}
+
+test "control choices are distinct, confirmed, inside the time window and ordered by sample distance" {
+    let t = library.Trace { prn: 9, segment: 1, part: .Ca, weak: false, cn0: 39.1, hz: 0.0, dll: 0.0,
+        pll: -0.02, code: 0.0, lock: 0.91, range: .None, residual: .None, sigma: .None }
+    let marks: Vec<library.Mark> = []
+    for sample in [70u64,80,96,100,101,104,130] { marks.push(library.mark(receiver.Epoch { sample, total: 130 })) }
+    marks[0].traces = .Some([library.Trace { prn: 12, ..t }])
+    marks[1].traces = .Some([library.Trace { prn: 3, ..t }])
+    marks[2].traces = .Some([t])
+    marks[3].traces = .Some([library.Trace { prn: 16, ..t },library.Trace { prn: 6, ..t },library.Trace { prn: 1, ..t },
+        library.Trace { prn: 5, reported: .Some(receiver.Reported { cn0: false }), ..t }, library.Trace { weak: true, ..t }])
+    marks[4].traces = .Some([library.Trace { prn: 3, ..t },library.Trace { prn: 4, hz: std.f64.NAN, ..t }])
+    marks[5].traces = .Some([t]); marks[6].traces = .Some([library.Trace { prn: 7, ..t }])
+    let rows = controls(marks,3,1,6,16)
+    assert rows.len() == 4 && rows[0].prn == 1 && rows[1].prn == 6 && rows[2].prn == 3 && rows[2].sample == 101
+    assert rows[3].prn == 9 && rows[3].sample == 96 && rows[3].hz == 0.0
+    assert controls(marks,3,0,3,16)[0].sample == 96 && controls(marks,3,5,6,16)[0].sample == 104
+    assert controls(marks,3,0,0,16).is_empty() && controls(marks,7,0,6,16).is_empty()
+}

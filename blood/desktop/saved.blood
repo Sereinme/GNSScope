@@ -1,0 +1,161 @@
+namespace gnsscope
+
+@derive(Copy, Eq)
+pub enum SavedItem { Receiver(u64), Layout(u64) }
+
+@derive(Copy, Eq)
+pub enum Revision { Rename, Update, Delete }
+
+// Keep the name being typed for a new entry separate from a rename. A
+// confirmation may only affect the row that opened the editor.
+pub struct SavedChange { item: SavedItem, action: Revision, title: str, source: i64, editing: bool }
+
+pub fn SavedItem.name(item: SavedItem, prefs: Preferences) -> Option<str> {
+    match item {
+        .Receiver(i) => if i < prefs.presets.len() { .Some(prefs.presets[i].title.clone()) } else { .None },
+        .Layout(i) => if i < prefs.layouts.len() { .Some(prefs.layouts[i].title.clone()) } else { .None },
+    }
+}
+
+priv fn Desk.preset_name(s: Desk, text: str) -> str fails { receiver.Error } {
+    if !valid_title(text) { fail .Invalid(s.t("Enter a single-line name of 1–80 characters.","请输入 1 至 80 个字符的单行名称。")) }
+    text.trim()
+}
+
+priv fn Desk.current_preset(s: Desk, title: str) -> library.Preset fails { receiver.Error } {
+    let config = if s.editing { s.draft.config()? } else { s.saved.config()? }
+    config.recording_time = .None
+    library.Preset { title: title.clone(), config: move config }
+}
+
+pub fn Desk.write_items(mut s: Desk, move next: Preferences) needs { std.sys.Fs } fails { receiver.Error } {
+    let before = std.mem.replace(mut s.prefs,move next)
+    s.persist() catch { e => { s.prefs = move before; fail move e } }
+}
+
+pub fn Desk.save_item(mut s: Desk, layout: bool) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.panel == .Manage { return }
+    let title = s.preset_name(s.entry)?
+    let next = s.prefs.clone()
+    if layout { next.layouts.push(s.current_layout(title)) }
+    else { next.presets.push(s.current_preset(title)?) }
+    s.write_items(move next)?
+    s.entry = ""
+}
+
+pub fn Desk.manage(mut s: Desk, item: SavedItem, action: Revision) fails { receiver.Error } {
+    if s.panel != .Presets { return }
+    if s.saving { fail .Invalid(s.t("Wait for the current operation to finish.","请等待当前操作完成。")) }
+    let .Some(title) = item.name(s.prefs) else { return }
+    s.group = title.clone()
+    s.change = .Some(SavedChange { item, action, title, source: s.selected, editing: s.editing })
+    s.panel = .Manage; s.analysis.playing = false; s.analysis.follow = false
+}
+
+pub fn Desk.close_change(mut s: Desk) {
+    s.group = ""; s.change = .None; s.panel = .Presets
+}
+
+pub fn Desk.confirm_saved(mut s: Desk, item: SavedItem, action: Revision) needs { std.sys.Fs } fails { receiver.Error } {
+    let .Some(change) = s.change else { return }
+    if s.panel != .Manage || item != change.item || action != change.action { return }
+    let .Some(name) = item.name(s.prefs) else { return }
+    if name != change.title || (action == .Update && (s.selected != change.source || s.editing != change.editing)) {
+        fail .Invalid(s.t("The selection changed. Open the item again.","所选项目已变化，请重新打开。"))
+    }
+    let next = s.prefs.clone()
+    match item {
+        .Receiver(j) => match action {
+            .Rename => next.presets[j].title = s.preset_name(s.group)?,
+            .Update => next.presets[j] = s.current_preset(name)?,
+            .Delete => { let _ = next.presets.remove(j) catch { _ => return } },
+        },
+        .Layout(j) => match action {
+            .Rename => next.layouts[j].title = s.preset_name(s.group)?,
+            .Update => next.layouts[j] = s.current_layout(name),
+            .Delete => { let _ = next.layouts.remove(j) catch { _ => return } },
+        },
+    }
+    s.write_items(move next)?
+    s.close_change()
+}
+
+priv fn saved_row(mut v: ui.View<Msg>, k: Ink, key: str, item: SavedItem, title: str) {
+    v.row(key,ui.Box { gap: 4.0, align: .Center, h: fixed(30.0) }) { mut v =>
+        let load = match item { .Receiver(i) => Msg.LoadPreset(i), .Layout(i) => Msg.LoadLayout(i) }
+        let style = v.style(ui.Style { bg: .Some(k.field), hover_bg: .Some(k.hover), radius: 5.0, pad: ui.Insets.xy(8.0,6.0),
+            clip_children: true, font: font(12.0,ui.FACE_MEDIUM), color: .Some(k.text), text_align: .Some(.Left) })
+        v.button_box("load",title,.Fill,fixed(28.0),style,move load)
+        v.describe_label(k.t("Use $title","应用 $title"))
+        button(mut v,k,"rename",k.t("Rename","改名"),.Manage(item,.Rename),.Normal)
+        button(mut v,k,"update",k.t("Update","更新"),.Manage(item,.Update),.Normal)
+        button(mut v,k,"delete",k.t("Delete","删除"),.Manage(item,.Delete))
+    }
+}
+
+pub fn saved_items(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let spec = field_style(mut v,k)
+    label(mut v,k.t("In this library","本地任务库"),k.muted,12.0,ui.FACE_MEDIUM)
+    v.field("title",k.t("Name for a new preset or layout","新预设或布局的名称"),s.entry,spec) { move name => .Entry(move name) }
+    v.row("create",ui.Box { gap: 7.0 }) { mut v =>
+        button(mut v,k,"store",k.t("Save receiver settings","保存接收机参数"),.SavePreset,.Primary,.Fill)
+        button(mut v,k,"layout",k.t("Save workspace layout","保存工作区布局"),.SaveLayout,.Normal,.Fill)
+    }
+    if !s.prefs.layouts.is_empty() {
+        label(mut v,k.t("Workspace layouts","工作区布局"),k.muted,12.0,ui.FACE_MEDIUM)
+        for j in 0..s.prefs.layouts.len() {
+            let p = s.prefs.layouts[j]
+            let suffix = if p.focus == .Some(true) { k.t("   ·   Focus","   ·   专注") } else { "" }
+            saved_row(mut v,k,"layout-$j",.Layout(j),"${p.title}$suffix")
+        }
+    }
+    if !s.prefs.presets.is_empty() {
+        label(mut v,k.t("Receiver presets","接收机预设"),k.muted,12.0,ui.FACE_MEDIUM)
+        for j in 0..s.prefs.presets.len() {
+            let p = s.prefs.presets[j]
+            saved_row(mut v,k,"cfg-$j",.Receiver(j),"${p.title}   ·   ${short_signal(p.config)}")
+        }
+    }
+}
+
+pub fn edit_saved(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let .Some(change) = s.change else { return }
+    let item = change.item; let action = change.action
+    let layout = item is .Layout(_)
+    let what = if layout { k.t("Workspace layout","工作区布局") } else { k.t("Receiver preset","接收机预设") }
+    cell(mut v,"item","$what    ·    ${change.title}",.Fill,k.text,13.0,ui.FACE_MEDIUM)
+    if action == .Rename {
+        let spec = field_style(mut v,k)
+        v.field("rename",k.t("New name","新名称"),s.group,spec) { move x => .Group(move x) }
+        v.on_key(.Enter,ui.Mods {},.ConfirmSaved(item,action))
+    } else if action == .Update {
+        let source = if s.editing { k.t("the draft","草稿") } else if s.selected == library.PREVIEW { k.t("the simulated preview","仿真预览") }
+            else { k.t("run #${s.selected}","任务 #${s.selected}") }
+        let text = if layout { k.t("Replace this layout with the current workspace?","用当前工作区替换此布局？") }
+            else { k.t("Replace these settings with those from $source?","使用$source 的参数替换此预设？") }
+        label(mut v,text,k.muted,13.0)
+    } else {
+        let text = if layout { k.t("Delete this layout? The open workspace will stay as it is.","删除此布局？当前工作区将保持不变。") }
+            else { k.t("Delete this preset? Drafts and completed runs will be kept.","删除此预设？保留草稿和已完成的任务。") }
+        label(mut v,text,k.muted,13.0)
+    }
+    v.row("options",ui.Box { gap: 8.0 }) { mut v =>
+        let text = match action { .Rename => k.t("Rename","改名"), .Update => k.t("Update","更新"), .Delete => k.t("Delete","删除") }
+        button(mut v,k,"cancel",k.t("Cancel","取消"),.KeepSaved,.Normal,.Fill)
+        button(mut v,k,"confirm",text,.ConfirmSaved(item,action),if action == .Delete { .Danger } else { .Primary },.Fill)
+    }
+}
+
+test "older layouts restore ordinary sidebars and do not bind measurements to a different recording" {
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {}, selected: 12 }
+    s.analysis.location.panes.left = Pane { page: .Tracking, prn: 16, single: true, a: .Some(2), b: .Some(9),
+        window: .Some(PlotWindow { first: 2, end: 10 }), vertical: .Some(Vertical { metric: .Strength, bounds: analysis.Bounds { lo: 20.0, hi: 50.0 } }) }
+    let saved = s.current_layout("Review")
+    let json = std.json.encode(saved)
+    assert !json.contains("focus") && saved.source == .Some(12)
+    let loaded = std.json.decode<Layout>(json) catch { _ => { assert false; return } }
+    assert loaded == saved && loaded.focus.is_none()
+    let other = loaded.panes.left.for_run()
+    assert other == Pane { page: .Tracking, prn: 16, single: true }
+    assert !Pane { frequency_zoom: 0 }.valid() && !Pane { prn: 64 }.valid()
+}

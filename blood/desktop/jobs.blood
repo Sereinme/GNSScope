@@ -1,0 +1,114 @@
+namespace gnsscope
+
+// Derived evidence is reproducible from a checked archive. Keep the original
+// stamp next to its classification, including the Rune text when available.
+@derive(std.Json)
+priv struct AuditEvent {
+    run: i64, simulated: bool, family: radio.Family, rate: u64, ordinal: u64,
+    stamp: library.Stamp, event: Logged,
+    @std.Json(omit_empty) evidence: Option<LossEvidence> = .None,
+}
+
+pub fn jobs(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { receiver.Error, std.sys.IoError } {
+    if a.len() < 2 { fail .Invalid("Expected a task library path") }
+    // Validate arity before taking the lease. A typo must not drain the
+    // queue, cancel a run or classify a stale job as interrupted.
+    let cmd = a[0].clone()
+    let valid = match cmd {
+        "--jobs" | "--batch" => a.len() == 2,
+        "--run" | "--queue" => a.len() >= 4,
+        "--replay" => a.len() == 3 || a.len() == 4,
+        "--incidents" => a.len() == 3 || (a.len() == 4 && a[3] == "--evidence"),
+        "--export" => a.len() == 5,
+        _ => a.len() == 3,
+    }
+    if !valid { fail .Invalid("Incorrect arguments for $cmd. See --help") }
+    let input: Option<receiver.Config> = if cmd is "--queue" | "--run" { .Some(options(a[1..])?) } else { .None }
+    let id = 0i64
+    if input.is_none() && a.len() > 2 {
+        id = std.num.parse_i64(a[2]) ?? 0
+        if id <= 0 { fail .Invalid("Expected a positive run ID") }
+        if !(std.sys.Fs.exists(a[1]) ?? false) { fail .Invalid("Select an existing Blood task library") }
+    }
+    let store = library.Store { path: a[1].clone() }
+    let inspect = cmd is "--verify" | "--replay" | "--incidents" | "--export"
+    let lease = store.start(if inspect { library.Access.Inspect } else { .Manage })?
+    defer lease.release()
+    if input is .Some(config) {
+        let item = store.enqueue(config)?
+        if cmd == "--queue" { std.sys.Stdio.write_out("${std.json.encode(item)}\n")?; return }
+    }
+    let runs = store.runs()?
+    if cmd == "--jobs" { std.sys.Stdio.write_out("${std.json.encode(runs)}\n")?; return }
+    if cmd == "--batch" || cmd == "--run" {
+        let control = library.Controls.new()
+        let failed = false
+        while library.front(runs) is .Some(i) {
+            store.transition(mut runs[i],.Running,library.Summary {})?
+            let result = library.execute(store,runs[i],control) { move notice => let _ = move notice }
+            store.transition(mut runs[i],result.state,result.summary)?
+            std.sys.Stdio.write_out("${std.json.encode(runs[i])}\n")?
+            if result.state != .Complete { failed = true }
+        }
+        if failed { fail .Archive("One or more receiver jobs failed") }
+        return
+    }
+    for i in 0..runs.len() {
+        if runs[i].id != id { continue }
+        if cmd == "--first" { store.promote(id,runs)?; return }
+        if cmd == "--cancel" { store.transition(mut runs[i],.Cancelled,library.Summary {})?; return }
+        if cmd == "--delete" {
+            let plan = store.inspect_removal(runs[i],std.sync.Atomic.new(false))?
+            let path = delete_record(store,plan)?
+            if !path.is_empty() { std.sys.Stdio.eprintln("Deleted run #$id. Check remaining archive files at $path") }
+            std.sys.Stdio.write_out("Deleted #$id\n")?
+            return
+        }
+        if cmd == "--export" {
+            for table in [library.Table.Observations,.Solutions,.Frames,.Events,.Symbols,.Acquisition,.Jsonl] {
+                if a[3] != table.name() { continue }
+                library.export_run(store,runs[i],table,a[4],std.sync.Atomic.new(false))?
+                return
+            }
+            fail .Invalid("Unknown export format")
+        }
+        if cmd == "--verify" && runs[i].phase == .Complete {
+            let _ = store.visit_checked(runs[i],std.sync.Atomic.new(false)) { e => let _ = e.sample }?
+            std.sys.Stdio.write_out("Verified ${runs[i].summary.epochs} epochs\n")?
+            return
+        }
+        let replay = store.replay(runs[i])?
+        if cmd == "--incidents" {
+            if runs[i].phase != .Complete { fail .Invalid("Select a completed run") }
+            replay.verify()?
+            let log = EventIndex {}
+            log.extend(replay.marks)
+            for n in 0..log.entries.len() {
+                let event = log.entries[n]
+                let .Some(stamps) = replay.marks[event.row.epoch].stamps else { fail .Archive("Missing event") }
+                let row = AuditEvent { run: id, simulated: runs[i].simulated(), family: runs[i].config.family,
+                    rate: runs[i].config.rate, ordinal: n, stamp: stamps[event.row.slot].clone(), event }
+                if a.len() == 4 && event.kind is .Loss | .Rejected {
+                    row.evidence = loss_evidence(replay,log,replay.load(event.row.epoch)?,event)?
+                }
+                std.sys.Stdio.write_out("${std.json.encode(row)}\n")?
+            }
+            return
+        }
+        if cmd == "--verify" {
+            replay.verify()?
+            std.sys.Stdio.write_out("Verified ${replay.marks.len()} epochs\n")?
+            return
+        }
+        if a.len() > 3 {
+            let sample = std.num.parse_u64(a[3]) catch { _ => fail .Invalid("Expected sample number") }
+            std.sys.Stdio.write_out("${std.json.encode(replay.load(replay.nearest(sample))?)}\n")?
+            return
+        }
+        let fd = replay.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        for m in replay.marks { std.sys.Stdio.write_out("${std.json.encode(m.read(fd)?)}\n")? }
+        return
+    }
+    fail .Invalid("Unknown run $id")
+}

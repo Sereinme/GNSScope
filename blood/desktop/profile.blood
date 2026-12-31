@@ -1,0 +1,329 @@
+namespace gnsscope
+
+// Keep a delay, never a measurement, across replay steps. Each component
+// reads only its own current grid and starts at prompt on a different grid.
+@derive(Copy, Eq, std.Json)
+pub struct DelayCursor { key: radio.Key, chip: f64 }
+
+@derive(Copy, Eq, std.Json)
+pub struct ProfileView {
+    iq: bool = false, ideal: bool = false, selected: Option<radio.Key> = .None,
+    data: Option<DelayCursor> = .None, pilot: Option<DelayCursor> = .None,
+    @std.Json(omit_empty) raw: Option<bool> = .None,
+    @std.Json(omit_empty) plot: Option<ChannelPlot> = .None,
+}
+
+@derive(Copy, Eq)
+pub enum ProfileAction { Ideal, IQ, Raw, Plot(ChannelPlot), Branch(radio.Key), Centre(radio.Key), Figure(radio.Key,paper.Plot) }
+
+pub fn is_pilot(key: radio.Key) -> bool { key.part is .Cp | .Cl | .Q5 }
+
+pub fn Pane.raw_channels(p: Pane) -> bool {
+    p.page == .Tracking && p.profile is .Some(state) && state.raw == .Some(true)
+}
+
+// Only the current channel inspector can opt into unconfirmed readings.
+// The trace index, observation counts and lock decisions remain unchanged.
+pub fn Pane.can_inspect(p: Pane, c: receiver.Component) -> bool { c.state == .Locked || p.raw_channels() }
+
+pub fn raw_switch(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, short: bool) {
+    let raw = p.raw_channels()
+    let title = if short { k.t("Raw","原始") } else { k.t("Raw channels","原始通道") }
+    button(mut v,k,"raw",title,.Profile(side,.Raw),if raw { .Primary } else { .Normal },.Hug,26.0,11.5)
+    v.describe_switch(raw)
+    hint(mut v,k.t("Show unconfirmed readings, arms and I/Q    R\nLoop histories and SQM keep their lock filters.",
+        "显示未确认通道读数、相关臂和 I/Q    R\n环路曲线和 SQM 仍按锁定状态筛选。"))
+}
+
+pub fn profile_branch(r: receiver.Row, selected: Option<radio.Key>) -> paper.Branch {
+    // Only CM stores a delay grid. The CL arm-history choice remains
+    // available when returning to E/P/L, SQM or I/Q.
+    if r.data.key.part == .Cm { return .Data }
+    if selected is .Some(key) && key.prn == r.prn {
+        if key == r.data.key { return .Data }
+        if r.pilot is .Some(p) && key == p.key { return .Pilot }
+    }
+    if r.pilot is .Some(p) && (p.key.part == .Q5 || (r.data.profile.is_empty() && !p.profile.is_empty())) { return .Pilot }
+    .Automatic
+}
+
+test "a CL history selection cannot redirect the CM profile export" {
+    let cm = radio.Key { prn: 3, part: .Cm }; let cl = radio.Key { prn: 3, part: .Cl }
+    let row = receiver.Row { prn: 3, data: receiver.Component { key: cm }, pilot: .Some(receiver.Component { key: cl }) }
+    assert profile_branch(row,.Some(cl)) == .Data
+    assert Pane { prn: 3, profile: .Some(ProfileView { selected: .Some(cl) }) }.channel_key(receiver.Epoch { sample: 1, total: 1 },.L2C,false) == cl
+}
+
+priv fn DelayCursor.index(pick: DelayCursor, key: radio.Key, g: analysis.ProfileGrid) -> Option<u64> {
+    if key != pick.key || !pick.chip.is_finite() || pick.chip.abs() > g.chip(g.count-1) { return .None }
+    let i = (pick.chip/g.step+(g.count/2).to_f64()).round().to_u64()
+    if i < g.count && (g.chip(i)-pick.chip).abs() < 1e-9 { .Some(i) } else { .None }
+}
+
+pub fn Analysis.select_delay(mut a: Analysis, side: u64, pick: DelayCursor) {
+    let p = a.location.panes.at(side)
+    if p.page != .Tracking || focused(a.current,p) != pick.key.prn { return }
+    let state = p.profile ?? ProfileView {}
+    if is_pilot(pick.key) { state.pilot = .Some(pick) } else { state.data = .Some(pick) }
+    state.selected = .Some(pick.key); p.profile = .Some(state)
+    a.location.panes.set(side,p); a.location.side = side; a.hover = .None
+}
+
+pub fn Desk.profile_action(mut s: Desk, side: u64, action: ProfileAction) fails { receiver.Error } {
+    let p = s.analysis.location.panes.at(side)
+    if side > 1 || (side == 1 && !s.analysis.location.split) || p.page != .Tracking { return }
+    let state = p.profile ?? ProfileView {}
+    match action {
+        .Centre(key) => { s.analysis.select_delay(side,DelayCursor { key, chip: 0.0 }); return },
+        .IQ => state.iq = !state.iq, .Ideal => state.ideal = !state.ideal,
+        .Raw => state.raw = if p.raw_channels() { .None } else { .Some(true) },
+        .Plot(plot) => {
+            state.plot = if plot == .Delay { .None } else { .Some(plot) }
+            p.metric = .Profile
+            if p.prn == 0 { p.prn = focused(s.analysis.current,p) }
+            s.analysis.box_side = .None; s.analysis.brush = .None; s.analysis.armed = .None
+        },
+        .Branch(key) => {
+            if !key.valid() || focused(s.analysis.current,p) != key.prn { return }
+            state.selected = .Some(key)
+        },
+        .Figure(key,plot) => {
+            if focused(s.analysis.current,p) != key.prn { fail .Invalid(s.t("Satellite selection changed","所选卫星已变更")) }
+            if plot.snapshot() {
+                let .Some(i) = s.analysis.current.row(key.prn) else { fail .Invalid("The channel is no longer available") }
+                let r = s.analysis.current.rows[i]
+                let valid = if r.data.key == key { p.can_inspect(r.data) } else { r.pilot is .Some(c) && c.key == key && p.can_inspect(c) }
+                if !valid { fail .Invalid(s.t("Select a locked channel or enable raw channels.","请选择锁定通道，或开启原始通道。")) }
+            } else {
+                let .Some(idx) = s.index(s.selected) else { return }
+                let cfg = s.runs[idx].config
+                if p.chart() != .Profile || plot != p.channel_plot().figure() || p.channel_key(s.analysis.current,cfg.family,cfg.preview) != key { return }
+            }
+            s.analysis.location.side = side
+            s.open_figure()?
+            s.figure.plot = plot
+            s.figure.branch = if is_pilot(key) { .Pilot } else { .Data }
+            s.figure.raw = p.raw_channels() && plot != .Sqm
+            s.figure.limits(.None,.None)
+            return
+        },
+    }
+    p.profile = .Some(state); s.analysis.location.side = side
+    s.analysis.location.panes.set(side,p); s.analysis.hover = .None
+}
+
+priv fn ProfileView.at(state: ProfileView, key: radio.Key, g: analysis.ProfileGrid, side: u64, hover: Option<Hover>) -> u64 {
+    if hover is .Some(h) && h.side == side && h.delay is .Some(hit) && hit.index(key,g) is .Some(j) { return j }
+    let cursor = if is_pilot(key) { state.pilot } else { state.data }
+    if cursor is .Some(pick) && pick.index(key,g) is .Some(i) { return i }
+    g.count/2
+}
+
+priv fn hit_delay(g: analysis.ProfileGrid, ax: Axes, x: f32) -> u64 {
+    let t = ((x-ax.inset)/(ax.w-ax.inset-3.0).max(1.0)).clamp(0.0,1.0)
+    (t.to_f64()*(g.count-1).to_f64()).round().to_u64()
+}
+
+priv fn ideal_peak(mut v: ui.View<Msg>, k: Ink, ax: Axes) {
+    let mesh: Vec<ui.engine.TriInst> = []
+    let x = ax.inset
+    while x < ax.w-3.0 {
+        let end = (x+5.0).min(ax.w-3.0)
+        let d = ax.start+(ax.end-ax.start)*((x-ax.inset)/(ax.w-ax.inset-3.0)).to_f64()
+        let next = ax.start+(ax.end-ax.start)*((end-ax.inset)/(ax.w-ax.inset-3.0)).to_f64()
+        edge(mut mesh,x,ax.y((1.0-d.abs()).max(0.0)),end,ax.y((1.0-next.abs()).max(0.0)),k.muted,1.3)
+        x += 9.0
+    }
+    v.tris(mesh)
+}
+
+// Q5 accumulates arms over NH20 but measures its profile on one primary
+// code period. Only overlay arms from a matching integration window.
+priv fn overlays(c: receiver.Component, grid: analysis.ProfileGrid) -> Option<receiver.Reading> {
+    if !grid.complex || grid.peak == 0.0 || c.key.part is .Q5 | .Cl { return .None }
+    let .Some(d) = analysis.arms(c) else { return .None }
+    if (d.prompt.norm()-c.profile[grid.count/2].norm()).abs() > 1e-5*grid.peak { return .None }
+    .Some(d)
+}
+
+priv fn draw_arms(mut v: ui.View<Msg>, k: Ink, ax: Axes, g: analysis.ProfileGrid, d: receiver.Reading, spacing: f64) {
+    for (name,chip,value) in [("E",-spacing,d.early),("P",0.0,d.prompt),("L",spacing,d.late)] {
+        if chip < ax.start || chip > ax.end { continue }
+        let x = ax.x(chip); let y = ax.y(g.relative(value.norm()))
+        let color = if chip == 0.0 { k.accent } else { k.amber }
+        bar(mut v,x-4.0,y-4.0,8.0,8.0,color,if chip == 0.0 { 4.0 } else { 1.5 })
+        text_at(mut v,name,(x-8.0).clamp(ax.inset,ax.w-16.0),if y < 23.0 { y+5.0 } else { y-20.0 },16.0,color,11.0,.Center)
+    }
+}
+
+pub fn profile_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, c: receiver.Component, side: u64, w: f32) {
+    let p = a.location.panes.at(side)
+    let state = p.profile ?? ProfileView {}
+    let expanded = p.metric == .Profile
+    let imported = run.summary.history.is_some()
+    let key = c.key
+    let channel = "${run.config.family.sv(key.prn)}   ${library.component(key.part)}"
+    if !p.can_inspect(c) {
+        if expanded {
+            heading(mut v,k,channel,state_name(k,c.state))
+            no_data(mut v,k,"unconfirmed",if c.profile.is_empty() { k.t("No profile at this epoch","本历元没有相关剖面") }
+                else { k.t("Enable raw channels to see the stored profile","开启原始通道可查看已保存的剖面") },52.0)
+        }
+        return
+    }
+    let .Some(g) = analysis.profile_grid(c,imported) else {
+        if expanded && key.part != .Cl {
+            heading(mut v,k,channel,state_name(k,c.state))
+            no_data(mut v,k,"no-profile",if run.config.profile { k.t("No profile at this epoch","本历元没有相关剖面") }
+                else { k.t("Enable correlation profiles in a new run","可在新任务中开启相关剖面") },52.0)
+        }
+        return
+    }
+    let iq = state.iq && g.complex
+    let at = state.at(key,g,side,a.hover)
+    let z = c.profile[at]
+    let taps = overlays(c,g)
+    let spacing = analysis.arm_spacing(run.config,key.part,imported)
+    let top = 1.0f64
+    if taps is .Some(d) && spacing <= g.chip(g.count-1) { top = top.max(g.relative(d.early.norm().max(d.late.norm()))) }
+    let height = (v.height()-396.0-(if a.location.split { 27.0f32 } else { 0.0f32 })).clamp(94.0,216.0)
+    let ax = Axes { w, h: if expanded { height } else { 141.0 }, start: g.chip(0), end: g.chip(g.count-1),
+        lo: if iq { -1.0 } else { 0.0 }, hi: top, digits: 2, x_digits: 2, inset: 43.0 }
+    v.row("profile-tools",ui.Box { gap: 4.0, h: fixed(26.0), align: .Center }) { mut v =>
+        let caption = if expanded { channel.clone() } else if w < 395.0 { k.t("Profile","剖面") } else { k.t("Correlation profile","相关剖面") }
+        label(mut v,caption,k.text,13.0,ui.FACE_SEMIBOLD)
+        if expanded && w >= 315.0 { label(mut v,state_name(k,c.state),if c.state == .Locked { k.muted } else { k.amber },11.5) }
+        if w >= 520.0 { label(mut v,"${g.count} ${k.t("points","点")}  ·  Δ ${fmt(g.step,3)} chip",k.faint,11.0) }
+        v.space()
+        if key.part == .Ca { button(mut v,k,"ideal",k.t("Ideal","理想峰"),.Profile(side,.Ideal),chosen(state.ideal),.Hug,25.0) }
+        if g.complex { button(mut v,k,"iq","I/Q",.Profile(side,.IQ),chosen(iq),.Hug,25.0) }
+        button(mut v,k,"centre","0",.Profile(side,.Centre(key)),.Normal,fixed(25.0),25.0)
+        v.describe_label(k.t("Return to prompt","回到即时码相位"))
+        if run.archived() {
+            button(mut v,k,"figure",k.t("Figure","制图"),.Profile(side,.Figure(key,.Profile)),.Normal,.Hug,25.0)
+        }
+    }
+    v.col("profile",ui.Box { w: fixed(w), h: fixed(ax.h) }) { mut v =>
+        ax.background(mut v,k)
+        if state.ideal && key.part == .Ca { ideal_peak(mut v,k,ax) }
+        ax.marker(mut v,0.0,k.faint)
+        ax.marker(mut v,g.chip(at),k.text.with_alpha(0.75),1.2)
+        let mag = Polyline { color: k.accent, width: 1.8 }
+        let i_line = Polyline { color: k.sky, width: 1.3 }
+        let q_line = Polyline { color: k.red, width: 1.3 }
+        for j in 0..g.count {
+            let x = ax.x(g.chip(j)); let vj = c.profile[j]
+            let y = ax.y(g.relative(vj.norm()))
+            mag.add(x,y)
+            if iq { i_line.add(x,ax.y(g.relative(vj.i))); q_line.add(x,ax.y(g.relative(vj.q))) }
+            if j == at { bar(mut v,x-3.5,y-3.5,7.0,7.0,k.text,3.5) }
+            else if expanded { bar(mut v,x-1.6,y-1.6,3.2,3.2,k.accent,1.6) }
+        }
+        mag.finish(mut v)
+        if iq { i_line.finish(mut v); q_line.finish(mut v) }
+        if taps is .Some(d) { draw_arms(mut v,k,ax,g,d,spacing) }
+    }
+    v.on_input { move e =>
+        if e.kind is .Leave | .Cancel { return .Send(.Leave) }
+        let click = e.kind is .Down { button: .Left, .. }
+        if !click && !(e.kind is .Move) { return .Pass }
+        if e.x < ax.inset || e.y > ax.h-22.0 { return .Send(.Leave) }
+        let pick = DelayCursor { key, chip: g.chip(hit_delay(g,ax,e.x)) }
+        .Send(.Point(Hover { kind: .Profile, side, x: e.x, y: e.y, delay: .Some(pick) },click))
+    }
+    v.describe_label(k.t("Normalized correlation by code delay. Click a sample to retain its delay.","归一化相关幅度与码延迟。单击采样点保留延迟。"))
+    v.row("profile-readout",ui.Box { h: fixed(20.0), align: .Center, gap: 6.0 }) { mut v =>
+        label(mut v,"${fmt(g.chip(at),4)} chip",k.text,12.0,ui.FACE_MEDIUM)
+        v.space()
+        if w >= 420.0 && taps.is_some() && c.state == .Locked {
+            let q = analysis.quality(c,imported)
+            label(mut v,"Δ ratio  ${opt(q.delta_ratio,5)}",if q.delta_ratio.is_some() { k.amber } else { k.faint },11.5)
+            v.space()
+        }
+        label(mut v,"${k.t("Normalized","归一化")}  ${fmt(g.relative(z.norm()),5)}",k.accent,12.0,ui.FACE_MEDIUM)
+    }
+    if g.complex {
+        pair(mut v,k,"|R|  ·  ${key.part.ms()} ms",fmt(z.norm(),4))
+        if expanded || iq {
+            v.row("complex",ui.Box { gap: 6.0, h: fixed(20.0), align: .Center }) { mut v =>
+                cell(mut v,"i","I  ${fmt(z.i,4)}",.Fill,k.sky,12.0,ui.FACE_MEDIUM)
+                cell(mut v,"q","Q  ${fmt(z.q,4)}",.Fill,k.red,12.0,ui.FACE_MEDIUM,.Right)
+            }
+        }
+    } else { label(mut v,k.t("Magnitude only · no signed I/Q","仅有归一化幅度 · 无带符号的 I/Q"),k.faint,11.5) }
+    if key.part == .Q5 && analysis.arms(c).is_some() { label(mut v,k.t("E / P / L integrated over 20 ms","早 / 即时 / 迟支路积分 20 ms"),k.muted,11.5) }
+}
+
+test "raw channels are opt-in per pane and never admit a trial into SQM or tracking" {
+    let d = receiver.Reading { origin: 0.0, end: 1, cn0: 19.0, hz: 0.0, phase: 0.0, error: 0.23, pll: 0.1,
+        code: 0.0, lock: 0.1, power: 1.0, early: radio.IQ { i: -3.0 }, prompt: radio.IQ { i: 2.0 }, late: radio.IQ { i: 1.0 } }
+    let c = receiver.Component { key: radio.Key { part: .Ca, prn: 16 }, state: .Trial, reading: .Some(d) }
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {} }
+    s.analysis.location.split = true; s.analysis.location.panes.left.page = .Tracking
+    s.analysis.current.rows.push(receiver.Row { prn: 16, data: c.clone() })
+    let m = library.mark(s.analysis.current)
+    assert !s.analysis.location.active().can_inspect(c) && m.trace(16).is_none()
+    s.profile_action(1,.Raw)?
+    let p = s.analysis.location.active()
+    assert s.analysis.location.side == 1 && p.can_inspect(c) && !s.analysis.location.panes.left.can_inspect(c)
+    assert analysis.arms(c).is_some() && analysis.quality(c,false) == analysis.Quality {} && !p.for_run().raw_channels()
+    assert !Pane { page: .Observations, ..p }.raw_channels() && library.mark(s.analysis.current) == m
+    assert std.json.decode<Pane>(std.json.encode(p))? == p
+    s.profile_action(1,.Raw)?
+    assert !s.analysis.location.active().can_inspect(c)
+    c.state = .Locked; assert s.analysis.location.active().can_inspect(c) && analysis.quality(c,false).delta_ratio == .Some(1.0)
+}
+
+priv fn profile_card(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, c: receiver.Component, side: u64, w: f32) {
+    v.col(library.component(c.key.part),ui.Box { w: fixed(w), gap: 6.0 }) { mut v =>
+        profile_view(mut v,k,a,run,c,side,w)
+    }
+}
+
+pub fn profiles(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, row: receiver.Row, side: u64, w: f32) {
+    v.col("profiles",ui.Box { gap: 8.0 }) { mut v =>
+        if row.pilot is .Some(pilot) && pilot.key.part == .Q5 {
+            profile_card(mut v,k,a,run,pilot,side,w)
+        } else if row.pilot is .Some(pilot) && pilot.key.part == .Cp {
+            if w >= 600.0 {
+                v.row("both",ui.Box { gap: 14.0 }) { mut v =>
+                    profile_card(mut v,k,a,run,row.data,side,(w-29.0)*0.5)
+                    line(mut v,k,"divider",true)
+                    profile_card(mut v,k,a,run,pilot,side,(w-29.0)*0.5)
+                }
+            } else {
+                profile_card(mut v,k,a,run,row.data,side,w)
+                profile_card(mut v,k,a,run,pilot,side,w)
+            }
+        } else { profile_card(mut v,k,a,run,row.data,side,w) }
+    }
+}
+
+test "delay cursor follows physical chips on one channel and pane without seeking" {
+    let a = Analysis {}
+    let d = radio.Key { part: .Cd, prn: 3 }; let p = radio.Key { part: .Cp, prn: 3 }
+    a.current.rows.push(receiver.Row { prn: 3, data: receiver.Component { key: d }, pilot: .Some(receiver.Component { key: p }) })
+    a.location.split = true; a.location.epoch = 38
+    let g = analysis.ProfileGrid { count: 21, step: 0.1, complex: true, peak: 3.0 }
+    let ax = Axes { w: 446.0, h: 140.0, inset: 43.0, lo: 0.0, hi: 1.0, start: -1.0, end: 1.0 }
+    for j in 0..g.count { assert hit_delay(g,ax,ax.x(g.chip(j))) == j }
+    a.select_delay(1,DelayCursor { key: d, chip: -0.3 })
+    a.select_delay(1,DelayCursor { key: p, chip: 0.2 })
+    let .Some(view) = a.location.panes.right.profile else { assert false; return }
+    assert view.at(d,g,1,.None) == 7 && view.at(p,g,1,.None) == 12
+    assert view.at(radio.Key { part: .Cp, prn: 7 },g,1,.None) == 10
+    assert view.at(d,analysis.ProfileGrid { step: 0.2, ..g },1,.None) == 10
+    assert view.at(p,analysis.ProfileGrid { step: 0.05, count: 41, ..g },1,.None) == 24
+    assert a.location.panes.left == Pane {} && a.location.side == 1 && a.location.epoch == 38
+    let h = Hover { kind: .Profile, side: 1, x: 304.0, y: 10.0, delay: .Some(DelayCursor { key: d, chip: 1.0 }) }
+    a.hover = .Some(h)
+    assert a.preview(1) == 38 && view.at(d,g,1,a.hover) == 20 && view.at(p,g,1,a.hover) == 12
+    assert view.at(d,g,0,a.hover) == 7
+    assert profile_branch(a.current.rows[0],view.selected) == .Pilot
+    assert profile_branch(a.current.rows[0],.Some(d)) == .Data
+    let text = std.json.encode(a.location)
+    let .Ok(restored) = try std.json.decode<Location>(text) else { assert false; return }
+    assert restored == a.location
+    let legacy = std.json.encode(Location {})
+    assert !legacy.contains("profile")
+}

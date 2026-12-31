@@ -1,0 +1,177 @@
+namespace history
+
+pub struct Snapshot {
+    item: Item, raw: str, directory: str = "", events: Option<Seal> = .None, epochs: Option<Seal> = .None,
+    crc: Checksum, clocked: bool = false, sigma: bool = false, extent: u64 = 0,
+    preview_events: Vec<receiver.Event> = [], preview_count: u64 = 0, preview_event_count: u64 = 0,
+    preview_locked: u64 = 0, preview_state: receiver.State = .Search,
+}
+
+pub fn Snapshot.version(s: Snapshot) -> u64 { if s.events is .Some(e) { e.version } else { 0 } }
+
+priv fn snapshot(mut db: bsqlite.Database, id: i64) -> str needs { std.sys.Fs } fails { receiver.Error } {
+    let rows = library.query(mut db,"SELECT snapshot FROM analysis_runs WHERE id=? AND outcome='Complete'",[.Int(id)])?
+    if rows.len() != 1 { fail .Archive("Missing Rune record $id") }
+    library.cell(rows,0,0)?
+}
+
+priv fn identity(mut db: bsqlite.Database, item: Item, items: [Item], aid: u64, tags: str) needs { std.sys.Fs } fails { receiver.Error } {
+    let tables = library.query(mut db,"SELECT name FROM sqlite_master WHERE type='table' AND name='l5_run_archives'",[])?
+    if !tables.is_empty() {
+        let rows = library.query(mut db,"SELECT run_id,archive_id,seals,source,settings,started_at FROM l5_run_archives WHERE run_id=? OR archive_id=?",
+            [.Int(item.id),library.text("$aid")])?
+        if !rows.is_empty() {
+            if aid == 0 || tags.is_empty() || rows.len() != 1 || library.integer(rows,0,0)? != item.id || library.cell(rows,0,1)? != "$aid" ||
+                library.cell(rows,0,2)? != tags || library.cell(rows,0,3)? != item.source || library.cell(rows,0,4)? != item.settings ||
+                library.integer(rows,0,5)? != item.started_ms { fail .Archive("Rune archive does not belong to this run") }
+            return
+        }
+    }
+    if !tags.is_empty() { fail .Archive("Missing GPS-L5 archive binding") }
+    if aid == 0 { return }
+    // V01 has no binding table. Check all completed snapshots, including
+    // ones whose saved settings no longer agree with their signal.
+    for other in items {
+        if other.id == item.id || other.outcome != "Complete" { continue }
+        let raw = snapshot(mut db,other.id)?
+        let c = std.json.Cursor.new(raw)
+        if (try c.opt_field("l2c")) is .Ok(.Some(cnav)) && (try cnav.opt_u64("archive_id")) is .Ok(.Some(n)) && n == aid {
+            fail .Archive("Duplicate owner of the V01 sidecar")
+        }
+    }
+}
+
+priv fn Snapshot.bind(mut s: Snapshot, path: str, mut db: bsqlite.Database, items: [Item])
+    needs { std.sys.Fs } fails { receiver.Error, std.json.Bad } {
+    let doc = std.json.Doc.parse(s.raw)?
+    let root = doc.root()
+    let v = field(root,"l2c")?
+    let aid = uint(v,"archive_id")?
+    let c = s.item.config
+    let rate = opt_uint(v,"rate_hz")? ?? 30690000
+    let interval = opt_uint(v,"output_ms")? ?? 200
+    if aid == 0 || !flag(v,"l5")? || !flag(v,"sigma_column")? || c.rate != rate || c.interval_ms != interval || array(v,"epochs")?.len() != 1 ||
+        uint(root,"samples")? != s.item.samples || array(root,"epochs")?.len() != 0 || uint(root,"scans")? != 0 ||
+        present(root,"components") || present(root,"cm") || present(root,"detection") { fail .Archive("Inconsistent GPS-L5 snapshot") }
+    let seals = ""
+    if present(v,"seals") {
+        let tags = array(v,"seals")?
+        let .Some(a) = element(tags,0)?.as_u64() else { fail .Archive("Invalid event tag") }
+        let .Some(b) = element(tags,1)?.as_u64() else { fail .Archive("Invalid epoch tag") }
+        if tags.len() != 2 { fail .Archive("Expected two GPS-L5 archive tags") }
+        seals = "[$a,$b]"
+    }
+    identity(mut db,s.item,items,aid,seals)?
+    let dir = "$path.l5-$aid"
+    let left = Seal.read(dir,s.crc)?; let right = Seal.read("$dir/epochs",s.crc)?
+    if left.last != s.item.samples || left.rate != rate || left.step != (rate/1000)*interval || left.version != right.version ||
+        right.last != left.last || right.step != left.step || right.rate != left.rate { fail .Archive("GPS-L5 sample clock differs from SQLite") }
+    if left.tag is .Some(a) && right.tag is .Some(b) {
+        if seals != "[$a,$b]" { fail .Archive("Replaced GPS-L5 sidecar") }
+    } else if !seals.is_empty() { fail .Archive("Unsealed GPS-L5 sidecar") }
+    s.directory = move dir; s.events = .Some(left); s.epochs = .Some(right); s.clocked = true; s.sigma = true
+}
+
+priv fn Snapshot.inline_header(mut s: Snapshot) fails { receiver.Error, std.json.Bad } {
+    let scan = std.json.Cursor.new(s.raw)
+    let .Some(root) = scan.next_doc()? else { fail .Archive("Empty Rune snapshot") }
+    if !scan.at_end() { fail .Archive("Trailing data after Rune snapshot") }
+    let c = s.item.config
+    let components = c.component_bank()
+    let cnav = c.family == .L2C && !c.preview
+    if root.opt_field("components")?.is_some() != components || root.opt_field("l2c")?.is_some() != cnav ||
+        root.opt_field("cm")?.is_some() != c.preview || root.field("samples")?.as_u64()? != s.item.samples {
+        fail .Archive("Rune source, settings and snapshot do not agree")
+    }
+    if c.family == .L1Ca {
+        if s.item.samples == 0 {
+            let epochs = root.field("epochs")?
+            while epochs.next_elem()? is .Some(e) {
+                let start = e.field("start_sample")?.as_u64()?; let count = e.field("samples")?.as_u64()?
+                if start > 0x7fffffffffffffff || count > 0x7fffffffffffffff { fail .Archive("Invalid L1 C/A sample span") }
+                s.extent = start+count
+            }
+        }
+        return
+    }
+    let extra = root.field("epochs")?
+    if extra.next_elem()?.is_some() || root.field("scans")?.as_u64()? != 0 || root.opt_field("detection")?.is_some() {
+        fail .Archive("Unexpected extra GPS L1 C/A data")
+    }
+    if components {
+        let v = root.field("components")?
+        if v.field("signal")?.as_str()? != c.family.id() || v.field("rate")?.as_u64()? != c.rate ||
+            (std.num.parse_f64(v.field("if_hz")?.as_str()?) ?? std.f64.NAN) != c.intermediate { fail .Archive("Component clock does not match the run settings") }
+        s.clocked = true
+    } else if c.preview {
+        let v = root.field("cm")?
+        if v.field("signal")?.as_str()? != "GPS-L2CM" || c.prns.len() != 1 || c.prns[0] != v.field("prn")?.as_u64()? {
+            fail .Archive("GPS-L2CM diagnostic settings do not match the snapshot")
+        }
+        s.cm_header(v)?
+    } else {
+        let v = root.field("l2c")?
+        if v.bool_or("l5",false)? || v.opt_field("archive_id")?.is_some() || v.opt_field("seals")?.is_some() ||
+            v.u64_or("rate_hz",10230000)? != c.rate || v.u64_or("output_ms",200)? != c.interval_ms { fail .Archive("GPS-L2C clock or sidecar mismatch") }
+        s.clocked = v.opt_field("rate_hz")?.is_some() || v.opt_field("output_ms")?.is_some()
+        s.sigma = v.bool_or("sigma_column",false)?
+    }
+}
+
+pub fn load(path: str, id: i64) -> Snapshot needs { std.sys.Fs } fails { receiver.Error } {
+    let db = connect(path)?
+    defer db.close()
+    let entries = list(mut db)?
+    let item = find(entries,id)?
+    let raw = snapshot(mut db,id)?
+    let s = Snapshot { item: move item, raw: move raw, crc: Checksum.new() }
+    s.extent = s.item.samples
+    if s.item.config.family == .L5 {
+        s.bind(path,mut db,entries) catch { std.json.Bad => fail .Archive("Malformed GPS-L5 snapshot"), e => fail e }
+    } else {
+        identity(mut db,s.item,entries,0,"")?
+        s.inline_header() catch { std.json.Bad => fail .Archive("Malformed Rune snapshot"), e => fail e }
+    }
+    move s
+}
+
+priv fn Snapshot.inline_epochs(s: Snapshot) -> std.json.Cursor from { s } fails { std.json.Bad } {
+    let root = std.json.Cursor.new(s.raw)
+    let c = s.item.config
+    if c.component_bank() { return root.field("components")?.field("epochs")? }
+    if c.preview { return root.field("cm")?.field("epochs")? }
+    if c.family == .L2C { return root.field("l2c")?.field("epochs")? }
+    root.field("epochs")?
+}
+
+// Reuse one parse buffer per publication. Inline snapshots remain in
+// SQLite's original encoding and segmented L5 visits stay bounded.
+pub fn Snapshot.walk(s: Snapshot, cancel: std.sync.Atomic<bool>, emit: |[u8],std.json.DocNode,[u8]| -> () fails E)
+    needs { std.sys.Fs } fails { receiver.Error, E } {
+    let doc = std.json.Doc.new()
+    if s.events is .Some(a) && s.epochs is .Some(b) {
+        let snapshot = std.json.Doc.parse(s.raw) catch { _ => fail .Archive("Invalid Rune snapshot") }
+        let tail = element(array(field(snapshot.root(),"l2c")?,"epochs")?,0)?
+        streams(s.directory,a,b,s.crc,cancel) { t,event,bytes =>
+            doc.parse_bytes_into(bytes) catch { _ => fail .Archive("Invalid L5 epoch at $t") }
+            let v = doc.root()
+            if uint(v,"sample")? != t || uint(v,"processed_samples")? != t || present(v,"candidates") != present(tail,"candidates") ||
+                present(v,"l5_health_policy") != present(tail,"l5_health_policy") || present(v,"profile_grid") != present(tail,"profile_grid") {
+                fail .Archive("Inconsistent GPS-L5 publication at $t")
+            }
+            if t == b.last && v.encode() != tail.encode() { fail .Archive("GPS-L5 tail differs from SQLite") }
+            emit(bytes,v,event)?
+        }?
+    } else {
+        let epochs = s.inline_epochs() catch { _ => fail .Archive("Missing Rune epochs") }
+        let empty: Vec<u8> = []
+        loop {
+            if cancel.load(.Acquire) { fail .Cancelled }
+            let got = epochs.next_elem() catch { _ => fail .Archive("Invalid Rune epoch list") }
+            let .Some(e) = got else { break }
+            let bytes = e.raw() catch { _ => fail .Archive("Invalid Rune epoch") }
+            doc.parse_bytes_into(bytes) catch { _ => fail .Archive("Invalid Rune epoch JSON") }
+            emit(bytes,doc.root(),empty)?
+        }
+    }
+}

@@ -1,0 +1,164 @@
+namespace history
+
+// Rune stores two independently sealed streams. CRC-64/ECMA uses an
+// initial zero and the non-reflected polynomial, with no final xor.
+pub struct Checksum { table: [u64; 256] = [0; 256] }
+
+pub fn Checksum.new() -> Checksum {
+    let result = Checksum {}
+    for i in 0..256u64 {
+        let v = i<<56
+        for _ in 0..8u64 { v = (v<<1) ^ (if v>>63 != 0 { 0x42f0e1eba9ea3693u64 } else { 0u64 }) }
+        result.table[i] = v
+    }
+    move result
+}
+
+pub fn Checksum.crc(c: Checksum, seed: u64, raw: [u8]) -> u64 {
+    let v = seed
+    for b in raw { v = (v<<8) ^ c.table[(v>>56)^b.to_u64()] }
+    v
+}
+
+priv fn Checksum.word(c: Checksum, seed: u64, n: u64) -> u64 {
+    let bytes: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut bytes,0,n)
+    c.crc(seed,bytes)
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Seal {
+    version: u64, span: u64, last: u64, size: u64, step: u64, rate: u64,
+    nonce: u64 = 0, tag: Option<u64> = .None,
+}
+
+pub fn Seal.parse(data: [u8], crc: Checksum) -> Seal fails { receiver.Error } {
+    if data.len() != 32 && data.len() != 48 && data.len() != 64 { fail .Archive("Invalid L5 seal size") }
+    let magic = std.bytes.load_u64_le(data,0)
+    let version = if magic == std.bytes.load_u64_le("GNSL5V01",0) && data.len() == 32 { 1u64 }
+        else if magic == std.bytes.load_u64_le("GNSL5V02",0) && data.len() == 48 { 2u64 }
+        else if magic == std.bytes.load_u64_le("GNSL5V03",0) && data.len() == 64 { 3u64 }
+        else { fail .Archive("Unknown L5 archive format") }
+    let s = Seal { version, span: std.bytes.load_u64_le(data,8), last: std.bytes.load_u64_le(data,16),
+        size: std.bytes.load_u64_le(data,24), rate: 30690000, step: 6138000 }
+    if version >= 2 {
+        s.nonce = std.bytes.load_u64_le(data,32)
+        let pos = data.len()-8
+        let tag = std.bytes.load_u64_le(data,pos)
+        if tag != crc.crc(0,data[0..pos]) { fail .Archive("Incorrect L5 seal checksum") }
+        s.tag = .Some(tag)
+    }
+    if version == 3 {
+        s.step = std.bytes.load_u64_le(data,40); s.rate = std.bytes.load_u64_le(data,48)
+        if s.step == 6138000 && s.rate == 30690000 { fail .Archive("Invalid V03 sample clock") }
+    }
+    if s.rate < 22000000 || s.rate > 80000000 || s.rate%1000 != 0 || s.span != 3*s.rate ||
+        s.step < s.rate/50 || s.step > s.span || s.step%(s.rate/50) != 0 || s.last == 0 || s.last > 0x7fffffffffffffff ||
+        s.size < 17 || s.size > 0x7fffffffffffffff { fail .Archive("Invalid L5 clock or stream length") }
+    s
+}
+
+pub fn Seal.read(path: str, crc: Checksum) -> Seal needs { std.sys.Fs } fails { receiver.Error } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$path/complete",64) catch { _ => fail .Archive("Missing or incomplete L5 seal") }
+    Seal.parse(bytes.view_of(),crc)?
+}
+
+pub fn Seal.segments(s: Seal) -> u64 { 1+(s.last-1)/s.span }
+priv fn Seal.width(s: Seal) -> u64 { if s.version == 1 { 8 } else { 48 } }
+
+priv fn open_file(path: str, expected: u64) -> std.os.Fd needs { std.sys.Fs } fails { receiver.Error } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) catch { _ => fail .Archive("Missing L5 archive stream") }
+    if (try std.sys.Fs.stat_fd(fd)) is .Ok(info) && info.kind == .File && info.len == expected { return move fd }
+    std.sys.Fs.close_quiet(move fd)
+    fail .Archive("Incorrect length of L5 archive stream")
+}
+
+// Keep a single record per stream in memory. Check every entry against its
+// predecessor, the sample clock, the segment digest and the complete seal.
+pub struct Stream {
+    seal: Seal, segment: u64 = 0, offset: u64 = 0, end: u64 = 0, last: u64 = 0, sample: u64 = 0,
+    digest: u64 = 0, expected: u64 = 0,
+}
+
+priv fn Stream.begin(mut r: Stream, index: std.os.Fd, crc: Checksum) needs { std.sys.Fs } fails { receiver.Error } {
+    let i = r.segment; let s = r.seal
+    if i >= s.segments() { fail .Archive("Extra L5 segment") }
+    let buf = library.read_at(index,i*s.width(),s.width())?
+    let b = buf.view_of()
+    if s.version == 1 { r.end = std.bytes.load_u64_le(b,0) }
+    else {
+        if std.bytes.load_u64_le(b,0) != r.offset { fail .Archive("L5 segment offsets disagree") }
+        r.end = std.bytes.load_u64_le(b,8)
+        let first = std.bytes.load_u64_le(b,16)
+        r.last = std.bytes.load_u64_le(b,24); r.expected = std.bytes.load_u64_le(b,32)
+        let prefix = crc.word(crc.word(crc.word(0,s.nonce),s.span),i)
+        if crc.crc(prefix,b[0..40]) != std.bytes.load_u64_le(b,40) || first != std.num.min(r.sample+s.step,s.last) ||
+            first > r.last || r.last > s.last || (first-1)/s.span != i || (r.last-1)/s.span != i {
+            fail .Archive("Incorrect L5 segment index at $i")
+        }
+    }
+    if r.end <= r.offset || r.end > s.size || (i+1 == s.segments()) != (r.end == s.size) { fail .Archive("Invalid L5 segment boundary") }
+    r.digest = 0
+}
+
+pub fn Stream.next(mut r: Stream, index: std.os.Fd, data: std.os.Fd, crc: Checksum) -> std.bytes.Bytes
+    needs { std.sys.Fs } fails { receiver.Error } {
+    let s = r.seal
+    if r.offset == r.end { r.begin(index,crc)? }
+    if r.end-r.offset < 17 { fail .Archive("Truncated L5 record") }
+    let head = library.read_at(data,r.offset,16)?
+    let t = std.bytes.load_u64_le(head.view_of(),0)
+    let n = std.bytes.load_u64_le(head.view_of(),8)
+    if t != std.num.min(r.sample+s.step,s.last) || t <= r.sample || (t-1)/s.span != r.segment || n == 0 || n > 4194304 || n > r.end-r.offset-16 {
+        fail .Archive("Unexpected L5 publication after sample ${r.sample}")
+    }
+    let payload = library.read_at(data,r.offset+16,n)?
+    if s.version != 1 { r.digest = crc.crc(crc.crc(r.digest,head.view_of()),payload.view_of()) }
+    r.offset += 16+n; r.sample = t
+    if r.offset == r.end {
+        if s.version != 1 && (r.digest != r.expected || r.last != t) { fail .Archive("L5 checksum mismatch in segment ${r.segment}") }
+        r.segment += 1
+    }
+    if (t == s.last) != (r.offset == s.size) || (t == s.last && r.segment != s.segments()) { fail .Archive("L5 tail mismatch") }
+    move payload
+}
+
+@inline
+pub fn streams(dir: str, events: Seal, rows: Seal, crc: Checksum, cancel: std.sync.Atomic<bool>,
+    consume: |u64,[u8],[u8]| -> () fails E) needs { std.sys.Fs } fails { receiver.Error, E } {
+    if rows.version != events.version || rows.last != events.last || rows.step != events.step || rows.rate != events.rate { fail .Archive("L5 stream clocks do not match") }
+    let a = open_file("$dir/offsets",events.segments()*events.width())?
+    defer std.sys.Fs.close_quiet(move a)
+    let b = open_file("$dir/records",events.size)?
+    defer std.sys.Fs.close_quiet(move b)
+    let x = open_file("$dir/epochs/offsets",rows.segments()*rows.width())?
+    defer std.sys.Fs.close_quiet(move x)
+    let y = open_file("$dir/epochs/records",rows.size)?
+    defer std.sys.Fs.close_quiet(move y)
+    let left = Stream { seal: events }; let right = Stream { seal: rows }
+    while left.sample < events.last {
+        if cancel.load(.Acquire) { fail .Cancelled }
+        let event = left.next(a,b,crc)?
+        let epoch = right.next(x,y,crc)?
+        if left.sample != right.sample { fail .Archive("L5 event time differs from the saved epoch") }
+        consume(left.sample,event.view_of(),epoch.view_of())?
+    }
+}
+
+test "CRC64 ECMA and the three L5 seal versions" {
+    let c = Checksum.new()
+    assert c.crc(0,"123456789") == 0x6c40df5f0b497347u64
+    for v in 1..4u64 {
+        let buf = std.bytes.Bytes.new()
+        let rate = if v == 3 { 24000000u64 } else { 30690000u64 }
+        buf.push_u64_le(std.bytes.load_u64_le("GNSL5V0$v",0)); buf.push_u64_le(rate*3)
+        buf.push_u64_le(rate*3+1); buf.push_u64_le(50)
+        if v > 1 { buf.push_u64_le(17) }
+        if v == 3 { buf.push_u64_le(rate/5); buf.push_u64_le(rate) }
+        if v > 1 { let tag = c.crc(0,buf.view_of()); buf.push_u64_le(tag) }
+        let s = Seal.parse(buf.view_of(),c)?
+        assert s.version == v && s.segments() == 2 && s.rate == rate
+        buf.put_u64_le(8,0)
+        assert (try Seal.parse(buf.view_of(),c)) is .Err(_)
+    }
+}

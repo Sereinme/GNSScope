@@ -1,0 +1,174 @@
+namespace navigation
+
+test "continuous clocks handle leap seconds, BDT rollover and ambiguous weeks" {
+    let gps = Time { week: 1930, tow: 17.123 }
+    assert gps.utc() == "2016-12-31T23:59:60.123Z"
+    assert gps.add(1.0).utc() == "2017-01-01T00:00:00.123Z"
+    assert gps.add(-1.0).utc() == "2016-12-31T23:59:59.123Z"
+    let bdt = Time { week: 0, tow: 604799.0 }.gps(.B1I)
+    assert bdt == Time { week: 1357, tow: 13.0 }
+    assert resolve_week(142,2190) == .Some(2190)
+    assert resolve_week(142,2702).is_none()
+    assert from_date("2013-04-04") == .Some(Time { week: 1734, tow: 345616.0 })
+}
+
+test "WGS84 ECEF round trips and local vertical" {
+    for lat in [-89.999f64,-45.2,0.0,41.2747,84.0] {
+        let g = Geodetic { lat: lat*DEG, lon: -178.4*DEG, height: 54.0 }
+        let a = g.ecef()
+        let llh = a.geodetic()
+        assert (llh.lat-g.lat).abs() < 1e-12
+        assert (llh.lon-g.lon).abs() < 1e-12
+        assert (llh.height-g.height).abs() < 1e-6
+        let b = Geodetic { height: 55.0, ..g }.ecef()
+        assert g.enu(b.sub(a)).sub(Point { z: 1.0 }).norm() < 1e-7
+    }
+}
+
+test "bit extraction joins separated words and preserves sign" {
+    let b = Bits { raw: [1,1,0,1,0,1,0,0] }
+    assert b.s(1,4,-1) == -1.5
+    assert b.join(1,2,7,2) == 12
+    assert signed(0x100000000,33,-32) == -1.0
+}
+
+test "QR rejects dependent rows and recovers all four unknowns" {
+    let q = QR.new()
+    for _ in 0..8u64 { q.insert(Point { x: 1.0 },3.0,1.0) }
+    assert q.solution().is_none()
+    q.insert(Point { y: 1.0 },-1.0,1.5)
+    q.insert(Point { z: 1.0 },11.0,3.0)
+    q.insert(Point { x: -1.0 },1.0,2.0)
+    let x = q.solution() ?? Increment { xyz: Point {}, clock: 0.0 }
+    assert x.xyz.sub(Point { x: 1.0, y: -3.0, z: 9.0 }).norm() < 1e-10
+    assert (x.clock-2.0).abs() < 1e-10
+}
+
+priv fn synthetic_sky(rx: Point) -> Vec<Observation> {
+    let obs: Vec<Observation> = []
+    for i in 0..8u64 {
+        let az = i.to_f64()*PI/4.0
+        let el = (20.0+(i%3).to_f64()*28.0)*DEG
+        let los = Point { x: el.sin(), y: el.cos()*az.sin(), z: el.cos()*az.cos() }
+        let d = 22345678.0+i.to_f64()*50000.0
+        let sat = Satellite { position: rx.add(los.scale(d)).rotate(-ROTATION*d/C), clock: 0.0 }
+        let v = Point { x: 2.0, y: -7.0, z: 1.0 }
+        obs.push(Observation { prn: i+1, tx: 1000.0-d/C, range: d+50000.0, cn0: 47.0,
+            doppler: (los.dot(v)-3.0)*1575420000.0/C, sat, velocity: Point {}, drift: 0.0, segment: 1, carrier: 0.0 })
+    }
+    move obs
+}
+
+test "WLS estimates position, receiver bias, velocity and drift, RAIM excludes a fault" {
+    let rx = Point { x: 6378170.0 }
+    let obs = synthetic_sky(rx)
+    let m = Model { family: .L1Ca, time: 1000.0, troposphere: false }
+    let fix = solve(m,obs,Point {},std.u64.MAX)
+    assert fix.is_some()
+    if fix is .Some(f) {
+        assert f.fix.ecef.sub(rx).norm() < 0.001
+        assert (f.fix.bias*C-50000.0).abs() < 0.001
+        assert f.fix.velocity.is_some()
+        if f.fix.velocity is .Some(v) {
+            assert v.ecef.sub(Point { x: 2.0, y: -7.0, z: 1.0 }).norm() < 1e-5
+            assert (v.drift*C-3.0).abs() < 1e-5
+        }
+    }
+    obs[4].range += 800.0
+    let recovery = solve(m,obs,Point {},std.u64.MAX)
+    assert recovery.is_some()
+    if recovery is .Some(f) {
+        assert f.fix.count == 7 && (f.fix.used&bit(5)) == 0
+        assert f.fix.ecef.sub(rx).norm() < 0.001
+    }
+    m.raim = false
+    assert solve(m,obs,rx,std.u64.MAX).is_none()
+}
+
+test "smoothing resets on an outage and a duplicate satellite cannot count twice" {
+    let rx = Point { x: 6378170.0 }
+    let f = Filter.new(rx)
+    let obs = synthetic_sky(rx)
+    let m = Model { family: .L1Ca, time: 1000.0, troposphere: false }
+    let (a,_) = f.epoch(m,obs,1.0,1.0,true,50,true)
+    assert a.selected == .Some(.Kalman) && a.smoothed.is_some()
+    let (b,_) = f.epoch(m,[],2.0,1.0,true,50,true)
+    assert b.selected.is_none()
+    for o in mut obs { o.range += 20.0 }
+    let (c,_) = f.epoch(m,obs,3.0,1.0,true,50,true)
+    assert c.selected == .Some(.Kalman)
+    if c.choice() is .Some(reset) {
+        assert reset.ecef.sub(rx).norm() < 0.001
+        assert (reset.bias*C-50020.0).abs() < 0.001
+    }
+    obs[3].prn = 1
+    assert solve(m,obs[0..4],rx,std.u64.MAX).is_none()
+}
+
+priv fn stationary_sky(rx: Point) -> Vec<Observation> {
+    let obs = synthetic_sky(rx)
+    for i in 0..obs.len() {
+        let a = (3.0*i.to_f64()+0.2)*PI/4.0
+        let velocity = Point { x: a.sin()*2000.0, y: a.cos()*3200.0, z: (a*2.0).sin()*2300.0 }
+        let d = obs[i].range-50000.0
+        let delta = obs[i].sat.position.rotate(ROTATION*d/C).sub(rx)
+        obs[i].velocity = velocity.rotate(-ROTATION*d/C)
+        obs[i].drift = 1e-11*i.to_f64()
+        obs[i].doppler = (obs[i].drift*C-velocity.dot(delta)/d-7.8)*1575420000.0/C
+    }
+    move obs
+}
+
+test "integer millisecond recovery uses independent Doppler geometry or a prior and keeps submillisecond measurements" {
+    let rx = Point { x: 6378170.0 }
+    let clean = stationary_sky(rx)
+    let m = Model { family: .L1Ca, time: 1000.0, troposphere: false, raim: false }
+    assert resolve_code_periods(m,clean,.None).is_none()
+    let obs = clean.clone()
+    obs[0].range += C*0.002; obs[4].range -= C*0.001; obs[7].range += C*0.001
+    assert solve(m,obs,Point {},std.u64.MAX).is_none()
+    for prior in [Option<Point>.None,.Some(rx.add(Point { x: 130.0, y: 600.0 }))] {
+        if prior.is_some() { for o in mut obs { o.doppler = std.f64.NAN } }
+        let recovered = resolve_code_periods(m,obs,prior)
+        assert recovered.is_some()
+        if recovered is .Some((seed,ranges)) {
+            assert seed.sub(rx).norm() < 1000.0
+            for i in 0..ranges.len() {
+                assert (ranges[i].range-clean[i].range).abs() < 1e-6 && ranges[i].tx == clean[i].tx
+            }
+            let fit = solve(m,ranges,seed,std.u64.MAX)
+            assert fit.is_some()
+            if fit is .Some(f) { assert f.fix.ecef.sub(rx).norm() < 0.001 && (f.fix.bias*C-50000.0).abs() < 0.001 }
+        }
+    }
+    assert resolve_code_periods(m,obs,.None).is_none()
+}
+
+test "cold position retry rejects duplicate PRNs, motion, inadequate geometry and excessive code shifts" {
+    let rx = Point { x: 6378170.0 }
+    let m = Model { family: .L1Ca, time: 1000.0, troposphere: false, raim: false }
+    let obs = stationary_sky(rx)
+    obs[0].range += C*0.001
+    assert resolve_code_periods(m,obs[..5],.None).is_none()
+    obs[0].prn = 2
+    assert resolve_code_periods(m,obs,.None).is_none() && resolve_code_periods(m,obs,.Some(rx)).is_none()
+    obs[0].prn = 1; obs[3].doppler += 100.0
+    assert resolve_code_periods(m,obs,.None).is_none()
+    for o in mut obs { o.velocity = Point {} }
+    assert resolve_code_periods(m,obs,.None).is_none()
+    obs[0].range += C*0.002
+    assert resolve_code_periods(m,obs,.Some(rx)).is_none()
+    m.family = .L5; obs[0].range -= C*0.002
+    assert resolve_code_periods(m,obs,.Some(rx)).is_none()
+}
+
+test "LNAV refuses a constant run, then recovers a nonzero bit offset" {
+    let d = Lnav.new()
+    let b = Broadcast {}
+    for i in 1..=7000u64 { d.feed(mut b,5,i,1.0+0.01*(i%5).to_f64(),(i-1).to_f64()*4000.0) }
+    assert d.phase.is_none()
+    for i in 7001..=8200u64 {
+        d.feed(mut b,5,i,if (i-7001+13)/20%2 == 0 { 1.0 } else { -1.0 },(i-1).to_f64()*4000.0)
+    }
+    assert d.phase == .Some(7)
+}

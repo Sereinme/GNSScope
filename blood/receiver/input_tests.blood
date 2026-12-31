@@ -1,0 +1,77 @@
+namespace receiver
+
+test "sample layout is signed with explicit little endian and reversed LS4 words" {
+    let packed: [u8; 8] = [255,254,128,127,0,1,2,3]
+    let out = Vec.filled(4u64,radio.IQ {})
+    unpack(.LS4, packed, mut out)
+    assert out[0] == radio.IQ { i: 3.0, q: 2.0 }
+    assert out[2] == radio.IQ { i: 127.0, q: -128.0 }
+    assert out[3] == radio.IQ { i: -2.0, q: -1.0 }
+    unpack(.LS4, packed, mut out[0..2],2)
+    assert out[0] == radio.IQ { i: 1.0, q: 0.0 } && out[1] == radio.IQ { i: 127.0, q: -128.0 }
+    unpack(.Real16,[255u8,255,0,128,255,127],mut out[..3])
+    assert out[0].i == -1.0 && out[1].i == -32768.0 && out[2].i == 32767.0
+    assert out[0].q == 0.0
+}
+
+test "INI rejects ambiguous configurations and binds size to sample count" {
+    let sample = "#LS4 config file\n[config]\nOP_MODE=LS4\nCHN=1\nQUA=8\nQUAN_A=8\nSFT=16\nSMP_OFFSET=0\nBW_DIV_A=1\nSMP=5000000\n[channel A]\nCFA=1575420000\nBUF_SIZE_A=1\n[notes]\nDuration=0.123 s"
+    assert parse_ini(sample) == .Some(Metadata { rate: 5000000, center: 1575420000, expected: .Some(1230000) })
+    assert parse_ini("$sample\nCHN=1").is_none()
+    assert parse_ini(sample.replace("CHN=1","CHN=2")).is_none()
+}
+
+test "L5 capture storage preserves both rails of every signed 16-bit value and packed offsets" {
+    let bytes = Vec.with_capacity<u8>(4*65536)
+    for i in 0..65536u64 {
+        let lo = (i%256).to_u8(); let hi = (i/256).to_u8()
+        bytes.push(lo); bytes.push(hi); bytes.push(255-lo); bytes.push(255-hi)
+    }
+    for layout in [Layout.IQ8,.Real8,.IQ16,.Real16,.LS4] {
+        let n = bytes.len()/layout.bytes()
+        let adc = Vec.filled(n,radio.Adc { i: 1.0, q: 2.0 })
+        let raw = Vec.filled(n,radio.IQ { i: 9.0, q: 9.0 })
+        unpack(layout,bytes,mut raw)
+        unpack(layout,bytes,mut adc)
+        assert raw == radio.expand(adc)
+        if layout == .IQ16 {
+            for j in 0..n {
+                let x = if j < 32768 { j.to_f64() } else { j.to_f64()-65536.0 }
+                assert raw[j] == radio.IQ { i: x, q: -1.0-x }
+            }
+        }
+        if layout == .LS4 {
+            unpack(layout,bytes,mut adc[..n-3],6)
+            assert raw[3..].to_vec() == radio.expand(adc[..n-3])
+        }
+    }
+}
+
+test "CM integral matches signed ADC pairs at every packed start and end" {
+    let bytes: Vec<u8> = []
+    for j in 0..8192u64 { bytes.push(((j*137+j/3)%256).to_u8()) }
+    let origin = radio.IQ { i: 32768.0*600000.0, q: -600000.0*32768.0 }
+    for layout in [Layout.IQ8,.LS4,.IQ16] {
+        let n = bytes.len()/layout.bytes()
+        let raw = Vec.filled(n,radio.IQ {})
+        unpack(layout,bytes,mut raw)
+        for start in 0..4u64 {
+            for tail in 0..4u64 {
+                let len = n-start-tail
+                let input = if layout == .LS4 { bytes.view_of() } else { bytes[start*layout.bytes()..] }
+                let offset = if layout == .LS4 { start*2 } else { 0u64 }
+                let sums = Vec.filled(len+1,origin)
+                unpack_integral(layout,input,offset,mut sums)
+                assert sums[0] == origin && samples_from_integral(sums) == raw[start..n-tail].to_vec()
+            }
+        }
+    }
+}
+
+test "L5 health always waits for MT10" {
+    assert !navigation.Policy.Strict.permits(.Some(false),.Some(true))
+    assert !navigation.Policy.Research.permits(.None,.None)
+    assert navigation.Policy.Research.permits(.Some(false),.Some(false))
+    assert !navigation.Policy.L1Reference.permits(.Some(true),.Some(false))
+    assert navigation.Policy.L1Reference.permits(.Some(false),.Some(true))
+}

@@ -1,0 +1,122 @@
+namespace library
+
+pub fn Phase.terminal(p: Phase) -> bool { !(p is .Running | .Queued) }
+
+// A worker may inspect a large archive while the controller continues to
+// service the receiver. Never trust a pathname supplied by a job or manifest.
+@derive(Copy, Eq)
+priv struct Files { folder: std.sys.Stat, index: std.sys.Stat, records: std.sys.Stat }
+
+pub struct Removal { run: Run, priv files: Option<Files> = .None }
+
+priv fn local_stat(path: str, kind: std.sys.FileKind) -> std.sys.Stat needs { std.sys.Fs } fails { receiver.Error } {
+    let st = std.sys.Fs.lstat(path) catch { _ => fail .Archive("Missing archive entry · $path") }
+    if st.kind != kind || st.file_id().is_none() || (kind == .File && st.nlink > 1) {
+        fail .Archive("Expected an unshared local archive entry · $path")
+    }
+    st
+}
+
+priv fn entries(path: str) -> Files needs { std.sys.Fs } fails { receiver.Error } {
+    let folder = local_stat(path,.Dir)?
+    let index = local_stat("$path/index",.File)?
+    let records = local_stat("$path/records",.File)?
+    Files { folder, index, records }
+}
+
+priv fn bound_header(path: str, r: Run) -> u64 needs { std.sys.Fs } fails { receiver.Error } {
+    let fd = std.sys.Fs.open("$path/index",.ReadNonBlockNoFollow) catch { _ => fail .Archive("Missing archive header") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let current = header(r)
+    let raw = read_at(fd,0,current.len())?
+    let first = raw.to_str() catch { _ => fail .Archive("Invalid archive header") }
+    if first != current && first != header(r,1) { fail .Archive("Archive belongs to another run") }
+    current.len()
+}
+
+pub fn Store.inspect_removal(s: Store, r: Run, cancel: std.sync.Atomic<bool>) -> Removal needs { std.sys.Fs } fails { receiver.Error } {
+    if !r.phase.terminal() || r.id < 1 { fail .Invalid("Only a finished run can be deleted") }
+    let path = s.folder(r.id)
+    if !(std.sys.Fs.exists(path) ?? true) && r.phase != .Complete && r.summary.epochs == 0 {
+        return Removal { run: r.clone() }
+    }
+    let files = entries(path)?
+    let size = bound_header(path,r)?
+    if r.phase == .Complete || r.summary.epochs > 0 || files.records.len > 0 || files.index.len != size {
+        // Incomplete imports are never made available for replay, but the
+        // binding and CRC of each stored block must still match for deletion.
+        let end = 0u64
+        walk_index(s,r,cancel,true) { move m, fd =>
+            let buf = read_at(fd,m.offset,m.size)?
+            if std.hash.crc32(buf.view_of()) != m.crc { fail .Archive("Invalid record checksum at ${m.sample}") }
+            end = m.offset+m.size
+        }?
+        if end != files.records.len { fail .Archive("Unidentified data after the last epoch") }
+    }
+    if cancel.load(.Acquire) { fail .Cancelled }
+    Removal { run: r.clone(), files: .Some(files) }
+}
+
+priv fn Removal.unchanged(plan: Removal, path: str) -> bool needs { std.sys.Fs } {
+    if plan.files is .Some(files) { return (entries(path) catch { _ => return false }) == files }
+    !(std.sys.Fs.exists(path) ?? true)
+}
+
+// The caller has committed the SQLite transaction. A late I/O failure is
+// a cleanup warning. Never recurse into a directory containing user files.
+priv fn remove_files(path: str, files: Files) -> bool needs { std.sys.Fs } {
+    if (entries(path) catch { _ => return false }) != files { return false }
+    std.sys.Fs.remove("$path/records") catch { _ => return false }
+    let parent = local_stat(path,.Dir) catch { _ => return false }
+    if parent.file_id() != files.folder.file_id() || (local_stat("$path/index",.File) catch { _ => return false }) != files.index { return false }
+    std.sys.Fs.remove("$path/index") catch { _ => return false }
+    let remaining = std.sys.Fs.list_lossless(path) catch { _ => return false }
+    if !remaining.entries.is_empty() || !remaining.invalid.is_empty() { return true }
+    std.sys.Fs.remove(path) catch { _ => return false }
+    true
+}
+
+// A private history reservation can be cancelled before its writer starts.
+// It may own an empty directory or the two streams with its exact binding.
+pub fn Store.clear_reservation(s: Store, r: Run) needs { std.sys.Fs } fails { receiver.Error } {
+    if r.phase != .Running || r.summary.history.is_none() { fail .Invalid("Expected a history reservation") }
+    let path = s.folder(r.id)
+    let _ = local_stat(path,.Dir)?
+    if !(std.sys.Fs.exists("$path/index") ?? true) && !(std.sys.Fs.exists("$path/records") ?? true) {
+        std.sys.Fs.remove(path) catch { _ => fail .Archive("Could not remove the empty history directory") }
+        return
+    }
+    let files = entries(path)?
+    let _ = bound_header(path,r)?
+    if !remove_files(path,files) { fail .Archive("Could not remove the incomplete history copy") }
+}
+
+// Preferences are decoded by the workbench. Compare their original bytes
+// here to make a stale edit fail atomically along with the run deletion.
+pub struct SettingChange { name: str, before: Option<str>, after: Option<str> }
+
+pub fn Store.commit_removal(s: Store, plan: Removal, updates: [SettingChange]) -> str needs { std.sys.Fs } fails { receiver.Error } {
+    let r = plan.run
+    if !r.phase.terminal() || r.id < 1 { fail .Invalid("Cannot delete a pending job") }
+    let path = s.folder(r.id)
+    let db = open(s)?
+    defer db.close()
+    let _ = exec(mut db,"BEGIN IMMEDIATE",[])?
+    let rows = query(mut db,"SELECT id,started,config,phase,priority,result FROM jobs WHERE id=?",[.Int(r.id)])?
+    if rows.len() != 1 || decode_run(rows,0)? != r || !plan.unchanged(path) { fail .Archive("Run or archive changed before deletion") }
+    for edit in updates {
+        if !(edit.name is "workbench.v1" | "experiments.v1") { fail .Invalid("Invalid preference for deletion") }
+        let saved = query(mut db,"SELECT value FROM preferences WHERE name=?",[text(edit.name)])?
+        let raw: Option<str> = if saved.is_empty() { .None } else { .Some(cell(saved,0,0)?) }
+        if raw != edit.before { fail .Archive("Preferences changed before deletion") }
+        if edit.after is .Some(value) { save_setting(mut db,edit.name,value)? }
+        else { let _ = exec(mut db,"DELETE FROM preferences WHERE name=?",[text(edit.name)])? }
+    }
+    if retired(mut db)? < r.id { save_setting(mut db,RETIRED,"${r.id}")? }
+    if exec(mut db,"DELETE FROM jobs WHERE id=? AND phase=? AND started=?",[.Int(r.id),text(r.phase.name()),.Int(r.started)])? != 1 {
+        fail .Archive("Run was not deleted")
+    }
+    let _ = exec(mut db,"COMMIT",[])?
+    if plan.files is .Some(files) && !remove_files(path,files) { return path }
+    ""
+}

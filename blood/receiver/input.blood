@@ -1,0 +1,195 @@
+namespace receiver
+
+@derive(Show, Eq)
+pub enum Error { Invalid(str), Read(str), Cancelled, Archive(str) }
+
+@derive(Copy, Eq)
+pub struct Metadata { rate: u64, center: u64, expected: Option<u64> = .None }
+
+pub fn parse_ini(text: str) -> Option<Metadata> {
+    let lines = text.strip_prefix("\u{feff}") ?? text.clone()
+    let fields = Map.new<str,str>()
+    let section = ""
+    let first = true
+    for line in lines.trim().lines() {
+        let s = line.trim()
+        if first {
+            if !std.text.eq_ignore_ascii_case(s,"#LS4 config file") { return .None }
+            first = false
+        }
+        if s.starts_with("[") { section = std.text.ascii_upper_str(s); continue }
+        let pair = std.text.split_once(s,"=") catch { _ => continue }
+        let key = std.text.ascii_upper_str(pair.before.trim())
+        let group = match key {
+            "OP_MODE" | "CHN" | "QUA" | "QUAN_A" | "SFT" | "SMP_OFFSET" | "BW_DIV_A" | "SMP" => "[CONFIG]",
+            "CFA" | "BUF_SIZE_A" => "[CHANNEL A]", "BUF_SIZE_B" => "[CHANNEL B]",
+            "BUF_SIZE_C" => "[CHANNEL C]", "DURATION" => "[NOTES]", _ => continue,
+        }
+        if section != group || fields.contains(key) { return .None }
+        fields.insert(move key,pair.after.trim())
+    }
+    if !std.text.eq_ignore_ascii_case(fields.get("OP_MODE") ?? "", "LS4") { return .None }
+    let keys: [str; 8] = ["CHN","QUA","QUAN_A","SFT","SMP_OFFSET","BW_DIV_A","BUF_SIZE_B","BUF_SIZE_C"]
+    let vals: [u64; 8] = [1,8,8,16,0,1,0,0]
+    for i in 0..8u64 {
+        if i >= 6 && !fields.contains(keys[i]) { continue }
+        if (std.num.parse_u64(fields.get(keys[i]) ?? "") ?? std.u64.MAX) != vals[i] { return .None }
+    }
+    if (std.num.parse_u64(fields.get("BUF_SIZE_A") ?? "") ?? 0) == 0 { return .None }
+    let rate = std.num.parse_u64(fields.get("SMP") ?? "") ?? 0
+    let center = std.num.parse_u64(fields.get("CFA") ?? "") ?? 0
+    if rate == 0 || center == 0 { return .None }
+    let expected: Option<u64> = .None
+    if fields.lookup("DURATION") is .Some(value) {
+        let seconds = std.num.parse_f64((value.strip_suffix("s") ?? value.clone()).trim()) ?? -1.0
+        let count = (seconds*rate.to_f64()).round()
+        if !count.is_finite() || count < 1.0 || count > 9e18 { return .None }
+        expected = .Some(count.to_u64()*2)
+    }
+    .Some(Metadata { rate, center, expected })
+}
+
+pub fn read_ini(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path,1048576) catch { _ => return .None }
+    .Some(bytes.to_str() catch { _ => return .None })
+}
+
+// Match sidecars next to the selected path, including UNC and drive roots.
+// Do not canonicalize links or treat a literal POSIX backslash as a separator.
+pub fn recording_dir(file: str, flavor: std.path.PathFlavor) -> str {
+    let folder = std.path.parent_in(flavor,file) ?? ""
+    if folder.is_empty() { "." } else { move folder }
+}
+
+pub fn ini_name(file: str, flavor: std.path.PathFlavor) -> str fails { std.NotFound } {
+    std.path.with_extension_in(flavor,std.path.file_name_in(flavor,file)?,"ini")?
+}
+
+test "recording neighbors follow the path syntax of the file dialog" {
+    for file in ["C:\\sky\\北斗 03.LS4","C:/sky/北斗 03.LS4","\\\\station\\folder\\北斗 03.LS4"] {
+        assert ini_name(file,.Windows)? == "北斗 03.ini"
+        assert recording_dir(file,.Windows) != "."
+    }
+    assert recording_dir("D:\\capture.LS4",.Windows) == "D:\\"
+    assert recording_dir("capture.dat",.Posix) == "."
+    assert ini_name("/iq/a\\b.dat",.Posix)? == "a\\b.ini"
+}
+
+pub fn sidecar(file: str) -> Option<str> needs { std.sys.Fs } {
+    if file.is_empty() || file.starts_with("gnsscope://") || file.starts_with("rune://") { return .None }
+    let flavor = std.path.host_flavor()
+    let folder = recording_dir(file,flavor)
+    let name = ini_name(file,flavor) catch { _ => return .None }
+    let entries = std.sys.Fs.list(folder) catch { _ => return .None }
+    let path: Option<str> = .None
+    for entry in entries {
+        if std.text.eq_ignore_ascii_case(entry.name,name) {
+            if path.is_some() { return .None }
+            path = .Some(std.path.join_in(flavor,folder,entry.name))
+        }
+    }
+    let .Some(p) = path else { return .None }
+    read_ini(p)
+}
+
+pub fn is_packed(file: str) -> bool { std.text.eq_ignore_ascii_case(std.path.extension_in(std.path.host_flavor(),file) ?? "", "ls4") }
+
+pub fn inspect(c: Config) -> u64 needs { std.sys.Fs } fails { Error } {
+    let why = c.validation()
+    if !why.is_empty() { fail .Invalid(move why) }
+    let info = if c.example.is_some() { Recording {} } else { Recording.read(c.file) }
+    info.samples(c)?
+}
+
+pub fn Config.open_input(c: Config) -> Option<std.os.Fd> needs { std.sys.Fs } fails { Error } {
+    if c.example.is_some() { return .None }
+    let fd = std.sys.Fs.open(c.file,.ReadNonBlock) catch { _ => fail .Read("Cannot open ${c.file}") }
+    .Some(move fd)
+}
+
+pub fn close_input(move handle: Option<std.os.Fd>) needs { std.sys.Fs } {
+    if move handle is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+}
+
+@inline priv fn signed8(v: u8) -> i16 { v.to_i8().to_i16() }
+@inline priv fn signed16(a: u8, b: u8) -> i16 { (a.to_u16() | (b.to_u16()<<8)).to_i16() }
+
+@inline(always)
+priv fn pair_at<T: radio.Sample>(layout: Layout, bytes: [u8], i: u64, mut out: T) {
+    match layout {
+        .IQ8 => out.set_adc(signed8(bytes[i]),signed8(bytes[i+1])),
+        .LS4 => out.set_adc(signed8(bytes[i ^ 7]),signed8(bytes[(i+1) ^ 7])),
+        .IQ16 => out.set_adc(signed16(bytes[i],bytes[i+1]),signed16(bytes[i+2],bytes[i+3])),
+        _ => assert false,
+    }
+}
+
+// A read always owns exactly its destination range. Hoist format selection
+// out of the conversion loop and keep the previous overlap untouched.
+pub fn unpack<T: radio.Sample>(layout: Layout, bytes: [u8], mut output: [T], offset: u64 = 0) {
+    let count = output.len()
+    assert offset+count*layout.bytes() <= bytes.len()
+    assert if layout == .LS4 { bytes.len()%8 == 0 && offset%2 == 0 } else { offset == 0 }
+    match layout {
+        .IQ8 => for k in 0..count { pair_at(.IQ8,bytes,2*k,mut output[k]) },
+        .IQ16 => for k in 0..count { pair_at(.IQ16,bytes,4*k,mut output[k]) },
+        .Real8 => for k in 0..count { output[k].set_adc(signed8(bytes[k]),0) },
+        .Real16 => for k in 0..count { output[k].set_adc(signed16(bytes[2*k],bytes[2*k+1]),0) },
+        .LS4 => for k in 0..count { pair_at(.LS4,bytes,offset+2*k,mut output[k]) },
+    }
+}
+
+// Accumulated bytes are bounded by the receiver's read quantum. Reuse the
+// allocation on each read, even when the OS returns a short fragment.
+priv fn read_bytes(fd: std.os.Fd, layout: Layout, start: u64, count: u64,
+    mut raw: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { Error } {
+    let size = layout.bytes()
+    let end = (start+count)*size
+    let from = if layout == .LS4 { (start*size/8)*8 } else { start*size }
+    let through = if layout == .LS4 { ((end+7)/8)*8 } else { end }
+    raw.clear()
+    while raw.len() < through-from {
+        let pos = from + raw.len()
+        let got = std.sys.Fs.read_at(fd,pos,through-pos,mut raw) catch { _ => fail .Read("IQ read failed at byte $pos") }
+        if got == 0 { fail .Read("Unexpected end of recording at byte $pos") }
+    }
+    start*size-from
+}
+
+pub fn read_block<T: radio.Sample>(fd: std.os.Fd, layout: Layout, start: u64,
+    mut raw: std.bytes.Bytes, mut samples: [T]) needs { std.sys.Fs } fails { Error } {
+    let offset = read_bytes(fd,layout,start,samples.len(),mut raw)?
+    unpack(layout,raw.view_of(),mut samples,offset)
+}
+
+// Zero-IF CM/CL tracking consumes only differences of the accumulated
+// samples. Decode each pair into the running total to avoid a second pass.
+@inline(always)
+priv fn add_pairs(layout: Layout, bytes: [u8], offset: u64, mut values: [radio.IQ]) {
+    let count = values.len()-1
+    let stride = layout.bytes()
+    assert offset+count*stride <= bytes.len()
+    assert if layout == .LS4 { bytes.len()%8 == 0 && offset%2 == 0 } else { offset == 0 }
+    let acc = values[0]
+    for k in 0..count {
+        let z = radio.IQ {}
+        pair_at(layout,bytes,offset+k*stride,mut z)
+        acc = acc.add(z)
+        values[k+1] = acc
+    }
+}
+
+fn unpack_integral(layout: Layout, bytes: [u8], offset: u64, mut values: [radio.IQ]) {
+    match layout {
+        .IQ8 => add_pairs(.IQ8,bytes,offset,mut values),
+        .IQ16 => add_pairs(.IQ16,bytes,offset,mut values),
+        .LS4 => add_pairs(.LS4,bytes,offset,mut values),
+        _ => assert false,
+    }
+}
+
+fn read_integral(fd: std.os.Fd, layout: Layout, start: u64,
+    mut raw: std.bytes.Bytes, mut values: [radio.IQ]) needs { std.sys.Fs } fails { Error } {
+    let offset = read_bytes(fd,layout,start,values.len()-1,mut raw)?
+    unpack_integral(layout,raw.view_of(),offset,mut values)
+}

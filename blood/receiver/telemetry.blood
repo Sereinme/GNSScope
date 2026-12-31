@@ -1,0 +1,187 @@
+namespace receiver
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum State { Search, Trial, Locked, Weak, Lost, Reacquiring }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Status { NoLock, NoTime, AwaitingMt10, UnhealthyMt10, UnhealthyL1Mt10, Unhealthy, MissingOrbit, MissingBias, Stale, Quality, Available, Preview, WeekConflict, NoAccuracy, TimeMismatch, AwaitingFrame, ComponentMismatch, InvalidOrbit, NotSampled }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Kind { Search, Acquired, Locked, Weak, Loss, Rejected, Recovered, Message, Orbit, Fix, Outage, Excluded, Note }
+
+@derive(Eq, std.Json)
+pub struct Event {
+    sample: u64, kind: Kind, key: Option<radio.Key> = .None, segment: u64 = 0,
+    message: Option<navigation.Message> = .None, frequency: Option<f64> = .None,
+    decision: Option<u64> = .None, delay: Option<u64> = .None, ratio: Option<f64> = .None,
+    detail: Option<str> = .None,
+}
+
+// CL cycles are relative to the first verified pilot prompt in a continuous
+// lock. Both timing fields refer to integration centres in file samples.
+@derive(Copy, Eq, std.Json)
+pub struct ClCarrier { phase: u64, center_sample: f64, origin_sample: f64, cycles: f64, split_hz: f64 }
+
+@derive(Copy, Eq, std.Json)
+pub struct CmQuality {
+    hz: f64, cn0: f64, ratio: f64, jitter: f64, cl: Option<ClCarrier> = .None,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Symbol {
+    key: radio.Key, segment: u64, origin: f64, index: u64, soft: f64,
+    @std.Json(omit_empty) cm: Option<CmQuality> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Frame {
+    key: radio.Key, segment: u64, origin: f64, end: u64, message: navigation.Message, bits: str,
+    // Rune L5 only stores the containing publication. In that case `end`
+    // is an upper bound, and parity corrections and polarity are unknown.
+    publication_only: bool = false,
+}
+
+pub fn bit_string(raw: [u8]) -> str {
+    let out = std.text.Builder.with_capacity(raw.len())
+    for x in raw { out.push_byte(48+(x&1)) }
+    out.finish()
+}
+
+// A partial observation may report C/N0 and Doppler independently. The
+// original archive schema required Doppler whenever a reading was present.
+@derive(Copy, Eq, std.Json)
+pub struct Reported {
+    cn0: bool = true, origin: bool = true, taps: bool = true, dll: bool = true,
+    pll: bool = true, code: bool = true, lock: bool = true,
+    @std.Json(omit_empty) missing_hz: Option<bool> = .None,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Reading {
+    origin: f64, end: u64, cn0: f64, hz: f64, phase: f64, error: f64, pll: f64,
+    code: f64, lock: f64, power: f64, early: radio.IQ, prompt: radio.IQ, late: radio.IQ,
+    secondary: Option<u64> = .None,
+    polarity: i8 = 0, edge: Option<f64> = .None, mean_hz: Option<f64> = .None,
+    jitter: f64 = 0.0, shift: i64 = 0,
+    aided: bool = false,
+    reported: Option<Reported> = .None,
+}
+
+pub fn Reading.fields(d: Reading) -> Reported { d.reported ?? Reported {} }
+
+pub fn Reading.frequency(d: Reading) -> Option<f64> {
+    if d.fields().missing_hz == .Some(true) { .None } else { .Some(d.hz) }
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct InPhase { early: f64, late: f64 }
+
+@derive(Eq, std.Json)
+pub struct Component {
+    key: radio.Key, state: State = .Search, segment: u64 = 0, reading: Option<Reading> = .None,
+    profile: Vec<radio.IQ> = [], profile_step: f64 = 0.0,
+    // Imported Rune C/A arms are magnitudes. Only a measured profile can
+    // supply their signed in-phase values. Older copies keep this absent.
+    @std.Json(omit_empty) sides_i: Option<InPhase> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct RecordedNav {
+    cl_phase: Option<u64> = .None, ratio: Option<f64> = .None, soft: Option<f64> = .None,
+    toe: Option<f64> = .None, iode: Option<u64> = .None, iodc: Option<u64> = .None,
+    bit_sync: Option<u64> = .None, age_ms: Option<u64> = .None, recent_symbols: Vec<i64> = [],
+    ephemeris: Option<bool> = .None, toi: Option<u64> = .None, page: Option<u64> = .None,
+    orbit_class: Option<str> = .None, channel: Option<str> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Row {
+    prn: u64, data: Component, pilot: Option<Component> = .None,
+    frames: u64 = 0, message: Option<navigation.Message> = .None, health: Option<bool> = .None,
+    periods: u64 = 0,
+    symbols: u64 = 0, frame_origin: Option<f64> = .None, week: Option<i64> = .None,
+    ura: Option<u64> = .None, satellite: Option<navigation.Satellite> = .None, transmit: Option<navigation.Time> = .None,
+    l1_healthy: Option<bool> = .None, orbit: Option<navigation.Orbit> = .None,
+    status: Status = .NoLock, source: Option<radio.Part> = .None, tx: Option<f64> = .None,
+    doppler: Option<f64> = .None, range: Option<f64> = .None, sigma: Option<f64> = .None,
+    residual: Option<f64> = .None, velocity_residual: Option<f64> = .None, used: bool = false,
+    az: Option<f64> = .None, el: Option<f64> = .None,
+    ionosphere: Option<f64> = .None, troposphere: Option<f64> = .None,
+    recorded: Option<RecordedNav> = .None,
+    @std.Json(omit_empty) range_shift_ms: Option<i64> = .None,
+    @std.Json(omit_empty) cm: Option<Symbol> = .None,
+    // A legacy snapshot with no solution age may still carry an observed
+    // pseudorange. Keep it out of the admitted range and PVT counters.
+    @std.Json(omit_empty) unaged_range: Option<f64> = .None,
+}
+
+pub fn Row.observed_range(r: Row) -> Option<f64> { if r.range.is_some() { r.range } else { r.unaged_range } }
+
+pub fn Row.reading(r: Row) -> Option<Reading> {
+    if r.pilot is .Some(p) && (p.key.part == .Q5 || r.source == .Some(p.key.part)) { return p.reading }
+    r.data.reading
+}
+
+pub fn Row.state(r: Row) -> State {
+    if r.pilot is .Some(p) && (p.key.part == .Q5 || r.source == .Some(p.key.part)) { return p.state }
+    r.data.state
+}
+
+pub fn Row.tracking_key(r: Row) -> (radio.Part,u64) {
+    if r.pilot is .Some(p) && (p.key.part == .Q5 || r.source == .Some(p.key.part)) { return (p.key.part,p.segment) }
+    (r.data.key.part,r.data.segment)
+}
+
+pub fn Row.cl_phase(r: Row) -> Option<u64> {
+    if r.recorded is .Some(meta) { return meta.cl_phase }
+    if r.pilot is .Some(p) && p.key.part == .Cl && p.reading is .Some(d) { return d.secondary }
+    .None
+}
+
+@derive(Eq, std.Json)
+pub struct RecordedPvt {
+    raw: str = "", smoothed: str = "", kalman: str = "", utc: str = "", status: str = "",
+}
+
+pub fn RecordedPvt.disposition(r: RecordedPvt, c: navigation.Candidate) -> str {
+    match c { .Raw => r.raw.clone(), .Smoothed => r.smoothed.clone(), .Kalman => r.kalman.clone() }
+}
+
+@derive(Eq, std.Json)
+pub struct IqStats {
+    samples: u64, mean_i: f64, mean_q: f64, rms_i: f64, rms_q: f64, peak: f64,
+    clipped: f64, correlation: f64, hist_i: Vec<u64>, hist_q: Vec<u64>,
+}
+
+@derive(Eq, std.Json)
+pub struct NavGlobal {
+    ionosphere: bool, ephemerides: u64, ionosphere_source: Option<str> = .None,
+    rinex_source: Option<str> = .None, rinex_week_source: Option<str> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Epoch {
+    sample: u64, total: u64, rows: Vec<Row> = [], events: Vec<Event> = [], peaks: Vec<radio.Peak> = [],
+    policy: navigation.Policy = .Strict, research_only: bool = false,
+    frames: Vec<Frame> = [], symbols: Vec<Symbol> = [],
+    spectrum: Vec<f64> = [], locks: u64 = 0, ranges: u64 = 0, decoded: u64 = 0,
+    candidates: navigation.Candidates = navigation.Candidates {}, receiver_tow: Option<f64> = .None,
+    gps: Option<navigation.Time> = .None, system: Option<navigation.Time> = .None,
+    tow: Option<f64> = .None, short_week: Option<i64> = .None, week_conflict: bool = false,
+    // Some replay sources include tracking snapshots between PVT epochs.
+    pvt_due: Option<bool> = .None,
+    held_fix: Option<navigation.Fix> = .None, held_age_ms: Option<u64> = .None,
+    recorded_pvt: Option<RecordedPvt> = .None,
+    iq: Option<IqStats> = .None, rms_dbfs: Option<f64> = .None, nav_global: Option<NavGlobal> = .None,
+    @std.Json(omit_empty) example: Option<Example> = .None,
+    @std.Json(omit_empty) unknown_age: Option<bool> = .None,
+}
+
+pub fn Epoch.range_snapshot(e: Epoch) -> bool {
+    e.pvt_due != .Some(false) || e.unknown_age == .Some(true) || e.ranges > 0
+}
+
+pub fn Epoch.row(e: Epoch, prn: u64) -> Option<u64> {
+    for i in 0..e.rows.len() { if e.rows[i].prn == prn { return .Some(i) } }
+    .None
+}

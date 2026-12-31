@@ -1,0 +1,473 @@
+namespace library
+
+// Each compressed epoch is independently readable. A small, ordered index
+// supports the timeline and charts without parsing every tracking record.
+// The index header binds these files to a particular run and configuration.
+pub const INDEX_VERSION: u64 = 2
+
+@derive(Eq, std.Json)
+pub struct Binding { version: u64, id: i64, started: i64, config: receiver.Config }
+
+@derive(Eq, std.Json)
+pub struct Stamp { sample: u64, kind: receiver.Kind, prn: u64, detail: Option<str> = .None }
+
+// The displayed trace selects one ranging component. For L1C a loss may
+// refer to the other component. Older Rune C/A records can report a trial
+// or a healthy channel without a Doppler reading. Keep those states apart
+// from plottable measurements. A bit is indexed by PRN, not by row order.
+@derive(Copy, Eq, std.Json)
+pub struct LockBits { present: u64 = 0, locked: u64 = 0, weak: u64 = 0, trial: u64 = 0 }
+
+priv fn LockBits.record(mut b: LockBits, c: receiver.Component, acquiring: bool = false) {
+    if c.key.prn == 0 || c.key.prn >= 64 { return }
+    let bit = 1u64<<c.key.prn
+    b.present |= bit
+    if acquiring { return }
+    match c.state {
+        .Locked => b.locked |= bit, .Weak => b.weak |= bit, .Trial => b.trial |= bit, _ => (),
+    }
+}
+
+@derive(Eq, std.Json)
+pub struct L1Channels {
+    data: LockBits = LockBits {}, pilot: LockBits = LockBits {}, pilot_events: Vec<u64> = [],
+}
+
+// Only samples that can be drawn belong in the index. A new segment breaks
+// a trace even if loss and reacquisition occurred inside one publication.
+@derive(Copy, Eq, std.Json)
+pub struct Trace {
+    prn: u64, segment: u64, part: radio.Part, weak: bool, cn0: f64,
+    hz: f64, dll: f64, pll: f64, code: f64, lock: f64,
+    range: Option<f64>, residual: Option<f64>, sigma: Option<f64>,
+    reported: Option<receiver.Reported> = .None,
+}
+
+// Geometry is indexed only at position epochs. The original angles remain
+// in the immutable epoch. A component change also starts a new sky track.
+@derive(Copy, Eq, std.Json)
+pub struct Direction { prn: u64, part: radio.Part, segment: u64, az: f64, el: f64 }
+
+pub fn direction(r: receiver.Row) -> Option<Direction> {
+    let .Some(az) = r.az else { return .None }
+    let .Some(el) = r.el else { return .None }
+    if r.prn == 0 || r.prn >= 64 || r.state() != .Locked || !az.is_finite() || !el.is_finite() || el < 0.0 || el > navigation.PI*0.5 { return .None }
+    let (part,segment) = r.tracking_key()
+    .Some(Direction { prn: r.prn, part, segment, az, el })
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct TrackFix { xyz: navigation.Point, speed: Option<navigation.Point> = .None, bias: f64, rms: f64, used: u64, reported: Option<navigation.FixFields> = .None }
+
+pub fn track(fix: Option<navigation.Fix>) -> Option<TrackFix> {
+    let .Some(f) = fix else { return .None }
+    let speed: Option<navigation.Point> = if f.velocity is .Some(v) { .Some(v.ecef) } else { .None }
+    .Some(TrackFix { xyz: f.ecef, speed, bias: f.bias, rms: f.rms, used: f.count, reported: f.reported })
+}
+
+@derive(Eq, std.Json)
+pub struct Mark {
+    sample: u64, offset: u64, size: u64, plain: u64, crc: u32,
+    locked: u64, ranges: u64, used: u64 = 0, frames: u64, events: u64,
+    xyz: Option<navigation.Point> = .None, speed: Option<f64> = .None,
+    clock: Option<f64> = .None, rms: Option<f64> = .None, gdop: Option<f64> = .None,
+    gps: Option<navigation.Time> = .None, scans: Option<u64> = .None,
+    stamps: Option<Vec<Stamp>> = .None,
+    traces: Option<Vec<Trace>> = .None,
+    raw: Option<TrackFix> = .None, smoothed: Option<TrackFix> = .None, filtered: Option<TrackFix> = .None,
+    selected: Option<navigation.Candidate> = .None, pdop: Option<f64> = .None,
+    rms_dbfs: Option<f64> = .None,
+    pvt_due: Option<bool> = .None,
+    saved_grids: Option<u64> = .None,
+    // Two bytes per satellite (PRN, C/N0 in quarter dB-Hz).
+    levels: Vec<u8> = [],
+    @std.Json(omit_empty) example: Option<receiver.Example> = .None,
+    @std.Json(omit_empty) sky: Option<Vec<Direction>> = .None,
+    @std.Json(omit_empty) channels: Option<L1Channels> = .None,
+    @std.Json(omit_empty) activity: Option<Activity> = .None,
+}
+
+pub fn Mark.trace(m: Mark, prn: u64) -> Option<Trace> {
+    if m.traces is .Some(rows) { for r in rows { if r.prn == prn { return .Some(r) } } }
+    .None
+}
+
+pub fn Mark.solution(m: Mark, choice: navigation.Candidate) -> Option<TrackFix> {
+    match choice { .Raw => m.raw, .Smoothed => m.smoothed, .Kalman => m.filtered }
+}
+
+pub fn Mark.level(m: Mark, prn: u64) -> Option<f64> {
+    for j in 0..m.levels.len()/2 {
+        if m.levels[2*j].to_u64() == prn { return .Some(m.levels[2*j+1].to_f64()/4.0) }
+    }
+    .None
+}
+
+pub fn mark(e: receiver.Epoch) -> Mark {
+    let m = Mark { sample: e.sample, offset: 0, size: 0, plain: 0, crc: 0, locked: e.locks,
+        ranges: e.ranges, frames: e.frames.len(), events: e.events.len(), gps: e.gps, scans: .Some(e.peaks.len()),
+        pvt_due: e.pvt_due, example: e.example, rms_dbfs: e.rms_dbfs }
+    let channels = L1Channels {}
+    let l1 = false
+    let stamps: Vec<Stamp> = []
+    for ev in e.events {
+        let prn = if ev.key is .Some(key) { key.prn } else { 0u64 }
+        if ev.key is .Some(key) && key.part == .Cp { channels.pilot_events.push(stamps.len()); l1 = true }
+        stamps.push(Stamp { sample: ev.sample, kind: ev.kind, prn, detail: ev.detail.clone() })
+    }
+    if !stamps.is_empty() { m.stamps = .Some(move stamps) }
+    for peak in e.peaks {
+        if peak.axes.is_some() && peak.key.prn > 0 && peak.key.prn < 64 {
+            m.saved_grids = .Some((m.saved_grids ?? 0)|(1u64<<peak.key.prn))
+        }
+    }
+    let traces: Vec<Trace> = []
+    let activity = Activity { range_snapshot: e.range_snapshot() }
+    for r in e.rows {
+        activity.record(r)
+        if r.data.key.part == .Cd || (r.data.key.part == .Ca && r.recorded.is_some()) {
+            l1 = true
+            let acquiring = r.recorded is .Some(nav) && nav.channel == .Some("Acquiring")
+            channels.data.record(r.data,acquiring)
+            if r.pilot is .Some(p) && p.key.part == .Cp { channels.pilot.record(p) }
+        }
+        if !(r.state() is .Locked | .Weak) { continue }
+        if r.reading() is .Some(v) {
+            let (part,segment) = r.tracking_key()
+            traces.push(Trace { prn: r.prn, part, segment, weak: r.state() == .Weak, cn0: v.cn0,
+                hz: r.doppler ?? v.hz, dll: v.error, pll: v.pll, code: v.code, lock: v.lock,
+                range: r.observed_range(), residual: r.residual, sigma: r.sigma, reported: v.reported })
+            if r.state() == .Weak || !v.fields().cn0 { continue }
+            m.levels.push(r.prn.to_u8())
+            m.levels.push((v.cn0*4.0).round().clamp(0.0,255.0).to_u8())
+        }
+    }
+    if l1 { m.channels = .Some(move channels) }
+    m.activity = .Some(activity)
+    m.traces = .Some(move traces)
+    m.raw = track(e.candidates.raw); m.smoothed = track(e.candidates.smoothed); m.filtered = track(e.candidates.kalman)
+    m.selected = e.candidates.selected
+    if e.candidates.choice() is .Some(f) {
+        let sky: Vec<Direction> = []
+        for r in e.rows { if direction(r) is .Some(d) { sky.push(d) } }
+        m.sky = .Some(move sky)
+        m.used = f.count
+        m.xyz = .Some(f.ecef)
+        if f.fields().bias { m.clock = .Some(f.bias) }
+        if f.fields().rms { m.rms = .Some(f.rms) }
+        if f.fields().gdop { m.gdop = .Some(f.dop.gdop) }
+        if f.fields().pdop { m.pdop = .Some(f.dop.pdop) }
+        m.speed = f.speed()
+    }
+    move m
+}
+
+// Only the fixed, 120-publication example owns its source records in memory.
+// File-backed replays always go through the checked archive reader below.
+pub const PREVIEW: i64 = -1
+pub struct Replay {
+    folder: str, marks: Vec<Mark> = [], total: u64 = 0, phase: Phase, id: i64,
+    demonstration: Vec<receiver.Epoch> = [],
+}
+
+pub fn Replay.archived(r: Replay) -> bool { r.id > 0 && r.phase == .Complete && !r.marks.is_empty() }
+pub fn Run.archived(r: Run) -> bool { r.id > 0 && r.phase == .Complete && r.summary.epochs > 0 }
+
+pub fn Replay.nearest(r: Replay, sample: u64) -> u64 {
+    let hi = r.marks.len()
+    let lo = 0u64
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if r.marks[mid].sample < sample { lo = mid+1 } else { hi = mid }
+    }
+    if lo == 0 { return 0 }
+    if lo == r.marks.len() || sample-r.marks[lo-1].sample <= r.marks[lo].sample-sample { lo-1 } else { lo }
+}
+
+pub fn read_at(fd: std.os.Fd, start: u64, size: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { receiver.Error } {
+    let data = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd,start,size,mut data) catch { _ => fail .Archive("Archive read failed at $start") }
+    if n != size { fail .Archive("Truncated archive at $start") }
+    move data
+}
+
+priv const MAX_EPOCH: u64 = 134217728
+
+pub fn Mark.read(m: Mark, fd: std.os.Fd) -> receiver.Epoch needs { std.sys.Fs } fails { receiver.Error } {
+    if m.size > MAX_EPOCH || m.plain > MAX_EPOCH || m.size == 0 || m.plain == 0 { fail .Archive("Invalid epoch length") }
+    let buf = read_at(fd,m.offset,m.size)?
+    m.unpack(buf.view_of())?
+}
+
+priv fn Mark.unpack(m: Mark, raw: [u8]) -> receiver.Epoch fails { receiver.Error } {
+    if std.hash.crc32(raw) != m.crc { fail .Archive("Checksum mismatch at sample ${m.sample}") }
+    let bytes = std.compress.deflate.inflate_into_exact(raw,m.plain,1048576) catch { _ => fail .Archive("Invalid compressed epoch") }
+    let e = std.json.decode_bytes<receiver.Epoch>(bytes) catch { _ => fail .Archive("Invalid epoch at sample ${m.sample}") }
+    if e.sample != m.sample || e.example != m.example || e.sample > e.total || e.rows.len() > 63 || e.ranges != m.ranges || e.locks != m.locked {
+        fail .Archive("Index and epoch disagree")
+    }
+    move e
+}
+
+pub fn Mark.checked(m: Mark, fd: std.os.Fd, total: u64, mut digest: std.crypto.Sha256) -> receiver.Epoch
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if m.size > MAX_EPOCH || m.plain > MAX_EPOCH || m.size == 0 || m.plain == 0 { fail .Archive("Invalid epoch length") }
+    let buf = read_at(fd,m.offset,m.size)?
+    let e = m.unpack(buf.view_of())?
+    let expected = mark(e)
+    expected.offset = m.offset; expected.size = m.size; expected.plain = m.plain; expected.crc = m.crc
+    if expected != m || (total > 0 && e.total != total) { fail .Archive("Incorrect timeline at sample ${m.sample}") }
+    digest.update(buf.view_of())
+    move e
+}
+
+pub fn Replay.open(r: Replay) -> std.os.Fd needs { std.sys.Fs } fails { receiver.Error } {
+    if r.id == PREVIEW { fail .Invalid("A preview has no archive") }
+    std.sys.Fs.open("${r.folder}/records",.ReadNonBlockNoFollow) catch { _ => fail .Archive("Cannot read run ${r.id} records") }
+}
+
+pub fn Replay.load(r: Replay, index: u64) -> receiver.Epoch needs { std.sys.Fs } fails { receiver.Error } {
+    if index >= r.marks.len() { fail .Invalid("Epoch outside the run") }
+    if r.id == PREVIEW {
+        if index >= r.demonstration.len() { fail .Invalid("Preview frame unavailable") }
+        return r.demonstration[index].clone()
+    }
+    let fd = r.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    r.marks[index].read(fd)?
+}
+
+pub fn Replay.verify(r: Replay) needs { std.sys.Fs } fails { receiver.Error } {
+    let fd = r.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    let digest = std.crypto.Sha256.new()
+    for m in r.marks { let _ = m.checked(fd,r.total,mut digest)? }
+}
+
+priv fn header(run: Run, version: u64 = INDEX_VERSION) -> str {
+    let h = Binding { version, id: run.id, started: run.started, config: run.config.clone() }
+    "${std.json.encode(h)}\n"
+}
+
+// Version one did not index tracking channels or candidate paths. Rebuild
+// the missing columns in memory only, checking all fields it did record.
+priv fn upgrade(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
+    let e = m.read(file)?
+    let full = mark(e)
+    full.offset = m.offset; full.size = m.size; full.plain = m.plain; full.crc = m.crc
+    let check = full.clone()
+    check.traces = .None; check.raw = .None; check.smoothed = .None; check.filtered = .None
+    check.selected = .None; check.pdop = .None; check.sky = .None
+    if m.rms_dbfs.is_none() { check.rms_dbfs = .None }
+    if m.channels.is_none() { check.channels = .None }
+    if m.activity.is_none() { check.activity = .None }
+    if m.scans.is_none() { check.gps = .None; check.scans = .None; check.stamps = .None }
+    if m != check { fail .Archive("Invalid version one timeline at sample ${m.sample}") }
+    move full
+}
+
+// Early V2 imports predate the saved-grid bitmap. Later V2 records can
+// lack sky directions, L1 channel states, IQ power or satellite activity.
+// Rebuild only absent columns without modifying disk.
+// An explicit null or a conflicting value still fails verification.
+priv fn upgrade_columns(m: Mark, file: std.os.Fd, grids: bool, sky: bool, channels: bool, power: bool) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
+    let full = mark(m.read(file)?)
+    full.offset = m.offset; full.size = m.size; full.plain = m.plain; full.crc = m.crc
+    let check = full.clone()
+    if grids { check.saved_grids = .None }
+    if sky { check.sky = .None }
+    if channels { check.channels = .None }
+    if power { check.rms_dbfs = .None }
+    if m.activity.is_none() { check.activity = .None }
+    if m != check { fail .Archive("Invalid historical timeline at sample ${m.sample}") }
+    move full
+}
+
+pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
+    s.replay_cancellable(run,std.sync.Atomic.new(false))?
+}
+
+pub fn Store.replay_cancellable(s: Store, run: Run, cancel: std.sync.Atomic<bool>) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
+    let replay = Replay { folder: s.folder(run.id), id: run.id, phase: run.phase, total: run.summary.total }
+    walk_index(s,run,cancel,false) { move m, file =>
+        if run.phase != .Complete && replay.marks.is_empty() { replay.total = m.read(file)?.total }
+        replay.marks.push(move m)
+    }?
+    move replay
+}
+
+// Verify the sealed files on the writer's thread before publishing Complete.
+// The controller already owns the announced marks and needs only the last
+// batch. Avoid allocating a second complete timeline at the end of a run.
+pub fn Store.check_seal(s: Store, run: Run, summary: Summary, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    let sealed = run.clone()
+    sealed.phase = .Complete; sealed.summary = summary.clone()
+    walk_index(s,sealed,cancel,false) { move m, _file => let _ = move m }?
+}
+
+// An export or comparison needs one decoded epoch at a time, not a second
+// in-memory timeline. Callers must only publish their results after the
+// last index and file length checks have succeeded.
+pub fn Store.visit_checked(s: Store, run: Run, cancel: std.sync.Atomic<bool>, emit: |receiver.Epoch| -> () fails E)
+    -> [u8; 32] needs { std.sys.Fs } fails { receiver.Error, E } {
+    if run.phase != .Complete { fail .Invalid("Select a completed run") }
+    let digest = std.crypto.Sha256.new()
+    walk_index(s,run,cancel,false) { move m, file =>
+        let e = m.checked(file,run.summary.total,mut digest)?
+        if e.policy != run.config.policy || e.research_only != (run.config.policy != .Strict) { fail .Archive("Health policy mismatch in #${run.id}") }
+        emit(e)?
+    }?
+    digest.finish()
+}
+
+priv fn entry(raw: [u8], legacy: bool, run: Run, file: std.os.Fd, offset: u64, length: u64) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
+    let m = std.json.decode_bytes<Mark>(raw) catch { _ => fail .Archive("Invalid timeline entry") }
+    if m.example != run.config.example { fail .Archive("Example provenance differs from the run settings") }
+    if m.offset != offset || offset > length || m.size > length-offset || m.size == 0 || m.size > MAX_EPOCH ||
+        m.plain == 0 || m.plain > MAX_EPOCH || m.levels.len() > 126 || m.levels.len()%2 != 0 {
+        fail .Archive("Invalid record size in run ${run.id}")
+    }
+    if m.activity.is_none() && (try std.json.Cursor.new(raw).field("activity")) is .Ok(_) { fail .Archive("Invalid satellite activity") }
+    if legacy { return upgrade(m,file)? }
+    if m.scans.is_none() || m.traces.is_none() { fail .Archive("Missing indexed telemetry") }
+    let grids = run.summary.history.is_some() && run.config.family == .L1Ca && (m.scans ?? 0) > 0 && m.saved_grids.is_none() &&
+        (try std.json.Cursor.new(raw).field("saved_grids")) is .Err(_)
+    let sky = m.xyz.is_some() && m.sky.is_none()
+    if sky && (try std.json.Cursor.new(raw).field("sky")) is .Ok(_) { fail .Archive("Invalid sky track") }
+    let channels = m.channels.is_none() && (run.config.family == .L1C || (run.config.family == .L1Ca && run.summary.history.is_some()))
+    if channels && (try std.json.Cursor.new(raw).field("channels")) is .Ok(_) { fail .Archive("Invalid channel states") }
+    let power = m.rms_dbfs.is_none() && (try std.json.Cursor.new(raw).field("rms_dbfs")) is .Err(_)
+    if grids || sky || channels || power || m.activity.is_none() { return upgrade_columns(m,file,grids,sky,channels,power)? }
+    move m
+}
+
+// Both random-access replay and sequential analysis validate the exact same
+// binding, versions and boundaries. Keep at most one split line between reads.
+priv fn walk_index(s: Store, run: Run, cancel: std.sync.Atomic<bool>, removing: bool, emit: |move Mark,std.os.Fd| -> () fails E)
+    needs { std.sys.Fs } fails { receiver.Error, E } {
+    let folder = s.folder(run.id)
+    let closed = run.phase == .Complete
+    let historical = run.summary.history.is_some()
+    if historical && !closed && !removing { fail .Archive("Interrupted history copies cannot be replayed") }
+    if cancel.load(.Acquire) { fail .Cancelled }
+    let index = std.sys.Fs.open("$folder/index",.ReadNonBlockNoFollow) catch { _ => fail .Archive("Cannot open the replay index") }
+    defer std.sys.Fs.close_quiet(move index)
+    let info = std.sys.Fs.stat_fd(index) catch { _ => fail .Archive("Missing replay index") }
+    let first = header(run)
+    if info.kind != .File || info.len < first.len() { fail .Archive("Invalid replay index") }
+    let binding = read_at(index,0,first.len())?
+    let txt = binding.to_str() catch { _ => fail .Archive("Replay index encoding error") }
+    let legacy = txt != first
+    if legacy && txt != header(run,1) { fail .Archive("Replay files belong to another run") }
+    let crc = std.hash.crc32(binding.view_of())
+    let file = std.sys.Fs.open("$folder/records",.ReadNonBlockNoFollow) catch { _ => fail .Archive("Cannot read run ${run.id} records") }
+    defer std.sys.Fs.close_quiet(move file)
+    let stat = std.sys.Fs.stat_fd(file) catch { _ => fail .Archive("No record file") }
+    if stat.kind != .File { fail .Archive("Invalid record file") }
+    let position = first.len()
+    let count = 0u64
+    let offset = 0u64
+    let last = 0u64
+    let tail = std.bytes.Bytes.new()
+    while position < info.len && !(run.phase == .Running && count == run.summary.epochs) {
+        if cancel.load(.Acquire) { fail .Cancelled }
+        let buf = read_at(index,position,std.num.min(info.len-position,262144u64))?
+        let raw = buf.view_of()
+        if closed { crc = std.hash.crc32_from(crc,raw) }
+        position += raw.len()
+        let start = 0u64
+        for i in 0..raw.len() {
+            if raw[i] != 10 { continue }
+            if cancel.load(.Acquire) { fail .Cancelled }
+            if tail.len()+i-start > 1048576 { fail .Archive("Invalid index entry size") }
+            let m = if tail.is_empty() { entry(raw[start..i],legacy,run,file,offset,stat.len)? } else {
+                tail.push_bytes(raw[start..i]); entry(tail.view_of(),legacy,run,file,offset,stat.len)?
+            }
+            tail.clear(); start = i+1
+            if m.sample <= last && (!historical || count != 0) {
+                fail .Archive("Invalid record boundary in run ${run.id}")
+            }
+            offset += m.size; last = m.sample; count += 1
+            emit(move m,file)?
+            // Unannounced marks from a live writer arrive on the worker channel.
+            if run.phase == .Running && count == run.summary.epochs { break }
+        }
+        if run.phase == .Running {
+            // The writer may already have appended the next batch. Hash just
+            // the bytes up to the newline of the last announced publication.
+            let n = if count == run.summary.epochs { start } else { raw.len() }
+            crc = std.hash.crc32_from(crc,raw[0..n])
+            if count == run.summary.epochs { break }
+        }
+        if tail.len()+raw.len()-start > 1048576 { fail .Archive("Invalid index entry size") }
+        tail.push_bytes(raw[start..])
+    }
+    if cancel.load(.Acquire) { fail .Cancelled }
+    if (closed || run.phase == .Running) && crc != run.summary.index_crc { fail .Archive("Replay index checksum mismatch") }
+    if run.phase == .Running && (count != run.summary.epochs || offset != run.summary.bytes || last > run.summary.samples) {
+        fail .Archive("Incomplete live replay prefix")
+    }
+    if removing && !tail.is_empty() { fail .Archive("Unrecognized data after the last index entry") }
+    if closed && (!tail.is_empty() || count != run.summary.epochs || offset != stat.len ||
+        offset != run.summary.bytes || last != run.summary.samples || last > run.summary.total || (!historical && last != run.summary.total)) { fail .Archive("Incomplete recording archive") }
+    if run.summary.history is .Some(h) && h.empty_cm.is_some() {
+        if !closed || !run.config.preview || !run.summary.empty_cm() { fail .Archive("Invalid empty CM archive") }
+    } else if count == 0 { fail .Archive("No published epochs") }
+}
+
+pub struct Writer {
+    summary: Summary = Summary {}, priv scratch: std.compress.deflate.CompressScratch,
+    priv buf: Vec<u8> = [],
+}
+
+pub fn write(fd: std.os.Fd, data: [u8]) needs { std.sys.Fs } fails { receiver.Error } {
+    std.sys.Fs.write_all(fd,data) catch { _ => fail .Archive("Failed to write the processing run") }
+}
+
+pub fn Writer.begin(run: Run, index: std.os.Fd) -> Writer needs { std.sys.Fs } fails { receiver.Error } {
+    let head = header(run)
+    write(index,head)?
+    Writer { scratch: std.compress.deflate.CompressScratch.new(), summary: Summary { index_crc: std.hash.crc32(head), history: run.summary.history.clone() } }
+}
+
+pub fn Writer.append(mut w: Writer, records: std.os.Fd, index: std.os.Fd, e: receiver.Epoch) -> Mark
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if (e.sample <= w.summary.samples && (w.summary.epochs != 0 || w.summary.history.is_none())) || e.sample > e.total || (w.summary.total > 0 && e.total != w.summary.total) {
+        fail .Archive("Out-of-order epoch")
+    }
+    let value = std.json.encode(e)
+    if value.len() > MAX_EPOCH { fail .Archive("Epoch exceeds archive limit") }
+    w.buf.clear()
+    let n = std.compress.deflate.deflate_zlib_level_with_scratch_into(value,1,mut w.scratch,mut w.buf)
+    if n > MAX_EPOCH { fail .Archive("Compressed record too large") }
+    let m = mark(e)
+    m.plain = value.len(); m.size = n; m.crc = std.hash.crc32(w.buf); m.offset = w.summary.bytes
+    let line = "${std.json.encode(m)}\n"
+    if line.len() > 1048577 { fail .Archive("Index entry exceeds archive limit") }
+    write(records,w.buf)?
+    write(index,line)?
+    w.summary.observe(m,e.total)
+    w.summary.bytes += n
+    w.summary.index_crc = std.hash.crc32_from(w.summary.index_crc,line)
+    move m
+}
+
+pub fn Summary.observe(mut summary: Summary, m: Mark, total: u64) {
+    summary.samples = m.sample
+    summary.total = total
+    summary.epochs += 1
+    summary.frames += m.frames
+    summary.ranges += m.ranges
+    summary.used += m.used
+    if m.xyz.is_some() {
+        summary.fixes += 1
+        if summary.first.is_none() { summary.first = .Some(m.sample) }
+    }
+}
+
+pub fn Writer.seal(w: Writer, records: std.os.Fd, index: std.os.Fd) needs { std.sys.Fs } fails { receiver.Error } {
+    if w.summary.total == 0 || (w.summary.epochs == 0 && !w.summary.empty_cm()) ||
+        (w.summary.history.is_none() && w.summary.samples != w.summary.total) { fail .Archive("Incomplete receiver output") }
+    std.sys.Fs.sync(records,.Stable) catch { _ => fail .Archive("Failed to flush epoch data") }
+    std.sys.Fs.sync(index,.Stable) catch { _ => fail .Archive("Failed to flush the replay index") }
+}

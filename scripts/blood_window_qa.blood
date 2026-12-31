@@ -1,0 +1,215 @@
+namespace gnsscope
+
+// Test-only entry point. Use disposable libraries for both launch and input checks.
+pub extern service WindowCheck {
+    fn step(n: u64) -> u64 = "gnsscope_window_check"
+}
+
+@derive(std.Json)
+priv struct LiveTiming {
+    page: Page, updates: u64, mean_ms: f64, median_ms: f64, p95_ms: f64,
+    over_16_67_ms: u64, over_25_ms: u64, updates_per_second: f64,
+}
+
+priv fn verify_step(step: u64) needs { WindowCheck } fails { receiver.Error } {
+    if WindowCheck.step(step) != 1 { fail .Archive("AppKit step $step failed") }
+}
+
+// Only the isolated build calls this observer. The normal desktop startup,
+// worker dispatch, close event and persistence paths are left in control.
+priv struct LaunchCheck { waiting: bool = false, closed: bool = false, error: str = "" }
+
+priv fn inspect_launch(mut check: LaunchCheck, mut r: ui.app.Runner<Window,Msg>, s: Desk) needs { WindowCheck } {
+    if check.closed { return }
+    let early = s.store.path.ends_with("pending.sqlite3")
+    if !s.runs.is_empty() {
+        if s.runs.len() != 1 || s.selected != 1 || s.editing || s.unattended || !s.error.is_empty() {
+            check.error = "Unexpected saved run on launch · ${s.error}"
+        } else if s.opening.wanted != 0 {
+            if !s.reading_replay || s.opening.sent != s.opening.wanted || s.analysis.length() != 0 {
+                check.error = "Saved index was loaded on the window thread"
+            } else {
+                let stop = main_view().child("middle").child("waiting").child("stop-open")
+                if (try presented(mut r,stop,"Cancel loading")) is .Err(_) { check.error = "Replay loading action missing" }
+                check.waiting = true
+                if !early && check.error.is_empty() { return }
+            }
+        } else if !check.waiting || !s.analysis.file.archived() || s.analysis.length() != 120 ||
+            s.analysis.current.example != .Some(.Demo) || s.analysis.location.epoch != 119 {
+            check.error = "Saved replay failed to restore"
+        } else {
+            let tab = analysis_view().child("tabs").index(0).child("Overview")
+            if (try presented(mut r,tab,"Overview")) is .Err(_) { return }
+        }
+        check.closed = WindowCheck.step(10) == 1
+        return
+    }
+    if s.selected != library.PREVIEW || s.editing || s.unattended || !s.runs.is_empty() || s.active != 0 || !s.error.is_empty() {
+        check.error = "Unexpected initial state · ${s.error}"
+    } else if s.analysis.file.phase == .Running {
+        if !s.reading_replay { check.error = "Preview did not reach the worker" }
+        else {
+            check.waiting = true
+            if !early { return }
+        }
+    } else if early || !check.waiting || s.analysis.file.phase != .Complete || s.analysis.length() != 120 ||
+        s.analysis.location.epoch != 39 || s.analysis.current.sample != 16000000 || s.analysis.current.locks != 8 ||
+        s.analysis.current.example != .Some(.Demo) || s.analysis.file.archived() || !s.prefs.checkpoints.is_empty() {
+        check.error = "Invalid simulation in the native window"
+    } else {
+        // A completed read schedules a redraw. Only close once Blood has
+        // presented the actual analysis controls in the main window.
+        let tab = analysis_view().child("tabs").index(0).child("Overview")
+        if (try presented(mut r,tab,"Overview")) is .Err(_) { return }
+    }
+    check.closed = WindowCheck.step(10) == 1
+}
+
+priv fn verify_launch(check: LaunchCheck) fails { receiver.Error } {
+    if !check.error.is_empty() { fail .Archive(check.error.clone()) }
+    if !check.closed || !check.waiting { fail .Archive("Launch observer missed the native close event") }
+}
+
+priv fn live_check(db: str) needs { ui.WindowHost, ui.desktop.Host, WindowCheck, DropHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { receiver.Error } {
+    let store = library.Store { path: db.clone() }
+    let lease = store.start()?
+    defer lease.release()
+    let s = Desk.new(store,true)?
+    if s.selected != 1 || s.runs.len() != 1 || !s.runs[0].simulated() { fail .Invalid("Expected a private demo library") }
+    s.w = 1180.0; s.h = 706.0; s.prefs = Preferences {}
+    let r = ui.app.Runner.open<Window,Msg>()
+    defer r.close()
+    defer detach_drop()
+    r.set_idle_wait_ms(0)
+    let buf: [u8; 24579] = [0u8; 24579]
+    for _ in 0..5u64 { turn(mut r,mut s)?; let _ = s.drop_io(mut buf) }
+    verify_step(0)?
+    let .Some(info) = r.window(.Main) else { fail .Archive("No native window") }
+    let hz = WindowCheck.step(9)
+    std.sys.Stdio.eprintln("Window ${info.w} × ${info.h}, backing scale ${info.scale}, display maximum $hz Hz")
+    click(mut r,mut s,88,150)?
+    verify_step(1)?; turn(mut r,mut s)?
+    if !s.query.is_empty() { fail .Archive("IME preedit committed early") }
+    verify_step(2)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.query != "测试#4" { fail .Archive("IME commit failed · ${s.query}") }
+    verify_step(3)?; turn(mut r,mut s)?
+    if s.query != "测试#4" { fail .Archive("IME cancellation edited the query") }
+    keypress(mut r,mut s,44,true)?
+    let _ = s.drop_io(mut buf)
+    // Only this test application's appearance changes. Both explicitly
+    // themed windows must reflect the system choice on the next turn.
+    s.apply(.Theme(.None))?; verify_step(12)?
+    if !s.sync_theme(0) || s.prefs.dark || s.theme_unknown { fail .Archive("System light appearance not applied") }
+    r.invalidate_all(); turn(mut r,mut s)?; turn(mut r,mut s)?; verify_step(14)?
+    verify_step(13)?
+    if s.sync_theme(1) || !s.sync_theme(2_000_000_000) || !s.prefs.dark { fail .Archive("System dark appearance not applied") }
+    r.invalidate_all(); turn(mut r,mut s)?; turn(mut r,mut s)?; verify_step(15)?
+    s.apply(.Theme(.Some(true)))?; verify_step(12)?
+    if s.sync_theme(5_000_000_000) || !s.prefs.dark { fail .Archive("Manual appearance was lost") }
+    verify_step(15)?; verify_step(16)?
+    verify_step(6)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+    if s.settings || r.window_handle(.Preferences) != 0 { fail .Archive("Settings close lost") }
+    verify_step(11)?
+    s.query = ""; s.apply(.Select(1))?; r.invalidate(.Main)
+    // Exercise the real window's event-driven loop without the continuous
+    // headless frame request. Bound idle waits for diagnosing missed events.
+    s.unattended = false; s.prefs.reduced = true; r.set_idle_wait_ms(16)
+    for _ in 0..3u64 { turn(mut r,mut s)? }
+    let commands = ui.Id.root().child("root").child("workspace").child("bar").child("commands")
+    let rect = presented(mut r,commands,"commands")?
+    let entered = r.now_ns()
+    verify_step((rect.x+rect.w*0.5).to_u64()*65536+(rect.y+rect.h*0.5).to_u64())?
+    for _ in 0..150u64 {
+        turn(mut r,mut s)?
+        if s.hint.visible || r.now_ns() > entered+1800000000 { break }
+    }
+    if !s.hint.visible || s.hint.node != commands || s.hint.keyboard || !s.hint.text.contains("⌘K") || r.now_ns() < entered+350000000 {
+        fail .Archive("Native hint timer · ${s.hint.text} · ${r.now_ns()-entered} ns")
+    }
+    turn(mut r,mut s)?
+    let _ = presented(mut r,ui.Id.root().child("root").child("hint").child("bubble"),"native hint")?
+    verify_step(380*65536+info.h.to_u64()-68)?
+    for _ in 0..4u64 { turn(mut r,mut s)? }
+    if s.hint.visible { fail .Archive("Native hint remained over the chart") }
+    let results: Vec<LiveTiming> = []
+    for page in [Page.Overview,.Tracking,.Acquisition,.Signal] {
+        s.navigate(0,page)?; r.invalidate(.Main)
+        if page == .Signal { s.analysis.location.panes.left.waterfall = true }
+        for _ in 0..4u64 { turn(mut r,mut s)? }
+        let elapsed: Vec<u64> = []
+        let total = 0u64; let over = 0u64; let gaps = 0u64
+        let target = motion_target(mut r,page,s.analysis.location.active().chart())?
+        for i in 0..66u64 {
+            let x = target.x(i); let y = target.y
+            let start = std.sys.Clock.now()
+            verify_step(x.to_u64()*65536+y.to_u64())?
+            // Native polling and presentation can happen in separate turns.
+            // Wait for the new hit before posting the next motion event.
+            let updated = false
+            let activity = std.text.Builder.new()
+            for _ in 0..8u64 {
+                let ok = window_step(mut r,mut s,|mut state,move msg,mut _cmds| {
+                    if msg is .Point(h,_) { activity.push_str(" ${library.name(h.kind)} ${h.x} ${h.y}") }
+                    if msg is .Grid(_,.Move(pt)) { activity.push_str(" Grid ${pt.x} ${pt.y}") }
+                    if msg is .Leave { activity.push_str(" left") }
+                    let moved = msg is .Point(_,_) | .Grid(_,.Move(_))
+                    state.apply(move msg) catch { e => state.error = library.explain(e) }
+                    if moved && target.hit(state.analysis.hover,x) { updated = true }
+                })
+                if !ok || !s.error.is_empty() { fail .Archive("Pointer event error · ${s.error}") }
+                let now = r.now_ns()
+                sync_hint(mut r,mut s,now)
+                sync_images(mut r,mut s)
+                if updated { break }
+            }
+            if !updated { fail .Archive("No new ${library.name(target.kind)} at ($x, $y) · ${r.window(.Main)} · events [${activity.finish()}]") }
+            let ns = std.sys.Clock.now()-start
+            if i < 6 { continue }
+            if ns > 16666667 { over += 1 }
+            if ns > 25000000 { gaps += 1 }
+            elapsed.push(ns); total += ns
+        }
+        elapsed.sort()
+        results.push(LiveTiming { page, updates: elapsed.len(), mean_ms: total.to_f64()/60e6,
+            median_ms: elapsed[30].to_f64()*1e-6, p95_ms: elapsed[56].to_f64()*1e-6,
+            over_16_67_ms: over, over_25_ms: gaps, updates_per_second: 60e9/total.to_f64() })
+    }
+    std.sys.Stdio.eprintln(std.json.encode(results))
+    s.unattended = true; r.set_idle_wait_ms(0)
+    verify_step(7)?
+    for _ in 0..5u64 { turn(mut r,mut s)? }
+    verify_step(8)?
+    s.apply(.New)?; s.apply(.Set("rate","incomplete"))?
+    verify_step(4)?
+    if !s.drop_io(mut buf) || !s.dragging { fail .Archive("Missing drag hover") }
+    r.invalidate(.Main); turn(mut r,mut s)?
+    verify_step(5)?
+    if !s.drop_io(mut buf) || s.dragging || !s.editing || s.draft.read("file") != "/录制/测量 #1.LS4" ||
+        s.drafts.len() != 1 || s.drafts[0].read("rate") != "incomplete" || s.input.request.is_none() || s.runs.len() != 1 {
+        fail .Archive("Native file drop changed the existing draft or launched a job")
+    }
+    verify_step(10)?
+    let closed = false
+    for _ in 0..4u64 {
+        if !window_step(mut r,mut s,|mut state,move msg,mut _effects| { if msg is .Quit { state.panel = .Exit } }) { break }
+        if s.panel == .Exit { closed = true; break }
+    }
+    if !closed { fail .Archive("Window close did not reach Blood") }
+    std.sys.Stdio.eprintln("AppKit window, IME, hover timer, private drop, resize, system appearance, settings and close passed")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, DropHost, WindowCheck } {
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "--ui" {
+            provide { FilePanels } {
+                desktop(args) catch { e => { std.sys.Stdio.eprintln(library.explain(e)); return 2 } }
+            }
+            return 0
+        }
+        if args.len() != 1 { return 2 }
+        live_check(args[0]) catch { e => { std.sys.Stdio.eprintln(library.explain(e)); return 2 } }
+        0
+    }
+}

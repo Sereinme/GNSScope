@@ -1,0 +1,100 @@
+namespace gnsscope
+
+// Exercise the same bounded channel as a real window before the interaction
+// probe starts. Never save a new checkpoint in a probe library.
+pub fn probe_index_read(mut s: Desk, id: i64) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { receiver.Error } {
+    let requests = std.sync.Channel.new<ReplayRequest>(1)
+    let replies = std.sync.Channel.new<ReplayReply>(1)
+    defer requests.release(); defer replies.release()
+    let stop = std.sync.Atomic.new(false)
+    if !s.replay_io(requests,replies,stop) || !s.reading_replay || s.opening.sent == 0 || s.analysis.length() != 0 {
+        fail .Archive("Index read reached the window thread")
+    }
+    let start = std.sys.Clock.now()
+    scope {
+        let reader = fork { replay_worker(requests,replies,stop) }
+        while s.reading_replay && std.sys.Clock.now()-start < 90_000_000_000 {
+            let _ = s.replay_io(requests,replies,stop)
+            if s.reading_replay { std.sys.Clock.sleep(std.time.millis(1)) }
+        }
+        stop.store(true,.Release); requests.close(); replies.close(); reader.join_ok()
+    }
+    let empty = s.index(id) is .Some(i) && s.runs[i].summary.empty_cm()
+    if s.reading_replay || s.opening.wanted != 0 || s.selected != id || s.analysis.file.id != id || (s.analysis.length() == 0) != empty {
+        fail .Archive("Could not open replay #$id · ${s.error}")
+    }
+}
+
+// Hold the reply at a deterministic boundary instead of assuming which
+// thread will win a race on a fast machine or a single-thread worker pool.
+pub fn probe_index_switch(expected: Desk) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
+    let s = Desk.new(expected.store,true,true)?
+    let requests = std.sync.Channel.new<ReplayRequest>(1)
+    let replies = std.sync.Channel.new<ReplayReply>(1)
+    defer requests.release(); defer replies.release()
+    let stop = std.sync.Atomic.new(false)
+    if s.selected != 4 || s.analysis.length() != 0 || s.opening.fallback.is_empty() || !s.replay_io(requests,replies,stop) {
+        fail .Archive("Startup read was not deferred")
+    }
+    let first = requests.try_recv() catch { _ => fail .Archive("No startup request") }
+    let .Some(old) = move first.opening else { fail .Archive("Wrong startup request") }
+    let late = old.view().reply(stop)
+    if late.opened.is_none() { fail .Archive("Reader failed · ${late.error}") }
+    s.select(2)?; s.select(4)?
+    if s.opening.wanted == late.token || s.replay_io(requests,replies,stop) || !stop.load(.Acquire) || requests.len() != 0 {
+        fail .Archive("Previous index read not cancelled")
+    }
+    if replies.try_send(move late) is .Err(_) || !s.replay_io(requests,replies,stop) || stop.load(.Acquire) ||
+        s.analysis.length() != 0 || s.opening.sent != s.opening.wanted || !s.opening.fallback.is_empty() {
+        fail .Archive("Late reply won an A/B/A switch")
+    }
+    let second = requests.try_recv() catch { _ => fail .Archive("No replacement read") }
+    let .Some(job) = move second.opening else { fail .Archive("Expected another index") }
+    s.apply(.New)?; s.apply(.Set("rate","private edit"))?
+    if replies.try_send(job.view().reply(stop)) is .Err(_) || !s.replay_io(requests,replies,stop) || !s.editing ||
+        s.draft.read("rate") != "private edit" || s.analysis.current != expected.analysis.current ||
+        s.analysis.location != expected.analysis.location || s.analysis.pinned != expected.analysis.pinned ||
+        s.analysis.levels != expected.analysis.levels || s.analysis.events.entries != expected.analysis.events.entries {
+        fail .Archive("Index load lost the draft, checkpoint or event history")
+    }
+    s.select(2)?; let _ = s.replay_io(requests,replies,stop)
+    let aborted = requests.try_recv() catch { _ => fail .Archive("No cancellation request") }
+    let .Some(cancelled) = move aborted.opening else { fail .Archive("Wrong cancellation request") }
+    s.apply(.StopOpening)?; let _ = s.replay_io(requests,replies,stop)
+    let res = cancelled.view().reply(stop)
+    if !stop.load(.Acquire) || res.opened.is_some() || res.error.is_empty() || replies.try_send(move res) is .Err(_) ||
+        !s.replay_io(requests,replies,stop) || s.selected != 0 || !s.editing || !s.error.is_empty() || s.reading_replay {
+        fail .Archive("Cancelled read changed the active draft")
+    }
+    s.runs[2].summary.index_crc ^= 1; s.select(2)?
+    if (try probe_index_read(mut s,2)) is .Ok(_) || s.opening.error.is_empty() || s.analysis.length() != 0 || s.selected != 2 {
+        fail .Archive("Damaged replay did not fail in isolation")
+    }
+    s.runs[2].summary.index_crc ^= 1; s.select(2)?; probe_index_read(mut s,2)?
+    if !s.opening.error.is_empty() || !s.error.is_empty() || s.analysis.length() != expected.analysis.length() {
+        fail .Archive("Retry failed after a rejected index")
+    }
+    let fallback = Desk.new(expected.store,true,true)?
+    fallback.open_failed("unavailable")
+    if fallback.selected != 2 || fallback.opening.wanted == 0 || !fallback.error.contains("#4") { fail .Archive("Resume missed a usable fallback") }
+    probe_index_read(mut fallback,2)?
+    let explicit = Desk.new(expected.store,true,true)?
+    let token = explicit.opening.wanted
+    explicit.select(4)?
+    if explicit.opening.wanted != token || !explicit.opening.fallback.is_empty() { fail .Archive("Explicit selection retained startup fallback") }
+    explicit.open_failed("unavailable")
+    if explicit.selected != 4 || explicit.opening.error.is_empty() { fail .Archive("Explicit selection silently changed recording") }
+    explicit.select(4)?; explicit.apply(.New)?; explicit.error = "draft validation"
+    explicit.open_failed("unavailable")
+    if !explicit.editing || explicit.error != "draft validation" || explicit.opening.error != "unavailable" { fail .Archive("Reader error overwrote draft validation") }
+    let tasks = std.sync.Channel.new<ExportRequest>(1)
+    defer tasks.release()
+    explicit.calculate(tasks,std.sync.Atomic.new(false))?
+    if !explicit.opening.compare || explicit.selected != 2 || tasks.len() != 1 { fail .Archive("Missing deferred comparison") }
+    let _ = tasks.try_recv() catch { _ => fail .Archive("Missing experiment request") }
+    tasks.close()
+    probe_index_read(mut explicit,2)?
+    if explicit.editing || explicit.analysis.location.active().page != .Compare || !explicit.experiment.results {
+        fail .Archive("Loading the baseline displaced the requested comparison")
+    }
+}

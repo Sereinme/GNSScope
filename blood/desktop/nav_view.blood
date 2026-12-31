@@ -1,0 +1,296 @@
+namespace gnsscope
+
+pub fn event_name(k: Ink, kind: receiver.Kind) -> str {
+    if !k.zh { return library.name(kind) }
+    match kind {
+        .Search => "搜索", .Acquired => "捕获", .Locked => "锁定", .Weak => "弱锁", .Loss => "失锁",
+        .Rejected => "拒绝", .Recovered => "重新锁定", .Message => "电文", .Orbit => "星历", .Fix => "定位",
+        .Outage => "中断", .Excluded => "排除", .Note => "记录",
+    }
+}
+
+pub fn fix_time(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, f: radio.Family) {
+    if e.week_conflict {
+        label(mut v,k.t("Week sources disagree. Absolute time unavailable.","周号来源冲突，无法确定绝对时间。"),k.amber,12.0)
+        return
+    }
+    if e.system is .Some(t) {
+        pair(mut v,k,if f == .B1I { "BDT" } else { "GPS" },"${t.week}   ·   ${fmt(t.tow,6)} s")
+    } else if e.short_week is .Some(w) { pair(mut v,k,"WN mod 1024","$w   ·   ${opt(e.tow,6)} s") }
+    if e.recorded_pvt is .Some(x) && !x.utc.is_empty() { pair(mut v,k,"UTC",x.utc,true) }
+    else if e.gps is .Some(g) { pair(mut v,k,"UTC",g.utc(),true) }
+}
+
+pub fn message_type(f: radio.Family, prn: u64) -> str {
+    match f {
+        .L1Ca => "LNAV", .L1C => "CNAV-2", .L2C | .L5 => "CNAV",
+        .B1I => library.name(f.data(prn)),
+    }
+}
+
+priv fn bits_view(mut v: ui.View<Msg>, k: Ink, frame: receiver.Frame, w: f32) {
+    let n = frame.bits.len()
+    if n == 0 { return }
+    let cols = if n > 600 && w > 660.0 { 90u64 } else if n > 300 { 60u64 } else { 30u64 }
+    let rows = (n+cols-1)/cols
+    let dx = (w-44.0)/cols.to_f32()
+    let dy = if n > 600 { 9.0f32 } else { 14.0f32 }
+    v.col("bits",ui.Box { w: fixed(w), h: fixed(rows.to_f32()*dy+2.0) }) { mut v =>
+        for j in 0..rows {
+            let y = j.to_f32()*dy
+            if dy >= 12.0 || j%2 == 0 { text_at(mut v,"${j*cols+1}",0.0,y,36.0,k.faint,10.0,.Right) }
+            for i in 0..cols {
+                let at = j*cols+i
+                if at >= n { break }
+                let on = frame.bits.byte(at) == 49
+                bar(mut v,44.0+i.to_f32()*dx,y+1.0,dx-1.0,dy-2.0,if on { k.accent } else { k.line },1.5)
+            }
+        }
+    }
+    v.describe_label("$n ${k.t("bits","位电文")}")
+}
+
+priv fn bias_ns(value: Option<f64>) -> str {
+    if value is .Some(v) { fmt(v*1e9,4) } else { "—" }
+}
+
+priv fn message_details(mut v: ui.View<Msg>, k: Ink, r: receiver.Row, f: radio.Family) {
+    let title = message_type(f,r.prn)
+    heading(mut v,k,"${f.sv(r.prn)}   ·   $title",reason(k,r.status))
+    let symbols = if r.recorded.is_some() && f != .L5 { "—" } else { "${r.symbols}" }
+    pair(mut v,k,k.t("Data segment / symbols / frames","数据段 / 符号数 / 帧数"),"#${r.data.segment}   /   $symbols   /   ${r.frames}")
+    if f == .L2C { pair(mut v,k,k.t("CL phase","CL 码段相位"),show_val(r.cl_phase())) }
+    if r.cm is .Some(s) && s.cm is .Some(q) {
+        pair(mut v,k,k.t("Peak ratio","峰值比"),fmt(q.ratio,3))
+        pair(mut v,k,k.t("Soft symbol","软判决符号"),fmt(s.soft,4))
+    }
+    if f == .L5 {
+        pair(mut v,k,"MT10 · L5 / L1","${health(k,r.health)}   /   ${health(k,r.l1_healthy)}")
+    } else { pair(mut v,k,k.t("Broadcast health","广播健康状态"),health(k,r.health)) }
+    if r.recorded is .Some(x) {
+        if x.bit_sync.is_some() { pair(mut v,k,k.t("Bit sync · ms","比特同步 · ms"),show_val(x.bit_sync)) }
+        if x.ratio.is_some() { pair(mut v,k,k.t("Peak ratio","峰值比"),opt(x.ratio,3)) }
+        if x.soft.is_some() { pair(mut v,k,k.t("Soft symbol","软判决符号"),opt(x.soft,4)) }
+    }
+    let .Some(m) = r.message else { label(mut v,k.t("No validated message in this segment.","当前跟踪段暂无校验通过的电文。"),k.faint,12.0); return }
+    let page = if r.recorded is .Some(x) { show_val(x.page) } else { "${m.page}" }
+    pair(mut v,k,k.t("Last message / page","最近电文 / 页码"),"${m.id}   /   $page")
+    pair(mut v,k,k.t("Start sample","帧起点采样"),opt(r.frame_origin,3))
+    pair(mut v,k,k.t("Week / TOW","周号 / 周内秒"),"${show_val(r.week)}   /   ${fmt(m.anchor.tow,3)} s",true)
+    if r.recorded is .Some(x) {
+        if x.toi.is_some() { pair(mut v,k,"TOI",show_val(x.toi)); pair(mut v,k,k.t("Corrections","纠错数"),"${m.corrected}") }
+        if x.age_ms.is_some() { pair(mut v,k,k.t("Age · ms","电文龄期 · ms"),show_val(x.age_ms)) }
+    } else { pair(mut v,k,k.t("Inverted polarity","极性反转"),if m.inverted { k.t("Yes","是") } else { k.t("No","否") }) }
+    if m.cnav2 is .Some(info) {
+        pair(mut v,k,"TOI  /  ITOW","${info.toi}   /   ${info.itow}")
+        pair(mut v,k,k.t("Corrected · SF1 / SF2 / SF3","纠错 · SF1 / SF2 / SF3"),"${info.sf1}   /   ${info.sf2}   /   ${info.sf3}")
+        pair(mut v,k,"ISC · L1CD / L1CP · ns","${bias_ns(info.data)}   /   ${bias_ns(info.pilot)}")
+        pair(mut v,k,"TGD · ns",bias_ns(info.tgd))
+        pair(mut v,k,"URA ED / NED₀","${info.ura_ed}   /   ${info.ura_ned0}")
+    } else if f == .B1I { pair(mut v,k,k.t("BCH corrections","BCH 纠错数"),"${m.corrected}") }
+    else if f == .L2C || f == .L5 { pair(mut v,k,"URA",show_val(r.ura)) }
+}
+
+priv fn orbit_details(mut v: ui.View<Msg>, k: Ink, r: receiver.Row) {
+    let .Some(o) = r.orbit else {
+        if r.recorded is .Some(x) && (x.ephemeris == .Some(true) || x.orbit_class.is_some()) {
+            heading(mut v,k,k.t("Ephemeris summary","星历摘要"),"Rune")
+            if x.orbit_class is .Some(tag) { pair(mut v,k,k.t("Orbit","轨道类型"),tag) }
+            if x.toe.is_some() { pair(mut v,k,"Toe · s",opt(x.toe,0)) }
+            if x.iode.is_some() { pair(mut v,k,"IODE / IODC","${show_val(x.iode)}   /   ${show_val(x.iodc)}") }
+            label(mut v,k.t("Full orbit parameters were not saved.","此归档未记录完整轨道参数。"),k.faint,12.0)
+            return
+        }
+        no_data(mut v,k,"no-orbit",k.t("No usable ephemeris in this segment","此跟踪段尚无可用星历")); return
+    }
+    heading(mut v,k,k.t("Ephemeris","星历"),if o.rinex { "RINEX" } else { k.t("Broadcast","广播") })
+    pair(mut v,k,"Toe / Toc","${fmt(o.toe,0)}   /   ${fmt(o.toc,0)} s",true)
+    pair(mut v,k,"IODE / IODC","${o.iode}   /   ${o.iodc}")
+    pair(mut v,k,"√A · m½",fmt(o.sqrt_a,9))
+    pair(mut v,k,"e",fmt(o.ecc,12))
+    pair(mut v,k,"i₀ · rad",fmt(o.i0,10))
+    pair(mut v,k,"Ω₀ · rad",fmt(o.node,10))
+    pair(mut v,k,"ω · rad",fmt(o.omega,10))
+    pair(mut v,k,"M₀ · rad",fmt(o.m0,10))
+    pair(mut v,k,"af₀ · µs",fmt(o.af0*1e6,5))
+    pair(mut v,k,"af₁ · ns/s",fmt(o.af1*1e9,6))
+    pair(mut v,k,"TGD · ns",fmt(o.tgd*1e9,4))
+    pair(mut v,k,"ISC · ns",fmt(o.isc*1e9,4))
+}
+
+// A filter is a view change. It must neither seek to the first loss nor
+// accidentally select the satellite in the other pane.
+pub fn Analysis.loss_log(mut a: Analysis, side: u64, prn: u64, confirmed: bool) {
+    if side > 1 || (side == 1 && !a.location.split) || !a.knows_prn(prn) { return }
+    a.remember()
+    let p = a.location.panes.at(side)
+    if p.prn != prn { p.clear_grid() }
+    p.prn = prn; p.event_prn = true
+    a.location.panes.set(side,p); a.location.side = side
+    a.location.event_kind = if confirmed { .None } else { .Some(.Loss) }
+    a.location.incident = if confirmed { .Some(.Confirmed) } else { .None }
+    a.location.log = true; a.location.event_page = .None
+    a.hover = .None; a.expanded = false
+}
+
+priv fn loss_links(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, prn: u64) {
+    if prn == 0 { return }
+    let total = 0u64; let confirmed = 0u64
+    for e in a.events.entries {
+        if e.prn != prn || e.kind != .Loss { continue }
+        total += 1
+        if e.incident == .Confirmed { confirmed += 1 }
+    }
+    if total == 0 { return }
+    let sv = f.sv(prn)
+    v.row("loss-links",ui.Box { h: fixed(26.0), align: .Center, gap: 8.0 }) { mut v =>
+        cell(mut v,"name",k.t("$sv  ·  Lock history","$sv  ·  锁定历史"),.Fill,k.muted,12.0,ui.FACE_MEDIUM)
+        button(mut v,k,"losses","${k.t("All LOSS","全部 LOSS")}  $total",.LossLog(side,prn,false),.Normal,.Hug,25.0,11.5)
+        hint(mut v,k.t("All recorded LOSS events for $sv, including trial failures","$sv 的全部 LOSS 记录，含试跟踪失败"))
+        button(mut v,k,"confirmed","${k.t("Confirmed","确认失锁")}  $confirmed",.LossLog(side,prn,true),.Normal,.Hug,25.0,11.5)
+        hint(mut v,k.t("Only losses after a confirmed lock on the same channel","仅查看同一通道确认锁定后的失锁"))
+    }
+}
+
+pub fn cm_prompt(mut v: ui.View<Msg>, k: Ink, r: receiver.Row) {
+    let .Some(d) = r.data.reading else {
+        label(mut v,k.t("No CM prompt at this epoch.","当前历元没有 CM 相关值。"),k.muted,12.0)
+        return
+    }
+    let ratio: Option<f64> = if r.recorded is .Some(x) { x.ratio } else { .Some(d.power) }
+    let origin = d.origin.round().to_u64()
+    pair(mut v,k,k.t("Code origin","码起点采样"),"$origin",true)
+    pair(mut v,k,k.t("Delay · samples","延迟 · 采样"),"${origin%204600}")
+    pair(mut v,k,k.t("Doppler","多普勒"),"${fmt(d.hz,3)} Hz")
+    if d.fields().cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz") }
+    pair(mut v,k,k.t("Prompt ratio","即时相关比"),opt(ratio,3))
+    let lock = if r.recorded.is_some() { k.t("Coherence","相干度") } else { k.t("Squared coherence","相干度平方") }
+    pair(mut v,k,lock,fmt(d.lock,5))
+    pair(mut v,k,k.t("Phase error","相位误差"),"${fmt(d.pll*radio.TAU,5)} rad")
+}
+
+priv fn cm_events(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64) {
+    let e = a.current
+    let start = if e.events.len() > 4 { e.events.len()-4 } else { 0u64 }
+    if start > 0 { button(mut v,k,"all-events",k.t("All ${e.events.len()} events","全部 ${e.events.len()} 个事件"),.OpenLog,.Normal,.Fill) }
+    for slot in start..e.events.len() {
+        let ev = e.events[slot]
+        let row = EventRow { epoch: a.location.epoch, slot }
+        let .Some(entry) = a.events.get(row) else { continue }
+        v.col("cm-event-$slot",ui.Box { gap: 3.0 }) { mut v =>
+            if slot > 0 { line(mut v,k,"rule") }
+            button(mut v,k,"select","${incident_name(k,entry)}    ·    ${ev.sample}    ›",.ReviewAt(side,row),.Normal,.Fill,25.0)
+            pair(mut v,k,k.t("Decision end · exclusive","判决右端点 · 不含"),show_val(ev.decision))
+            if ev.frequency.is_some() { pair(mut v,k,k.t("Doppler · Hz","多普勒 · Hz"),opt(ev.frequency,3)) }
+            if ev.delay.is_some() { pair(mut v,k,k.t("Delay · samples","延迟 · 采样"),show_val(ev.delay)) }
+            if ev.ratio.is_some() {
+                let name = if ev.kind == .Acquired { k.t("Peak / mean","峰均比") } else { k.t("Prompt ratio","即时相关比") }
+                pair(mut v,k,name,opt(ev.ratio,3))
+            }
+        }
+    }
+}
+
+priv fn cm_diagnostic(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, f: radio.Family, prn: u64, w: f32) {
+    let e = a.current
+    let .Some(i) = e.row(prn) else { return }
+    let r = e.rows[i]
+    heading(mut v,k,"GPS-L2CM  ·  ${f.sv(prn)}",state_name(k,r.data.state))
+    label(mut v,k.t("CM tracking only. No CL, CNAV, ranges or PVT.","仅跟踪 CM，不处理 CL、CNAV、伪距或定位。"),k.muted,12.0)
+    loss_links(mut v,k,a,f,side,prn)
+    if w >= 660.0 && !e.events.is_empty() {
+        v.row("cm-detail",ui.Box { gap: 16.0 }) { mut v =>
+            v.col("prompt",ui.Box { gap: 3.0 }) { mut v => cm_prompt(mut v,k,r) }
+            line(mut v,k,"rule",true)
+            v.col("events",ui.Box { gap: 3.0 }) { mut v => cm_events(mut v,k,a,side) }
+        }
+    } else {
+        v.col("prompt",ui.Box { gap: 3.0 }) { mut v => cm_prompt(mut v,k,r) }
+        cm_events(mut v,k,a,side)
+    }
+}
+
+pub fn navigation_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+    let a = s.analysis
+    let e = a.current
+    let p = a.location.panes.at(side)
+    let f = run.config.family
+    let prn = focused(e,p)
+    if run.config.preview {
+        if run.summary.history.is_some() && !run.summary.detail.is_empty() {
+            label(mut v,k.t("Partial Rune history. Earlier readings or events are unavailable.","Rune 只保存了部分历史，较早的跟踪读数或事件已缺失。"),k.amber,12.0)
+        }
+        cm_diagnostic(mut v,k,a,side,f,prn,w); return
+    }
+    if f == .L5 {
+        let policy = library.policy(run.config.policy)
+        let hint = if e.research_only { k.t("Offline research only","仅限离线研究") } else { k.t("MT10 L5 health required","要求 MT10 的 L5 健康标志有效") }
+        label(mut v,"L5  ·  $policy    $hint",if e.research_only { k.amber } else { k.muted },12.0,ui.FACE_MEDIUM)
+    }
+    if e.nav_global is .Some(nav) {
+        let iono = if nav.ionosphere { nav.ionosphere_source ?? k.t("Available","可用") } else { k.t("Unavailable","不可用") }
+        pair(mut v,k,k.t("Ephemerides / ionosphere","星历数 / 电离层模型"),"${nav.ephemerides}   /   $iono")
+        if nav.rinex_source is .Some(src) { pair(mut v,k,"RINEX",src) }
+        if nav.rinex_week_source is .Some(src) { pair(mut v,k,k.t("Week source","周号来源"),src) }
+    }
+    legend(mut v,k,a,p,f,side,w)
+    nav_band(mut v,k,a,run,side,prn,w)
+    loss_links(mut v,k,a,f,side,prn)
+    satellites(mut v,k,a,f,side,w)
+    if prn == 0 { return }
+    line(mut v,k,"message-rule")
+    if e.row(prn) is .Some(j) && e.rows[j].state() == .Locked {
+        active_navigation(mut v,k,e.rows[j],e,f,w)
+    } else {
+        let sv = f.sv(prn)
+        no_data(mut v,k,"no-current-nav",k.t("$sv has no confirmed lock at this epoch.","$sv 在当前历元没有确认锁定。"),50.0)
+    }
+    archived_messages(mut v,k,a,f,side,prn,s.rate(),w)
+}
+
+priv fn active_navigation(mut v: ui.View<Msg>, k: Ink, r: receiver.Row, e: receiver.Epoch, f: radio.Family, w: f32) {
+    if w > 665.0 {
+        v.row("details",ui.Box { gap: 16.0 }) { mut v =>
+            v.col("data",ui.Box { gap: 4.0 }) { mut v => message_details(mut v,k,r,f); fix_time(mut v,k,e,f) }
+            line(mut v,k,"separator",true)
+            v.col("orbit",ui.Box { gap: 4.0 }) { mut v => orbit_details(mut v,k,r) }
+        }
+    } else { message_details(mut v,k,r,f); fix_time(mut v,k,e,f); orbit_details(mut v,k,r) }
+    line(mut v,k,"raw-rule")
+    if r.recorded is .Some(x) && !x.recent_symbols.is_empty() {
+        let count = x.recent_symbols.len()
+        heading(mut v,k,k.t("Recent soft symbols","近期软判决符号"),"$count  ·  ±127")
+        v.col("soft",ui.Box { w: fixed(w), h: fixed(67.0) }) { mut v =>
+            let dx = w/count.to_f32()
+            bar(mut v,0.0,33.0,w,1.0,k.line)
+            for j in 0..count {
+                let y = x.recent_symbols[j].to_f32()*0.25
+                bar(mut v,dx*j.to_f32(),33.0-y.max(0.0),(dx-1.0).max(0.5),y.abs(),if y >= 0.0 { k.accent } else { k.sky })
+            }
+        }
+    }
+}
+
+priv fn archived_messages(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, prn: u64, rate: f64, w: f32) {
+    let e = a.current
+    for i in 0..e.frames.len() {
+        let frame = e.frames[i]
+        if frame.key.prn != prn { continue }
+        v.col("frame-$i",ui.Box { gap: 8.0 }) { mut v =>
+            let start = fmt(frame.origin/rate,6)
+            heading(mut v,k,"${f.sv(prn)}  ·  ${frame.message.id}","$start s   ·   ${frame.bits.len()} bit")
+            bits_view(mut v,k,frame,w)
+        }
+    }
+    heading(mut v,k,k.t("Jump to message","跳转到电文"),f.sv(prn))
+    let n = 0u64
+    for ev in a.events.entries {
+        if ev.kind != .Message || ev.prn != prn { continue }
+        let time = fmt(ev.sample.to_f64()/rate,4)
+        let row = ev.row
+        let selected = a.location.epoch == row.epoch && a.location.event_slot == .Some(row.slot)
+        button(mut v,k,"jump-${row.epoch}-${row.slot}","$time s   ·   ${ev.sample}   ·   #${row.epoch+1}.${row.slot+1}",.ReviewAt(side,row),if selected { .Selected } else { .Normal },.Fill,25.0)
+        n += 1
+    }
+    if n == 0 { label(mut v,k.t("No archived message for this satellite","所选卫星没有归档电文"),k.faint,12.0) }
+}

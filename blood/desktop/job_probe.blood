@@ -1,0 +1,609 @@
+namespace gnsscope
+
+priv fn inspect_now(mut s: Desk) needs { std.sys.Clock, std.sys.Fs } fails { receiver.Error } {
+    let .Some(q) = s.input.request else { fail .Archive("Missing input check") }
+    let result = InputReply { token: q.token, info: receiver.Recording.read(q.path) }
+    s.input_result(result)?
+}
+
+priv fn probe_inputs(mut s: Desk, c: receiver.Config) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
+    let files: Vec<str> = [std.path.with_extension_in(std.path.host_flavor(),c.file,"ini") ?? "",c.file.clone()]
+    s.apply(.Show(.Examples))?; s.apply(.Files([c.file.clone()]))?
+    if s.panel != .Examples || s.input.request.is_some() { fail .Archive("File drop behind a modal") }
+    s.apply(.Show(.Closed))?
+    if recording_choice(files) == .Some((1u64,false)) { s.apply(.Files(files))? }
+    else { s.apply(.Files([c.file.clone()]))? }
+    let reads = std.sync.Channel.new<InputRead>(1)
+    let replies = std.sync.Channel.new<InputReply>(1)
+    defer reads.release(); defer replies.release()
+    if !s.input_io(reads,replies) || !s.input.sent || s.draft.read("file") != c.file || !s.runs.is_empty() {
+        fail .Archive("Recording selection was not deferred")
+    }
+    // Replace the outstanding request with a second read of the same file.
+    let old = s.input.serial
+    s.apply(.Reset)?; s.apply(.Set("rate","unfinished"))?
+    s.input_result(InputReply { token: old, info: receiver.Recording { bytes: .Some(200000) } })?
+    if s.input.request.is_none() || s.draft.recording.is_some() { fail .Archive("Stale recording check") }
+    let start = std.sys.Clock.now()
+    scope {
+        let worker = fork { recording_worker(reads,replies) }
+        while s.input.request.is_some() && std.sys.Clock.now()-start < 10_000_000_000 {
+            let _ = s.input_io(reads,replies)
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        reads.close(); replies.close(); worker.join_ok()
+    }
+    if s.input.request.is_some() || s.draft.recording != .Some(receiver.Recording.read(c.file)) ||
+        s.draft.read("rate") != "unfinished" || s.draft.warning.is_empty() { fail .Archive("Background read replaced the edit") }
+    s.draft = Draft.new(c)
+    s.apply(.Submit)?
+    let token = s.input.serial
+    s.apply(.Set("interval_ms","invalid"))?
+    s.input_result(InputReply { token, info: receiver.Recording.read(c.file) })?
+    if !s.runs.is_empty() || s.draft.read("interval_ms") != "invalid" { fail .Archive("Obsolete launch ran") }
+    s.apply(.Clear)?
+}
+
+// Run the application's workers against a fresh library. The caller
+// supplies the IQ fixture, never the user's installed preferences or queue.
+pub fn probe_jobs(path: str, config: receiver.Config)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host, std.sys.Stdio } fails { receiver.Error } {
+    if receiver.inspect(config)? <= config.interval_ms*64*(config.rate/1000) { fail .Invalid("Need more than 64 epochs") }
+    let store = library.Store { path: path.clone() }
+    let lease = store.start()?
+    defer lease.release()
+    let s = Desk.new(store,false)?
+    if !s.runs.is_empty() || store.get("workbench.v1")?.is_some() { fail .Invalid("Use a new library for the job probe") }
+    let queue = std.sync.Channel.new<library.Run>(1)
+    let notices = std.sync.Channel.new<library.Update>(8)
+    let tasks = std.sync.Channel.new<ExportRequest>(1)
+    let receipts = std.sync.Channel.new<Receipt>(1)
+    defer queue.release()
+    defer notices.release()
+    defer tasks.release()
+    defer receipts.release()
+    let control = library.Controls.new()
+    let cancel = std.sync.Atomic.new(false)
+    probe_preview(store,tasks,cancel)?
+    probe_inputs(mut s,config)?
+    probe_presets(mut s,config,tasks,cancel)?
+    for kind in [receiver.Example.Reference,.Zero] {
+        s.apply(.Show(.Examples))?; s.apply(.Example(kind))?
+        if s.panel != .Closed || !s.editing || s.draft.config()? != receiver.example_config(kind) || s.draft.samples == 0 {
+            fail .Archive("Example draft did not open")
+        }
+        s.apply(.Set("duration_ms","0"))?
+        if s.draft.warning.is_empty() || (try s.apply(.Submit)) is .Ok(_) { fail .Archive("Example duration ignored") }
+        s.apply(.Reset)?; s.apply(.Clear)?
+    }
+    if config.family == .L1Ca {
+        s.draft = Draft.new(config); s.draft.found(receiver.Recording.read(config.file))
+        s.apply(.Week(.Manual))?; s.apply(.Set("reference_week","1999"))?
+        s.apply(.Week(.Date))?; s.apply(.Set("recording_date","2026-02-29"))?
+        if s.draft.warning.is_empty() || (try s.draft.config()) is .Ok(_) { fail .Archive("Invalid date reused an inactive week") }
+        s.apply(.Set("recording_date","2026-07-01"))?
+        s.apply(.Family(.L2C))?
+        if s.draft.config()?.reference().is_some() { fail .Archive("L1 date leaked to L2C") }
+        s.apply(.Family(.L1Ca))?
+        if s.draft.config()?.reference() != .Some(2425) { fail .Archive("Changing signals erased the draft date") }
+        s.apply(.Week(.Manual))?
+        if s.draft.config()?.reference() != .Some(1999) { fail .Archive("Manual reference lost") }
+        s.apply(.Week(.Auto))?
+        if s.draft.config()?.recording_time != receiver.recording_time(config.file) { fail .Archive("Wrong file time") }
+    }
+    s.draft = Draft.new(config)
+    let _ = dispatch(mut s,.Submit,queue,notices,control,tasks,receipts,cancel)?
+    inspect_now(mut s)?; s.next_job(queue,control)?
+    let _ = dispatch(mut s,.Pause,queue,notices,control,tasks,receipts,cancel)?
+    if !s.paused || !control.pause.load(.Acquire) || s.active != 1 { fail .Archive("Pause failed") }
+    let failure: Option<receiver.Error> = .None
+    scope {
+        let receive = fork { library.worker(store,queue,notices,control) }
+        let writer = fork { exports(store,tasks,receipts,cancel) }
+        exercise(mut s,queue,notices,control,tasks,receipts,cancel) catch { e => failure = .Some(move e) }
+        control.cancel.store(true,.Release); cancel.store(true,.Release)
+        queue.close(); tasks.close(); notices.close(); receipts.close()
+        receive.join_ok(); writer.join_ok()
+    }
+    if move failure is .Some(e) { fail move e }
+    probe_saved_items(mut s)?
+    probe_project_storage(mut s)?
+    let restored = Desk.new(store,false)?
+    if restored.selected != 4 || restored.analysis.location != s.analysis.location || restored.prefs != s.prefs ||
+        restored.analysis.levels != s.analysis.levels || restored.analysis.levels.epochs != restored.analysis.length() ||
+        restored.analysis.current != s.analysis.current || restored.editing || !restored.drafts.is_empty() || restored.draft.modified {
+        fail .Archive("Checkpoint or preferences changed on restart")
+    }
+    let pref = restored.experiment.selection
+    if restored.figure_style.is_none() || restored.figure_style != s.figure_style { fail .Archive("Figure style changed on restart") }
+    if pref.ids != [4i64,2] || pref.base != 2 || pref.origins[0] != .Unknown || !restored.experiment.fixed.is_empty() ||
+        !restored.experiment.csv.is_empty() || restored.study.is_some() || restored.baseline.id != 0 ||
+        !restored.analysis.aligned.pairs.is_empty() { fail .Archive("Transient reference data survived restart") }
+    restored.analysis.file.verify()?
+    probe_index_switch(restored)?
+    if restored.organizer.scope.is_some() || !restored.prefs.grouped() || restored.prefs.project_for(restored.runs[0]) != "独立" ||
+        restored.prefs.project_for(restored.runs[2]) != "测量" { fail .Archive("Lost project membership or persisted a temporary filter") }
+    probe_replay_reader(mut restored)?
+    probe_deletion(mut restored)?
+    std.sys.Stdio.write_out("${std.json.encode(restored.runs)}\n") catch { _ => fail .Archive("Cannot print results") }
+}
+
+// Drive the same channel used by a new window. A draft can be edited while
+// the worker prepares the sky and the user can return without starting over.
+priv fn probe_preview(store: library.Store, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
+    let s = Desk.new(store,false)?
+    let requests = std.sync.Channel.new<ReplayRequest>(1)
+    let replies = std.sync.Channel.new<ReplayReply>(1)
+    defer requests.release(); defer replies.release()
+    let stop_read = std.sync.Atomic.new(false)
+    s.show_example()
+    if !s.replay_io(requests,replies,stop_read) || !s.reading_replay || s.analysis.length() != 0 { fail .Archive("Preview was not deferred") }
+    s.apply(.New)?; s.apply(.Set("rate","retain my draft"))?
+    let start = std.sys.Clock.now()
+    scope {
+        let reader = fork { replay_worker(requests,replies,stop_read) }
+        while s.reading_replay && std.sys.Clock.now()-start < 30_000_000_000 {
+            let _ = s.replay_io(requests,replies,stop_read)
+            if s.reading_replay { std.sys.Clock.sleep(std.time.millis(1)) }
+        }
+        requests.close(); replies.close(); reader.join_ok()
+    }
+    let .Some(run) = s.displayed() else { fail .Archive("Missing preview") }
+    if !s.editing || s.reading_replay || run.id != library.PREVIEW || run.phase != .Complete || !run.simulated() || run.archived() ||
+        run.summary.fixes != 100 || run.summary.ranges != 788 || run.summary.used != 688 || s.analysis.file.archived() ||
+        s.analysis.length() != 120 || s.analysis.events.epochs != 120 || s.analysis.levels.epochs != 120 || s.rate() != 4000000.0 ||
+        s.analysis.current.sample != 16000000 || s.analysis.current.locks != 8 { fail .Archive("Wrong preview or lost draft · ${run.summary.detail}") }
+    s.apply(.Show(.Commands))?; s.apply(.Command("preview"))?
+    let show = s.resolve_palette(.Execute); s.apply(move show)?
+    if s.editing || s.panel != .Closed || s.draft.read("rate") != "retain my draft" { fail .Archive("Preview replaced a draft") }
+    s.apply(.Satellite(0,16))?; s.apply(.Pin)?; s.apply(.Review(EventRow { epoch: 51, slot: 0 }))?
+    if s.analysis.current.locks != 7 || !(s.analysis.loss is .Some(loss) && loss.key.prn == 16 && loss.prior is .Some(r) && r.epoch == 50) ||
+        !(s.analysis.pinned is .Some(e) && e.sample == 16000000) { fail .Archive("Preview lost pinned or preceding lock evidence") }
+    s.apply(.Back)?; s.apply(.Page(0,.Acquisition))?
+    if s.analysis.location.epoch != 39 || s.analysis.scans.is_empty() || s.analysis.scans[0].peaks.is_empty() { fail .Archive("No preview scan") }
+    s.apply(.Seek(119))?; s.apply(.Page(0,.Signal))?; s.apply(.Spectrum(0,.Waterfall))?
+    s.apply(.Page(1,.Tracking))?; s.apply(.Satellite(1,16))?; s.apply(.Profile(1,.Plot(.Arms)))?
+    if !s.update_example() || s.update_example() || s.analysis.channels.len() != 2 || s.analysis.spectra.revision != 64 ||
+        s.analysis.channels[1].at(50).is_none() || !s.analysis.channels[1].has(51) || s.analysis.channels[1].at(51).is_some() ||
+        s.analysis.channels[1].at(63).is_none() { fail .Archive("Wrong in-memory waterfall or arm history") }
+    s.apply(.Show(.Compare))?; s.apply(.Experiment(.Toggle(library.PREVIEW)))?; s.apply(.Show(.Closed))?
+    if !s.experiment.selection.ids.is_empty() || (try s.pin_run()) is .Ok(_) || (try s.open_figure()) is .Ok(_) ||
+        (try s.start_export(.Observations,"unused.csv",tasks,cancel)) is .Ok(_) || tasks.len() != 0 { fail .Archive("Preview accepted as an archive") }
+    s.checkpoint()
+    if s.active != 0 || !s.runs.is_empty() || !store.runs()?.is_empty() || !s.prefs.checkpoints.is_empty() || s.prefs.last != 0 ||
+        store.get("workbench.v1")?.is_some() || (std.sys.Fs.exists(store.folder(library.PREVIEW)) ?? true) { fail .Archive("Preview persisted a task") }
+}
+
+priv fn probe_project_storage(mut s: Desk) needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.runs.clone(); let start = s.analysis.location
+    let original = s.prefs.clone(); let store = s.store.clone()
+    s.apply(.Show(.Projects))?; s.apply(.Project(.Text("原名")))?
+    s.store = library.Store { path: "${store.path}/missing.sqlite3" }
+    if (try s.apply(.Project(.Save))) is .Ok(_) || s.prefs != original || s.organizer.text != "原名" { fail .Archive("Failed project creation damaged preferences") }
+    s.store = store.clone(); s.apply(.Project(.Save))?
+    s.apply(.Project(.Add("原名")))?; s.apply(.Project(.Assign(4)))?
+    if s.organizer.pending is .None { fail .Archive("Missing group confirmation") }
+    s.apply(.Project(.Confirm(4)))?; s.apply(.Project(.Group))?
+    s.apply(.Show(.Projects))?; s.apply(.Project(.Edit("原名")))?; s.apply(.Project(.Text("测量")))?; s.apply(.Project(.Save))?
+    if s.recordings(true,false).len() != 1 || s.recordings(true,true).len() != 4 || !s.matches(s.runs[2]) { fail .Archive("Grouping lost sibling runs") }
+    s.apply(.Record(4))?; s.apply(.Entry("G04"))?; s.apply(.Project(.Memo("检查早迟差")))?; s.apply(.Group("独立"))?
+    s.apply(.Favorite(4))?; s.apply(.Hide(4))?; s.apply(.Hide(4))?
+    let prior = s.prefs.clone()
+    s.store = library.Store { path: "${store.path}/missing.sqlite3" }
+    if (try s.apply(.SaveInfo)) is .Ok(_) || s.prefs != prior || s.organizer.memo != "检查早迟差" || s.panel != .Record {
+        fail .Archive("Failed record edit lost input or changed preferences")
+    }
+    s.store = store.clone(); s.apply(.SaveInfo)?
+    if s.matches(s.runs[0]) || !s.matches(s.runs[2]) { fail .Archive("Single-run exception changed siblings") }
+    s.apply(.Query("早迟"))?; s.apply(.Favorites)?; s.apply(.Filter(.Complete))?; s.apply(.Project(.Scope(.None)))?
+    if !s.matches(s.runs[0]) || s.matches(s.runs[2]) || s.query != "早迟" || !s.favorites || s.filter != .Complete || s.selected != 4 ||
+        s.runs != before || s.runs != store.runs()? || s.analysis.location != start || s.prefs.info[0].notes != original.info[0].notes {
+        fail .Archive("Project edits disturbed filters, saved runs or replay")
+    }
+    s.apply(.ShowAll)?
+}
+
+// Simulate write failure using a child of the database *file*. This cannot
+// resolve to a database on any supported host, even as an administrator.
+priv fn probe_saved_items(mut s: Desk) needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let store = s.store.clone()
+    let start = s.analysis.location
+    let original = s.prefs.clone()
+    let durable = store.get("workbench.v1")?
+    s.apply(.Show(.Presets))?; s.apply(.Entry("pending"))?
+    s.store = library.Store { path: "${store.path}/missing.sqlite3" }
+    for request in [Msg.SaveLayout,.SavePreset] {
+        if (try s.apply(request.clone())) is .Ok(_) || s.prefs != original || s.entry != "pending" { fail .Archive("Uncommitted preset retained") }
+    }
+    s.apply(.Manage(.Layout(0),.Rename))?; s.apply(.Group("重命名"))?
+    if (try s.apply(.ConfirmSaved(.Layout(0),.Rename))) is .Ok(_) || s.prefs != original || s.group != "重命名" || s.panel != .Manage {
+        fail .Archive("Layout rename lost edits on failure")
+    }
+    s.apply(.KeepSaved)?
+    s.analysis.location.panes.left.window = .Some(PlotWindow { first: 1, end: 9 })
+    let before = s.analysis.location
+    let back = s.analysis.back.len()
+    if (try s.apply(.LoadLayout(0))) is .Ok(_) || s.analysis.location != before || s.analysis.back.len() != back ||
+        s.prefs != original || s.panel != .Presets || store.get("workbench.v1")? != durable { fail .Archive("Failed restore changed the workspace") }
+    s.store = store.clone()
+    s.apply(.SaveLayout)?
+    s.apply(.Entry("receiver"))?; s.apply(.SavePreset)?
+    s.analysis.location.panes.left.a = .Some(3); s.analysis.location.panes.left.b = .Some(8)
+    s.analysis.location.panes.left.vertical = .Some(Vertical { metric: .Strength, bounds: analysis.Bounds { lo: 24.0, hi: 49.0 } })
+    s.focus = true
+    for key in [SavedItem.Layout(1),.Receiver(0)] {
+        let name = if key is .Layout(_) { "跟踪对照" } else { "接收机参数" }
+        s.apply(.Manage(key,.Update))?; s.apply(.ConfirmSaved(key,.Update))?
+        s.apply(.Manage(key,.Rename))?; s.apply(.Group("bad\nname"))?
+        if (try s.apply(.ConfirmSaved(key,.Rename))) is .Ok(_) { fail .Archive("Bad preset name accepted") }
+        s.apply(.Group(name.clone()))?; s.apply(.ConfirmSaved(key,.Rename))?
+        s.apply(.Manage(key,.Delete))?; s.apply(.KeepSaved)?; s.apply(.ConfirmSaved(key,.Delete))?
+        if key.name(s.prefs) != .Some(name.clone()) { fail .Archive("Cancelled preset deletion changed a row") }
+    }
+    let copy = Desk.new(store,true)?
+    let expected = s.analysis.location.panes.left
+    copy.apply(.Step(1))?; copy.apply(.LoadLayout(1))?
+    if !copy.focus || copy.analysis.location.panes.left != expected || copy.analysis.location.epoch != start.epoch+1 {
+        fail .Archive("Saved layout moved time or lost plot selection")
+    }
+    copy.select(2)?
+    let at = copy.analysis.location.epoch
+    copy.apply(.LoadLayout(1))?
+    if copy.analysis.location.panes.left != expected.for_run() || copy.selected != 2 || copy.analysis.location.epoch != at || !copy.focus {
+        fail .Archive("Cross-run layout inherited measurements")
+    }
+    copy.apply(.LoadPreset(0))?
+    if !copy.editing || !copy.draft.preset || copy.draft.read("file") != s.saved.read("file") { fail .Archive("Receiver preset did not reopen") }
+    s.focus = false; s.analysis.location = start
+    s.apply(.Manage(.Layout(1),.Delete))?; s.apply(.ConfirmSaved(.Layout(0),.Delete))?
+    if s.prefs.layouts.len() != 2 { fail .Archive("A stale confirmation deleted a different layout") }
+    s.apply(.ConfirmSaved(.Layout(1),.Delete))?; s.apply(.Show(.Closed))?
+    if s.prefs.layouts != original.layouts || s.analysis.location != start || s.prefs.presets.len() != 1 { fail .Archive("Preset editing changed unrelated state") }
+}
+
+// Exercise the same asynchronous inspection and controller commit used by
+// the confirmation sheet, including cancellation after inspection finishes.
+priv fn probe_deletion(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host, std.sys.Env } fails { receiver.Error } {
+    let old = s.runs.clone()
+    let id = s.selected
+    let last = s.analysis.current.sample
+    let r = s.store.enqueue(receiver.example_config(.Demo))?
+    if (try s.store.inspect_removal(r,std.sync.Atomic.new(false))) is .Ok(_) { fail .Archive("Queued run was removable") }
+    s.store.transition(mut r,.Running,library.Summary {})?
+    if (try s.store.inspect_removal(r,std.sync.Atomic.new(false))) is .Ok(_) { fail .Archive("Active run was removable") }
+    let done = library.execute(s.store,r,library.Controls.new()) { move event => let _ = move event }
+    s.store.transition(mut r,done.state,done.summary)?
+    if r.phase != .Complete { fail .Archive("Failed to generate removal fixture") }
+    let key = r.id
+    s.runs.insert(0,move r) catch { _ => fail .Archive("Failed to add removal fixture") }
+    let tasks = std.sync.Channel.new<ExportRequest>(1)
+    defer tasks.release()
+    let cancel = std.sync.Atomic.new(false)
+    let cache: Option<analysis.Report> = .None
+    let late: Option<ReplayReply> = .None
+    if (try s.begin_delete(key,tasks,cancel)) is .Ok(_) { fail .Archive("No confirmation requested") }
+    for phase in 0..4u64 {
+        if phase == 3 {
+            s.apply(.New)?; s.apply(.Set("rate","uncommitted"))?
+            s.select(key)?; s.experiment.toggle(key)?; s.apply(.PinRun(true))?
+            s.checkpoint()
+            s.select(id)?; s.opening.background = true; s.select(key)?
+            let .Some(job) = s.opening.request.take() else { fail .Archive("Deletion read was not deferred") }
+            late = .Some(job.view().reply(std.sync.Atomic.new(false)))
+        }
+        s.apply(.Record(key))?; s.apply(.Delete(key))?
+        if s.panel != .Delete || (try s.begin_delete(id,tasks,cancel)) is .Ok(_) { fail .Archive("Deletion target changed") }
+        s.begin_delete(key,tasks,cancel)?
+        if !s.saving || s.deleting != key { fail .Archive("Removal check not active") }
+        let task = tasks.try_recv() catch { _ => fail .Archive("Removal task missing") }
+        let receipt = process_export(s.store,move task,mut cache,cancel)?
+        if phase == 0 { cancel.store(true,.Release) }
+        if phase == 1 {
+            let .Some(plan) = receipt.removal else { fail .Archive("No removal plan") }
+            let before = s.store.get("workbench.v1")?
+            let changes = [library.SettingChange { name: "workbench.v1", before: before.clone(), after: .Some("{}") },
+                library.SettingChange { name: "experiments.v1", before: .Some("stale"), after: .None }]
+            if (try s.store.commit_removal(plan,changes)) is .Ok(_) || before != s.store.get("workbench.v1")? {
+                fail .Archive("Stale metadata committed")
+            }
+            cancel.store(true,.Release)
+        }
+        if phase == 2 {
+            let .Some(plan) = receipt.removal else { fail .Archive("Missing archive check") }
+            let dir = s.store.folder(key)
+            let path = "$dir/records"
+            let backup = "$dir/saved"
+            std.sys.Fs.rename(path,backup) catch { _ => fail .Archive("Cannot move QA fixture") }
+            let foreign = std.sys.Fs.open(path,.CreateNew) catch { _ => fail .Archive("Cannot create QA fixture") }
+            std.sys.Fs.close_quiet(move foreign)
+            if (try s.store.commit_removal(plan,[])) is .Ok(_) || !(std.sys.Fs.exists(path) ?? false) {
+                fail .Archive("An archive replaced after inspection was deleted")
+            }
+            std.sys.Fs.remove(path) catch { _ => fail .Archive("Lost replacement file") }
+            std.sys.Fs.rename(backup,path) catch { _ => fail .Archive("Lost checked archive") }
+            cancel.store(true,.Release)
+        }
+        s.finish_task(move receipt,cancel)?
+        if phase == 3 {
+            let .Some(reply) = late.take() else { fail .Archive("Missing late replay") }
+            s.accept_index(move reply)?; s.opening.background = false
+            if s.selected != 0 || s.analysis.length() != 0 || !s.editing || s.baseline.id != 0 || !s.baseline.samples.is_empty() || s.draft.read("rate") != "uncommitted" ||
+                s.experiment.selection.find(key).is_some() || s.prefs.last == key || s.opening.wanted != 0 { fail .Archive("Deleted run left stale state or discarded the draft") }
+            s.select(id)?
+        }
+        if s.saving || s.deleting != 0 || s.selected != id || s.analysis.current.sample != last || s.store.runs()? != s.runs ||
+            (phase == 3) != (s.runs == old) || (phase != 3) != (std.sys.Fs.exists(s.store.folder(key)) ?? false) {
+            fail .Archive("Deletion affected other work or did not commit")
+        }
+    }
+}
+
+// Runs 2 and 4 have identical snapshots. A late result must be rejected by
+// run identity even when every timestamp and component happens to match.
+priv fn probe_replay_reader(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
+    let requests = std.sync.Channel.new<ReplayRequest>(1)
+    let replies = std.sync.Channel.new<ReplayReply>(1)
+    let stop_read = std.sync.Atomic.new(false)
+    defer requests.release()
+    defer replies.release()
+    let end = s.analysis.last()
+    let key = radio.Key { prn: 4, part: .Ca }
+    let signal = Pane { page: .Signal, waterfall: true }
+    let channel = Pane { page: .Tracking, metric: .Profile, prn: key.prn, profile: .Some(ProfileView { plot: .Some(.Arms) }) }
+    s.analysis.location = Location { epoch: end, split: true, panes: Panes { left: signal, right: channel } }
+    s.analysis.seek(end)?
+    if !s.replay_io(requests,replies,stop_read) || !s.reading_replay { fail .Archive("No history read requested") }
+    s.select(2)?
+    s.analysis.location = Location {}
+    s.analysis.seek(0)?
+    let start = std.sys.Clock.now()
+    let passed = false; let stale_channel = false; let interleaved = false
+    scope {
+        let reader = fork { replay_worker(requests,replies,stop_read) }
+        while std.sys.Clock.now()-start < 30_000_000_000 {
+            let _ = s.replay_io(requests,replies,stop_read)
+            if s.selected == 4 && s.analysis.channels.len() == 2 && s.analysis.channels[1].has(end) &&
+                s.analysis.spectra.revision > 1 && s.analysis.spectra.revision < 64 { interleaved = true }
+            if !s.reading_replay {
+                if s.selected == 2 {
+                    if s.analysis.spectra.revision != 0 || !s.analysis.spectrum_error.is_empty() { break }
+                    if !stale_channel {
+                        s.analysis.location.panes.left = channel
+                        if !s.replay_io(requests,replies,stop_read) || !s.reading_replay { break }
+                        stale_channel = true
+                    }
+                    s.select(4) catch { _ => break }
+                    // The old channel reply is still pending. Stage an empty
+                    // cache with the same key and no visible history request.
+                    s.analysis.channels.push(ChannelHistory { key: .Some(key) })
+                    s.analysis.location.log = true
+                } else if s.analysis.location.log {
+                    if s.analysis.channels[0].has(0) || !s.analysis.channels[0].error.is_empty() { break }
+                    s.analysis.location.log = false
+                    s.channel_first = false
+                } else {
+                    let a = s.analysis
+                    passed = stale_channel && interleaved && a.spectrum_error.is_empty() && a.spectra.revision == 64 && a.location.epoch == end
+                    for i in end-63..end+1 {
+                        let .Some(j) = a.spectra.get(i) else { passed = false; break }
+                        let e = a.file.load(i) catch { _ => { passed = false; break } }
+                        if a.spectra.rows[j].bins != e.spectrum || a.spectra.rows[j].sample != e.sample { passed = false; break }
+                    }
+                    if a.channels.len() != 2 || a.channels[1].key != .Some(key) || !a.channels[1].error.is_empty() { passed = false; break }
+                    let valid = 0u64
+                    for i in 0..end+1 {
+                        let e = a.file.load(i) catch { _ => { passed = false; break } }
+                        let d = analysis.channel_sample(e,key,false)
+                        if !a.channels[1].has(i) || a.channels[1].at(i) != d { passed = false; break }
+                        if d.is_some() { valid += 1 }
+                    }
+                    if valid == 0 || a.channels[0].has(0) { passed = false }
+                    break
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        requests.close(); replies.close(); reader.join_ok()
+    }
+    if !passed { fail .Archive("Shared replay reader missed a channel, starved the waterfall or crossed runs") }
+}
+
+priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std.sync.Channel<library.Update>,
+    control: library.Controls, tasks: std.sync.Channel<ExportRequest>, done: std.sync.Channel<Receipt>, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    for _ in 0..3u64 { s.apply(.Again(1))?; inspect_now(mut s)? }
+    s.apply(.Move(4,-1))?; s.apply(.Move(2,1))?; s.apply(.Move(3,0))?
+    let order = library.queue_order(s.runs)
+    if order.len() != 3 || s.runs[order[0]].id != 3 || s.runs[order[1]].id != 4 || s.runs[order[2]].id != 2 ||
+        s.selected != 1 || s.runs != s.store.runs()? { fail .Archive("Live queue reordered the selected run") }
+    s.apply(.Preview)?; s.select(1)?
+    s.analysis.accept_replay(ReplayReply { run: library.PREVIEW, error: "late preview" })
+    if s.active != 1 || !s.paused || s.analysis.file.id != 1 || s.analysis.scenario.is_some() || !s.analysis.spectrum_error.is_empty() ||
+        library.queue_order(s.runs) != order || s.runs != s.store.runs()? { fail .Archive("Preview disturbed a paused run or queue") }
+    s.apply(.Cancel(3))?
+    let _ = dispatch(mut s,.Confirm,queue,notices,control,tasks,done,cancel)?
+    s.apply(.Copy(2))?; s.apply(.Set("rate","invalid"))?; s.apply(.New)?; s.apply(.Resume(0))?
+    inspect_now(mut s)?
+    if s.draft.read("rate") != "invalid" || s.draft.warning.is_empty() || (try s.apply(.Submit)) is .Ok(_) { fail .Archive("Invalid draft was accepted or lost") }
+    let _ = dispatch(mut s,.Quit,queue,notices,control,tasks,done,cancel)?
+    if s.panel != .Exit { fail .Archive("Active work was not protected at quit") }
+    s.apply(.Show(.Closed))?
+    if !notices.is_closed() && notices.len() != 0 { fail .Archive("Paused job advanced") }
+    s.apply(.Cancel(1))?
+    let _ = dispatch(mut s,.Confirm,queue,notices,control,tasks,done,cancel)?
+    let .Ok(stopped) = notices.recv_timeout(30_000_000_000) else { fail .Archive("Paused worker did not stop") }
+    s.notice(move stopped)?; s.next_job(queue,control)?
+    if s.active != 4 || s.paused || !s.editing || s.draft.read("rate") != "invalid" { fail .Archive("Restart disturbed draft") }
+    s.select(4)?
+    let streamed = false
+    let prefix: Option<library.Run> = .None
+    while s.active == 4 {
+        let .Ok(change) = notices.recv_timeout(30_000_000_000) else { fail .Archive("Receiver did not publish") }
+        s.notice(move change)?
+        if s.analysis.length() == 0 || s.active != 4 { continue }
+        if s.analysis.events.epochs != s.analysis.length() || s.analysis.levels.epochs != s.analysis.length() || s.analysis.length() != s.runs[0].summary.epochs || s.analysis.current.sample != s.analysis.file.marks[s.analysis.last()].sample {
+            fail .Archive("Live marks are not synchronized")
+        }
+        let count = s.analysis.length()
+        if !streamed { s.apply(.PinRun(true))?; prefix = .Some(s.runs[0].clone()) }
+        s.select(2)?; s.select(4)?
+        if s.analysis.length() != count || s.analysis.aligned.pairs.len() != s.baseline.rows.len() { fail .Archive("Selected unpublished data") }
+        streamed = true
+        // Hold a second reopen across all remaining batches, including the
+        // final one. Its index must stop at the original published prefix.
+        s.select(2)?; s.opening.background = true; s.select(4)?
+    }
+    let .Some(read) = s.opening.request.take() else { fail .Archive("Missing running index request") }
+    if s.opening.suffix.is_empty() || s.analysis.length() != 0 { fail .Archive("Exposed an incomplete running timeline") }
+    s.accept_index(read.view().reply(std.sync.Atomic.new(false)))?; s.opening.background = false
+    if !streamed || s.runs[0].phase != .Complete || s.runs[0].summary.epochs != s.analysis.length() { fail .Archive("Missing live replay") }
+    let .Some(early) = move prefix else { fail .Archive("Missing live prefix") }
+    let part = s.store.replay(early)?
+    if part.marks.len() != early.summary.epochs || part.marks != s.analysis.file.marks[0..part.marks.len()] {
+        fail .Archive("Live prefix included unpublished records")
+    }
+    early.summary.index_crc ^= 1
+    if (try s.store.replay(early)) is .Ok(_) { fail .Archive("Unverified live index") }
+    let closed = s.store.replay(s.runs[0])?
+    if closed.marks != s.analysis.file.marks || closed.total != s.analysis.file.total || s.analysis.file.phase != .Complete ||
+        s.analysis.events.epochs != s.analysis.length() || s.analysis.levels.epochs != s.analysis.length() || s.analysis.follow {
+        fail .Archive("Final batch differs from sealed archive")
+    }
+    if (try s.analysis.publish([closed.marks[0].clone()],s.runs[0])) is .Ok(_) || closed.marks != s.analysis.file.marks {
+        fail .Archive("Duplicate receiver batch modified completed history")
+    }
+    if s.baseline.samples.is_empty() || s.baseline.samples.len() != s.analysis.aligned.pairs.len() || s.baseline.samples.len() > s.analysis.length() {
+        fail .Archive("Pinned prefix changed when the worker stopped")
+    }
+    s.apply(.PinRun(true))?
+    let snapshot = s.runs[0].clone()
+    s.apply(.Seek(1))?
+    let pinned_prn = s.analysis.current.rows[0].prn
+    s.apply(.Satellite(0,pinned_prn))?; s.apply(.Pin)?; s.apply(.Step(1))?; s.apply(.Split)?; s.apply(.Page(1,.Navigation))?
+    if s.analysis.current.rows.len() > 1 {
+        s.apply(.Satellite(1,s.analysis.current.rows[1].prn))?
+        if s.analysis.inspected_prn() != pinned_prn { fail .Archive("Inspector satellite followed the opposite pane") }
+        s.apply(.Satellite(1,0))?
+    }
+    s.apply(.SortSatellites(1,.Strength))?; s.apply(.ScrollSatellites(1,54.0,2))?
+    if s.analysis.location.panes.left.table.is_some() { fail .Archive("Satellite table changed the opposite pane") }
+    for d in [Resize { left: true, value: 303.0 }, Resize { left: false, value: 346.0 }] {
+        let previous = s.prefs.widths()
+        s.apply(.Resize(d,.Move))?
+        if s.prefs.widths() != previous || s.docks(1440.0) == previous { fail .Archive("Resize modified the stored layout too early") }
+        s.apply(.Resize(d,.Cancel))?
+        if s.docks(1440.0) != previous { fail .Archive("Cancelled resize retained") }
+        s.apply(.Resize(d,.End))?
+    }
+    s.apply(.Entry("接收机布局"))?; s.apply(.SaveLayout)?
+    let l = s.analysis.location
+    s.apply(.Side(0))?; s.apply(.Left)?; s.apply(.Right)?; s.apply(.LoadLayout(0))?
+    if s.analysis.location != l || !s.prefs.left || !s.prefs.right { fail .Archive("Layout missed the active analysis pane") }
+    s.apply(.Show(.Notes))?; s.apply(.Note("待删除"))?; s.apply(.Annotation(.Save))?
+    s.apply(.Note("初始测量"))?; s.apply(.Annotation(.Save))?
+    s.apply(.Annotation(.Edit(1)))?; s.apply(.Annotation(.Remove(0)))?; s.apply(.Annotation(.Cancel))?
+    s.apply(.Annotation(.Confirm(0)))?
+    if s.prefs.info[0].notes.len() != 2 { fail .Archive("Annotation deleted without confirmation") }
+    s.apply(.Annotation(.Remove(0)))?; s.apply(.Annotation(.Confirm(0)))?
+    if s.notes.editing != .Some(0) || s.notes.text != "初始测量" { fail .Archive("Annotation edit shifted after deletion") }
+    s.apply(.Note("测量 · #4"))?; s.apply(.Annotation(.Save))?; s.apply(.Show(.Closed))?
+    s.apply(.Theme(.None))?
+    let saved_appearance = std.json.decode<Preferences>(s.store.get("workbench.v1")? ?? "") catch { _ => fail .Archive("Cannot reload system appearance") }
+    if saved_appearance.system_theme != .Some(true) { fail .Archive("System appearance was not persisted") }
+    s.apply(.Theme(.Some(false)))?; s.apply(.Language)?
+    s.apply(.Timeline(.Strength))?; s.apply(.Markers)?
+    let checkpoint = s.analysis.location
+    let path = "${s.store.path}.csv"
+    s.start_export(.Observations,path,tasks,cancel)?
+    s.next_job(queue,control)?
+    if s.active != 2 || s.selected != 4 || !s.saving { fail .Archive("Export and worker overlap failed") }
+    s.select(2)?; s.select(4)?
+    if s.analysis.pinned.is_none() || s.analysis.inspected_prn() != pinned_prn || s.analysis.location.pin_prn != .Some(pinned_prn) {
+        fail .Archive("Pinned satellite lost during replay switch")
+    }
+    let start = std.sys.Clock.now()
+    while s.active != 0 || s.saving {
+        let _ = dispatch(mut s,.Pulse,queue,notices,control,tasks,done,cancel)?
+        if !s.error.is_empty() { fail .Archive(s.error.clone()) }
+        if std.sys.Clock.now()-start > 60_000_000_000 { fail .Archive("Workers timed out") }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    if s.analysis.location != checkpoint || s.selected != 4 || s.runs[0] != snapshot || s.runs[1].phase != .Cancelled ||
+        s.runs[2].phase != .Complete || s.runs[3].phase != .Cancelled || !(std.sys.Fs.exists(path) ?? false) {
+        fail .Archive("Worker activity changed the selected replay")
+    }
+    s.select(2)?
+    if s.baseline.id != 4 || s.analysis.aligned.pairs.len() != s.analysis.length() || s.analysis.length() != s.baseline.rows.len() {
+        fail .Archive("Matched the wrong reference run")
+    }
+    for i in 0..s.analysis.length() {
+        if s.analysis.aligned.at(i).reference != .Some(i) || s.baseline.rows[i] != InstantValues.from_mark(s.analysis.file.marks[i]) {
+            fail .Archive("Published values changed across equal sample clocks")
+        }
+    }
+    s.select(4)?
+    if s.analysis.location != checkpoint { fail .Archive("Run pin moved the independent cursor") }
+    s.apply(.Show(.Compare))?; s.apply(.Experiment(.Toggle(2)))?; s.apply(.Experiment(.Baseline(2)))?
+    s.apply(.Experiment(.Origin(4)))?; s.apply(.Experiment(.Ecef("6378137,0,0")))?
+    let _ = dispatch(mut s,.Calculate,queue,notices,control,tasks,done,cancel)?
+    if !s.studying || !s.saving || s.analysis.location.active().page != .Compare { fail .Archive("Comparison did not start") }
+    s.apply(.Experiment(.Clear))?
+    let study_path = "${s.store.path}.html"
+    for step in 0..3u64 {
+        if step > 0 { s.write_study(if step == 1 { path } else { study_path },tasks,cancel)? }
+        while s.saving {
+            let _ = dispatch(mut s,.Pulse,queue,notices,control,tasks,done,cancel)?
+            if std.sys.Clock.now()-start > 90_000_000_000 { fail .Archive("Comparison timed out") }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        if (step == 1) != !s.error.is_empty() { fail .Archive("Unexpected publication status ${s.error}") }
+        let .Some(report) = s.study else { fail .Archive("Missing experiment") }
+        let due = 0u64
+        for mark in s.analysis.file.marks { if mark.pvt_due ?? true { due += 1 } }
+        if !report.results.independent || report.recipe.selection.origins[0] != .Recorded || report.figures.len() != 10 ||
+            report.results.rows[0].publications != s.analysis.length() || report.attempts[0] != due { fail .Archive("Comparison changed during export") }
+    }
+    if !(std.sys.Fs.exists(study_path) ?? false) { fail .Archive("Missing HTML report") }
+    probe_figures(mut s,tasks,done,cancel)?
+    s.apply(.Back)?
+    if s.analysis.location != checkpoint { fail .Archive("Comparison took over replay state") }
+    s.persist()?
+}
+
+// Use the real worker for both the frozen report and the diagnostic path.
+// No native save dialog is needed in the automated run.
+priv fn probe_figures(mut s: Desk, tasks: std.sync.Channel<ExportRequest>, done: std.sync.Channel<Receipt>, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let cursor = s.analysis.location
+    let base = s.store.path.clone()
+    s.apply(.Show(.Figure))?
+    if s.figure.group != .Experiment || s.figure.metric != s.experiment.metric { fail .Archive("Did not capture the current experiment") }
+    s.apply(.Figure(.Size(960,600)))?; s.apply(.Figure(.Mono))?; s.apply(.Figure(.Text(3,"0")))?
+    if (try s.start_figure("$base.invalid.json",tasks,cancel)) is .Ok(_) || s.saving || s.panel != .Figure {
+        fail .Archive("Invalid figure draft was submitted")
+    }
+    s.apply(.Figure(.Text(4,"1.5")))?; s.apply(.Figure(.Remember))?
+    s.apply(.Figure(.Group(.Signal)))?; s.apply(.Figure(.Apply))?
+    if s.figure.style()?.horizontal.is_some() || !s.figure.mono { fail .Archive("Incompatible plot axes reused") }
+    s.apply(.Figure(.Group(.Experiment)))?; s.apply(.Figure(.Apply))?
+    if s.figure.style()?.horizontal.is_none() { fail .Archive("Compatible style lost") }
+    s.apply(.Figure(.Scope(.Batch)))?
+    s.start_figure("$base.study.json",tasks,cancel)?
+    s.apply(.Experiment(.Metric(3)))?
+    let .Ok(result) = done.recv_timeout(30_000_000_000) else { fail .Archive("No batch receipt") }
+    if result.files != .Some(paper.Counts { saved: 5 }) { fail .Archive("Batch failed ${result.error}") }
+    s.finish_task(move result,cancel)?
+    s.apply(.Show(.Figure))?; s.apply(.Figure(.Group(.Tracking)))?; s.apply(.Figure(.Solo))?
+    s.apply(.Figure(.Format(.Json)))?
+    let selection = s.figure.selection()
+    if s.figure.id != 4 || selection.prn == 0 || selection.plot != .Cn0 || selection.end != .Some(s.analysis.length()) { fail .Archive("Wrong tracking selection") }
+    for i in 0..2u64 {
+        if i > 0 { s.apply(.Show(.Figure))?; s.apply(.Figure(.Group(.Tracking)))? }
+        s.start_figure("$base.trace.json",tasks,cancel)?
+        let .Ok(trace) = done.recv_timeout(30_000_000_000) else { fail .Archive("Missing diagnostic receipt") }
+        s.finish_task(move trace,cancel)?
+        if (i == 0) != s.error.is_empty() || s.saving || s.analysis.location != cursor { fail .Archive("Figure export lost the selection or replaced a file") }
+    }
+    s.apply(.Experiment(.Metric(1)))?
+}

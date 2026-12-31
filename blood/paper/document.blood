@@ -1,0 +1,209 @@
+namespace paper
+
+// A plot owns the description of a frozen selection. The experiment's
+// full series stay on the analysis worker. Rendering and data export both
+// visit those exact epochs, never the screen's reduced vertices.
+@derive(Copy, Eq, std.Json)
+pub enum Format { Svg, Pdf, Png, Csv, Json }
+pub const FORMATS: [Format; 5] = [.Svg,.Pdf,.Png,.Csv,.Json]
+pub fn Format.extension(f: Format) -> str { std.text.ascii_lower_str(library.name(f)) }
+
+@derive(Eq, std.Json)
+pub struct Preset { axes: str, style: analysis.Style }
+
+pub fn Preset.apply(p: Preset, axes: str) -> analysis.Style {
+    let s = p.style
+    if p.axes != axes { s.horizontal = .None; s.vertical = .None }
+    s
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum State { Observed, Missing, Unlocked, NotSampled, NotUsed, Maximum, Weak, NoProfile, Undefined }
+
+priv fn state_token(s: State) -> str {
+    match s {
+        .Observed => "observed", .Missing => "missing", .Unlocked => "unlocked", .NotSampled => "not_sampled",
+        .NotUsed => "not_used", .Maximum => "maximum", .Weak => "weak", .NoProfile => "no_profile", .Undefined => "undefined",
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+priv struct Row {
+    sample: u64, elapsed_s: f64, gps: Option<navigation.Time> = .None,
+    prn: Option<u64> = .None, component: Option<radio.Part> = .None, segment: Option<u64> = .None,
+    x: Option<f64> = .None, y: Option<f64> = .None, bin: Option<u64> = .None, power: Option<f64> = .None,
+    status: State = .Observed, break_before: bool = false, ecef: Option<navigation.Point> = .None,
+    iq: Option<radio.IQ> = .None, cell: Option<analysis.Bounds> = .None, column: Option<analysis.Bounds> = .None,
+    qualified: Option<receiver.Status> = .None, used: Option<bool> = .None,
+    candidate: Option<navigation.Candidate> = .None,
+}
+
+@derive(Eq, std.Json)
+priv struct Curve { run: u64, label: str, input: bool = false }
+
+@derive(Eq, std.Json)
+priv struct Spectrum {
+    fft_size: u64, bin_hz: f64, first: u64, end: u64, peak_from: Option<u64> = .None,
+    limits: Option<analysis.Bounds> = .None, unit: str,
+}
+
+@derive(Copy, Eq, std.Json)
+priv struct Grid {
+    rows: u64, columns: u64, peak: f64, lag: u64, hz: f64, detected: bool, sample: u64,
+    index: u64, best: u64, selected: u64, ratio: f64, refined_hz: Option<f64>, recovered_lag: Option<u64>,
+    recovered_ratio: Option<f64>, cancelled_source: Option<u64>, nonuniform: bool, guided: bool, linear: bool,
+}
+
+@derive(Copy, Eq, std.Json)
+priv struct Correlation {
+    step_chip: f64, arm_spacing_chip: f64, complex_profile: bool, locked: bool, sqm: analysis.Quality,
+    profile_integration_ms: Option<u64>, arm_integration_ms: Option<u64>,
+}
+
+@derive(Eq, std.Json)
+priv struct Header {
+    format: str = "GNSScope.Blood.plot.v1", title: str, x_label: str, y_label: str, time_basis: str,
+    axes: str, style: analysis.Style, equal: bool = false, zh: bool = false,
+    sources: Vec<analysis.Identity> = [], histories: Vec<Option<analysis.Rune>> = [], curves: Vec<Curve> = [],
+    metric: Option<analysis.Metric> = .None, recipe: Option<analysis.Recipe> = .None,
+    window: Option<analysis.Window> = .None, origin: Option<navigation.Point> = .None,
+    spectrum: Option<Spectrum> = .None, epoch: Option<u64> = .None, prn: Option<u64> = .None,
+    grid: Option<Grid> = .None, raw: bool = false, notes: str = "",
+    diagnostic: Option<Selection> = .None, correlation: Option<Correlation> = .None,
+}
+
+priv struct Document {
+    head: Header, rows: Vec<Vec<Row>> = [], matrix: Matrix = Matrix {}, tracks: Tracks = Tracks {},
+    scan: Option<radio.Peak> = .None, scan_index: u64 = 0,
+}
+
+priv fn is_heat(h: Header) -> bool {
+    if h.diagnostic is .Some(selection) && selection.plot == .Acquisition { return true }
+    if h.spectrum is .Some(s) { return s.limits.is_some() }
+    false
+}
+
+priv fn inside(v: Option<f64>, bound: Option<analysis.Bounds>) -> bool {
+    if v is .Some(x) && bound is .Some(lim) { return x >= lim.lo && x <= lim.hi }
+    true
+}
+
+// Only an independent variable selects rows. A y limit on a line plot
+// clips the ink. EN trajectories retain both coordinates and every gap.
+priv fn Header.contains(h: Header, row: Row) -> bool {
+    h.equal || (inside(row.x,h.style.horizontal) && (!is_heat(h) || inside(row.y,h.style.vertical)))
+}
+
+pub fn study_axes(m: analysis.Metric, clock: analysis.Clock, prn: u64) -> str {
+    let kind = if m == .Residual && prn == 0 { "rms" } else { library.name(m) }
+    if m == .Path { "enu" } else { "${library.name(clock)}-$kind" }
+}
+
+priv fn study_document(r: analysis.Report, m: analysis.Metric, style: analysis.Style, zh: bool) -> Document {
+    let p = r.recipe.selection
+    let recipe = r.recipe.clone(); recipe.selection.zh = zh
+    let title = if m == .Residual && p.prn == 0 { analysis.local(zh,"Range residual RMS · m","伪距残差 RMS · m") } else { m.title(zh) }
+    let clock = if p.clock == .Gps { "corrected_gps" } else { "recording_elapsed" }
+    let h = Header { title: title.clone(), x_label: m.axis(p.clock,zh), y_label: if m == .Path { analysis.local(zh,"North · m","北向 · m") } else { title },
+        time_basis: clock, axes: study_axes(m,p.clock,p.prn), style, equal: m == .Path, zh,
+        metric: .Some(m), recipe: .Some(move recipe), window: .Some(r.results.window), origin: r.results.origin,
+        notes: if m == .Path { analysis.local(zh,"ENU from the first available fix, baseline preferred","ENU 原点取首个可用定位解，优先使用基线任务") }
+            else if m is .East | .North | .Up { r.recipe.basis(r.results,zh) }
+            else if p.clock == .Gps { analysis.local(zh,"Aligned by GPS time","按 GPS 时间对齐") }
+            else { analysis.local(zh,"Aligned by file start","按各自文件起点对齐") } }
+    if p.prn != 0 && m is .Locked | .Cn0 | .Residual { h.prn = .Some(p.prn) }
+    for i in 0..r.results.rows.len() {
+        let row = r.results.rows[i]; let run = row.run
+        h.sources.push(run.clone()); h.histories.push(row.rune.clone())
+        let suffix = if run.id == p.base && !r.results.independent && r.results.paired { analysis.local(zh," (base)"," (基线)") } else { "" }
+        let tag = if run.settings.family == .L2C && m is .Locked | .Cn0 | .Residual {
+            match p.locks { .Data => "L2C CM", .Both => "L2C CM+CL", .Pilot => "L2C CL" }
+        } else if run.settings.family == .L5 { "L5 ${library.policy(run.settings.policy)}" } else { run.settings.signal_id() }
+        let sim = if run.declared_origin == .Synthetic { analysis.local(zh," (sim)"," (仿真)") } else { "" }
+        h.curves.push(Curve { run: i, label: "#${run.id} $tag$suffix$sim" })
+    }
+    if m is .Cn0 | .Residual {
+        for i in 0..r.results.rows.len() { h.curves.push(Curve { run: i, label: "#${h.sources[i].id} PRN", input: true }) }
+    }
+    Document { head: move h }
+}
+
+priv fn epoch_row(d: analysis.Datum, m: analysis.Metric, prn: Option<u64>, prev: Option<analysis.Datum>) -> Row {
+    let row = Row { sample: d.sample, elapsed_s: d.elapsed, gps: d.gps, prn, ecef: d.xyz }
+    if m != .Path { row.x = .Some(d.axis) }
+    if !d.due(m) { row.status = .NotSampled; return row }
+    if d.point(m) is .Some(v) {
+        row.break_before = d.starts(m,prev); row.x = .Some(v.x); row.y = .Some(v.y)
+    } else { row.status = .Missing }
+    if prn.is_some() && d.segment > 0 { row.segment = .Some(d.segment) }
+    row
+}
+
+// A missing observation ends an arc. A tracking-only publication between
+// scheduled positions is retained in the table and skipped by the pen.
+@inline
+priv fn visit(doc: Document, index: u64, series: [Vec<analysis.Datum>], cancel: std.sync.Atomic<bool>,
+    emit: |Row| -> () fails E) fails { E, receiver.Error } {
+    let h = doc.head
+    let c = h.curves[index]
+    let prev: Option<analysis.Datum> = .None
+    let study = h.metric.is_some()
+    let heat = is_heat(h)
+    let measured = !doc.tracks.values.is_empty()
+    let n = if study { series[c.run].len() } else if measured { doc.tracks.stamps.len() }
+        else if heat { doc.matrix.rows.len()*doc.matrix.cols.len() } else { doc.rows[index].len() }
+    let restart = true
+    let previous: Option<u64> = .None; let part: Option<radio.Part> = .None
+    for i in 0..n {
+        if (i&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
+        let row = if h.metric is .Some(m) {
+            let d = series[c.run][i]
+            let sample = epoch_row(d,m,h.prn,prev)
+            if d.due(m) { prev = .Some(d) }
+            sample
+        } else if measured { tracking_row(doc.tracks,index,i) }
+        else if heat { matrix_row(doc.matrix,i) }
+        else { doc.rows[index][i] }
+        if !h.contains(row) { restart = true; continue }
+        if row.x.is_none() || row.y.is_none() || (heat && row.power.is_none()) {
+            if row.status == .Observed { row.status = .Missing }
+            if row.status != .NotSampled { restart = true }
+        } else {
+            row.break_before = row.break_before || restart || row.segment != previous || row.component != part
+            previous = row.segment; part = row.component
+            restart = false
+        }
+        emit(row)?
+    }
+}
+
+test "preset limits apply only to compatible physical axes" {
+    let b = analysis.Bounds { lo: -1.0, hi: 1.0 }
+    let s = analysis.Style { mono: true, horizontal: .Some(b), vertical: .Some(b) }
+    let p = Preset { axes: study_axes(.Residual,.Gps,4), style: s }
+    assert p.apply(study_axes(.Residual,.Gps,1)) == s
+    assert p.apply(study_axes(.Residual,.Gps,0)).vertical.is_none()
+    let other = p.apply(study_axes(.Residual,.Elapsed,4))
+    assert other.mono && other.horizontal.is_none() && other.vertical.is_none()
+}
+
+test "missing data split a series and axis clipping leaves ordinate values and EN records intact" {
+    let h = Header { title: "x", x_label: "x", y_label: "y", time_basis: "elapsed", axes: "test",
+        style: analysis.Style { horizontal: .Some(analysis.Bounds { lo: 1.0, hi: 4.0 }),
+            vertical: .Some(analysis.Bounds { lo: 0.0, hi: 1.0 }) }, curves: [Curve { run: 0, label: "test" }] }
+    let doc = Document { head: move h, rows: [[]] }
+    for i in 0..6u64 {
+        let row = Row { sample: i, elapsed_s: i.to_f64(), x: .Some(i.to_f64()), y: .Some(20.0) }
+        if i == 2 { row.y = .None }
+        doc.rows[0].push(row)
+    }
+    let out: Vec<Row> = []
+    visit(doc,0,[],std.sync.Atomic.new(false)) { row => out.push(row) }?
+    assert out.len() == 4 && out[0].break_before && out[0].y == .Some(20.0)
+    assert out[1].status == .Missing && out[2].break_before && !out[3].break_before
+    doc.head.equal = true
+    out.clear()
+    visit(doc,0,[],std.sync.Atomic.new(false)) { row => out.push(row) }?
+    assert out.len() == 6
+    assert (try visit(doc,0,[],std.sync.Atomic.new(true)) { row => out.push(row) }) is .Err(.Cancelled)
+}

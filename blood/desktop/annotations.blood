@@ -1,0 +1,202 @@
+namespace gnsscope
+
+// Keep the editor bound to the task and sample that were visible on open.
+// Playback and the receiver can both advance while the user enters text.
+pub struct NoteEditor {
+    run: i64 = 0, sample: u64 = 0, prn: u64 = 0, linked: bool = false,
+    editing: Option<u64> = .None, removing: Option<u64> = .None, text: str = "",
+}
+
+@derive(Copy, Eq)
+pub enum NoteAction { Edit(u64), New, Link, Remove(u64), Cancel, Confirm(u64), Save }
+
+pub fn characters(text: str) -> u64 {
+    let count = 0u64
+    for _: u32 in text.chars() { count += 1 }
+    count
+}
+
+pub fn valid_title(text: str) -> bool {
+    !text.trim().is_empty() && !text.contains("\n") && !text.contains("\r") && characters(text.trim()) <= 80
+}
+
+pub fn Desk.prepare_note(mut s: Desk) {
+    let a = s.analysis
+    let prn = a.location.active().prn
+    s.notes = NoteEditor { run: s.selected, sample: a.current.sample, prn, linked: prn != 0 }
+}
+
+@derive(Copy, Eq)
+pub struct NoteHit { record: u64, index: u64, epoch: u64, count: u64 = 1 }
+
+// Keep annotation hit targets below the history trace. Event markers at the
+// same sample have their own strip above it, even when events are hidden.
+pub fn Desk.note_at(s: Desk, h: Hover) -> Option<NoteHit> {
+    if h.kind != .Time || h.note_width < 7.0 { return .None }
+    let .Some(i) = s.prefs.record(s.selected) else { return .None }
+    let a = s.analysis
+    let (lo,hi) = a.range()
+    if lo >= hi { return .None }
+    let first = a.file.marks[lo].sample; let span = a.file.marks[hi-1].sample-first
+    let nearest: Option<NoteHit> = .None
+    let dist = 5.0f32
+    let notes = s.prefs.info[i].notes
+    for j in 0..notes.len() {
+        let at = a.file.nearest(notes[j].sample)
+        if at < lo || at >= hi { continue }
+        let x = x_time(a.file.marks[at],first,span,h.note_width-6.0)+3.0
+        let d = (h.x*h.note_width-x).abs()
+        if d > dist { continue }
+        if d < dist || nearest.is_none() { nearest = .Some(NoteHit { record: i, index: j, epoch: at }); dist = d }
+        else if nearest is .Some(old) && at == old.epoch {
+            let active = a.location.active().prn
+            let pick = if active != 0 && notes[j].prn == active && notes[old.index].prn != active { j } else { old.index }
+            nearest = .Some(NoteHit { index: pick, count: old.count+1, ..old })
+        }
+    }
+    nearest
+}
+
+pub fn Desk.locate(mut s: Desk, index: u64, prn: u64) needs { std.sys.Fs } fails { receiver.Error } {
+    if index >= s.analysis.length() || prn > 63 { return }
+    s.analysis.jump(index)?
+    let p = s.analysis.location.active()
+    if p.prn != prn { p.clear_grid() }
+    p.prn = prn
+    if prn == 0 { p.single = false; p.event_prn = false } else { p.hidden &= std.u64.MAX^(1u64<<prn) }
+    s.analysis.location.panes.set(s.analysis.location.side,p); s.analysis.location.event_slot = .None
+    s.analysis.location.event_page = .None; s.analysis.location.log = false; s.analysis.hover = .None; s.analysis.loss = .None
+    s.panel = .Closed; s.notes = NoteEditor {}
+}
+
+pub fn Desk.note_action(mut s: Desk, action: NoteAction) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.panel != .Notes || s.notes.run != s.selected || s.analysis.file.id != s.selected || s.analysis.length() == 0 ||
+        !s.analysis.file.archived() { fail .Invalid(s.t("Select a completed run.","请选择已完成的任务。")) }
+    let entry = s.prefs.record(s.selected)
+    let size = if entry is .Some(i) { s.prefs.info[i].notes.len() } else { 0u64 }
+    match action {
+        .Edit(j) => {
+            let .Some(i) = entry else { return }
+            if j >= size { return }
+            let saved = s.prefs.info[i].notes[j]
+            s.notes = NoteEditor { run: s.selected, sample: saved.sample, prn: saved.prn, linked: saved.prn > 0,
+                editing: .Some(j), text: saved.text.clone() }
+            return
+        },
+        .New => { s.prepare_note(); return },
+        .Link => { if s.notes.prn != 0 { s.notes.linked = !s.notes.linked }; return },
+        .Remove(j) => { if j < size { s.notes.removing = .Some(j) }; return },
+        .Cancel => { s.notes.removing = .None; return },
+        .Confirm(j) => if j >= size || s.notes.removing != .Some(j) { return },
+        .Save => {
+            if s.notes.removing.is_some() { return }
+            if s.notes.text.trim().is_empty() || characters(s.notes.text.trim()) > 2000 {
+                fail .Invalid(s.t("Enter 1–2,000 characters.","请填写 1 至 2,000 个字符。"))
+            }
+            if s.notes.editing is .Some(j) && j >= size { fail .Invalid(s.t("Annotation unavailable.","注释已失效。")) }
+        },
+    }
+    let id = s.selected
+    let i = s.ensure(id)
+    let previous = s.prefs.info[i].notes.clone()
+    if action is .Confirm(j) {
+        let _ = s.prefs.info[i].notes.remove(j) catch { _ => fail .Archive("Missing annotation") }
+    } else {
+        let note = library.Annotation { sample: s.notes.sample, prn: if s.notes.linked { s.notes.prn } else { 0 }, text: s.notes.text.trim() }
+        if s.notes.editing is .Some(j) { s.prefs.info[i].notes[j] = move note }
+        else { s.prefs.info[i].notes.push(move note) }
+    }
+    s.persist() catch { e => {
+        if entry.is_none() { s.prefs.info.retain(|r| r.id != id) }
+        else { s.prefs.info[i].notes = move previous }
+        fail move e
+    } }
+    if action is .Confirm(j) && s.notes.editing != .Some(j) {
+        // Removing an earlier row must not change the editor's target.
+        s.notes.removing = .None
+        if s.notes.editing is .Some(index) && index > j { s.notes.editing = .Some(index-1) }
+    } else { s.prepare_note() }
+}
+
+pub fn annotations(mut v: ui.View<Msg>, s: Desk, k: Ink, height: f32) {
+    let .Some(index) = s.index(s.selected) else { return }
+    let r = s.runs[index]
+    if r.phase != .Complete {
+        label(mut v,k.t("Annotations are available after processing finishes.","任务完成后即可添加注释。"),k.muted,13.0)
+        return
+    }
+    let f = r.config.family
+    let edit = s.notes
+    let editing = edit.editing.is_some()
+    let entry = s.prefs.record(s.selected)
+    let n = if entry is .Some(i) { s.prefs.info[i].notes.len() } else { 0u64 }
+    v.row("anchor",ui.Box { h: fixed(26.0), gap: 6.0, align: .Center }) { mut v =>
+        label(mut v,"#${r.id}    ·    ${fmt(edit.sample.to_f64()/s.rate(),3)} s",k.text,13.0,ui.FACE_MEDIUM)
+        if edit.prn > 0 {
+            let name = f.sv(edit.prn)
+            button(mut v,k,"link",if edit.linked { "✓  $name" } else { name.clone() },.Annotation(.Link),chosen(edit.linked),.Hug,25.0)
+            v.describe_label(if edit.linked { k.t("Unlink $name","取消关联 $name") } else { k.t("Link $name","关联 $name") })
+        }
+        v.space()
+        let count = characters(edit.text.trim())
+        label(mut v,"$count / 2000",if count > 2000 { k.red } else { k.faint },11.5)
+    }
+    let spec = field_style(mut v,k)
+    v.field("note",k.t("Note at this epoch","在当前历元添加注释"),edit.text,spec) { move text => .Note(move text) }
+    v.on_key(.Enter,ui.Mods {},.Annotation(.Save))
+    v.row("actions",ui.Box { gap: 6.0 }) { mut v =>
+        let title = if editing { k.t("Save changes","保存修改") } else { k.t("Add annotation","添加注释") }
+        button(mut v,k,"add",title,.Annotation(.Save),.Primary,.Fill)
+        if editing { button(mut v,k,"cancel",k.t("Cancel edit","取消编辑"),.Annotation(.New),.Normal) }
+    }
+    if n == 0 { return }
+    line(mut v,k,"existing")
+    let .Some(i) = entry else { return }
+    let room = height-if s.error.is_empty() { 223.0f32 } else { 257.0f32 }
+    v.scroll("annotations",ui.Box { max_h: room, gap: 5.0 }) { mut v =>
+        for j in 0..n {
+            let note = s.prefs.info[i].notes[j]
+            let at = s.analysis.file.nearest(note.sample)
+            let sv = if note.prn > 0 { "  ${f.sv(note.prn)}" } else { "" }
+            let title = "${fmt(note.sample.to_f64()/s.rate(),3)} s$sv"
+            v.row_ix(j,ui.Box { gap: 4.0, align: .Center, h: fixed(30.0) }) { mut v =>
+                if edit.removing == .Some(j) {
+                    cell(mut v,"confirm",k.t("Delete note at $title?","删除 $title 的注释？"),.Fill,k.text,12.0)
+                    button(mut v,k,"keep",k.t("Cancel","取消"),.Annotation(.Cancel),.Normal)
+                    button(mut v,k,"delete",k.t("Delete","删除"),.Annotation(.Confirm(j)),.Danger)
+                } else {
+                    let style = v.style(ui.Style { bg: .Some(if edit.editing == .Some(j) { k.active } else { k.field }),
+                        hover_bg: .Some(k.hover), radius: 5.0, pad: ui.Insets.xy(8.0,6.0), clip_children: true,
+                        font: font(12.0,ui.FACE_REGULAR), color: .Some(k.text), text_align: .Some(.Left) })
+                    v.button_box("goto","$title  ·  ${note.text}",.Fill,fixed(28.0),style,.Locate(at,note.prn))
+                    button(mut v,k,"edit",k.t("Edit","编辑"),.Annotation(.Edit(j)),.Normal)
+                    button(mut v,k,"remove",k.t("Delete","删除"),.Annotation(.Remove(j)),.Quiet)
+                }
+            }
+        }
+    }
+}
+
+test "annotation and preset limits count Unicode scalar values" {
+    let text = std.text.Builder.new()
+    for _ in 0..40u64 { text.push_str("测🛰") }
+    let name = text.finish()
+    assert characters(name) == 80 && valid_title(name) && !valid_title("$name!")
+    assert !valid_title("  \t ") && !valid_title("a\nb") && !valid_title("\rnew line\rx")
+}
+
+test "annotations at a shared sample prefer the active satellite within the selected run" {
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {}, selected: 4 }
+    for sample in [0u64,20,80,95,100] { s.analysis.file.marks.push(library.mark(receiver.Epoch { sample, total: 100 })) }
+    for id in [3i64,4] {
+        let i = s.ensure(id)
+        for prn in [16u64,7,0] { s.prefs.info[i].notes.push(library.Annotation { sample: 20, prn, text: "test" }) }
+    }
+    let h = Hover { x: 23.0/106.0, y: 0.5, side: 0, kind: .Time, note_width: 106.0 }
+    assert s.note_at(h) == .Some(NoteHit { record: 1, index: 0, epoch: 1, count: 3 })
+    s.analysis.location.panes.left.prn = 7
+    assert s.note_at(h) == .Some(NoteHit { record: 1, index: 1, epoch: 1, count: 3 })
+    assert s.note_at(Hover { x: 0.55, ..h }).is_none()
+    s.analysis.location.zoom = 2; s.analysis.location.epoch = 4
+    assert s.note_at(h).is_none()
+}

@@ -1,0 +1,149 @@
+namespace navigation
+
+// CNAV-2 SF1 identifies the *next* frame in the current two-hour interval.
+// Store the original component biases and signed accuracy indices even if
+// the message is inadmissible. L1CP contributes no data symbols.
+@derive(Copy, Eq, std.Json)
+pub struct Cnav2Info {
+    toi: u64, itow: u64, top: u64, wn_op: u64, integrity: bool, ura_ed: i64, ura_ned0: i64,
+    tgd: Option<f64>, data: Option<f64>, pilot: Option<f64>, continuous: bool,
+    sf1: u64, sf2: u64, sf3: u64,
+}
+
+pub fn Cnav2Info.valid_time(x: Cnav2Info, o: Orbit) -> bool {
+    let delta = (o.week+128-x.wn_op.to_i64()+256)%256-128
+    let age = delta.to_f64()*WEEK+o.tow-x.top.to_f64()
+    x.continuous && x.top < 604800 && age >= 0.0 && age < WEEK
+}
+
+priv fn isc(a: Bits, offset: u64) -> Option<f64> {
+    if a.u(offset,13) == 4096 { .None } else { .Some(a.s(offset,13,-35)) }
+}
+
+priv fn elements(a: Bits, prn: u64, sow: f64) -> Orbit {
+    let toe = a.u(38,11).to_f64()*300.0
+    Orbit {
+        prn, week: a.u(0,13).to_i64(), tow: sow, toe, toc: toe, health: a.u(32,1),
+        sqrt_a: (26559710.0+a.s(49,26,-9)).sqrt(), a_dot: a.s(75,25,-21),
+        dn: PI*a.s(100,17,-44), dn_dot: PI*a.s(117,23,-57), m0: PI*a.s(140,33,-32),
+        ecc: a.u(173,33).to_f64()/17179869184.0, omega: PI*a.s(206,33,-32),
+        node: PI*a.s(239,33,-32), i0: PI*a.s(272,33,-32), node_dot: PI*(-2.6e-9+a.s(305,17,-44)),
+        i_dot: PI*a.s(322,15,-44), cis: a.s(337,16,-30), cic: a.s(353,16,-30),
+        crs: a.s(369,24,-8), crc: a.s(393,24,-8), cus: a.s(417,21,-30), cuc: a.s(438,21,-30),
+        af0: a.s(470,26,-35), af1: a.s(496,20,-48), af2: a.s(516,10,-60), tgd: isc(a,526) ?? 0.0,
+    }
+}
+
+priv fn header(toi: u64) -> u64 {
+    let reg = 0u64
+    for i in 0..8u64 { reg = (reg<<1)|((toi>>i)&1) }
+    let high = toi>>8
+    let bits = high
+    for _ in 0..51u64 {
+        bits = (bits<<1)|((reg&1)^high)
+        reg = (reg>>1)|(((reg&0x9f).popcount()&1)<<7)
+    }
+    bits
+}
+
+@derive(Copy)
+priv struct Decision { origin: f64, soft: f64 }
+
+pub struct Cnav2 {
+    priv headers: Vec<u64> = [], priv ring: Vec<Decision> = [], priv head: u64 = 0,
+    priv last: u64 = 0, priv at: f64 = 0.0, raw: Vec<u8> = [], origin: f64 = 0.0,
+}
+
+pub fn Cnav2.new() -> Cnav2 {
+    let d = Cnav2 { ring: Vec.with_capacity<Decision>(1852), headers: Vec.with_capacity<u64>(400) }
+    for i in 0..400u64 { d.headers.push(header(i)) }
+    move d
+}
+
+priv fn Cnav2.word(d: Cnav2, start: u64) -> (u64,u64) {
+    let w = 0u64
+    let missing = 0u64
+    for j in 0..52u64 {
+        let v = d.ring[(d.head+start+j)%1852].soft
+        w = (w<<1)|(if v < 0.0 { 1u64 } else { 0u64 })
+        missing = (missing<<1)|(if v == 0.0 { 1u64 } else { 0u64 })
+    }
+    (w,missing)
+}
+
+pub fn Cnav2.feed(mut d: Cnav2, mut b: Broadcast, prn: u64, end: u64, origin: f64, period: f64, soft: f64) {
+    let valid = soft.is_finite() && origin.is_finite() && origin >= 0.0
+    if !valid || (d.last > 0 && (d.last+1 != end || (origin-d.at-period).abs() > period*1e-5+2.0)) {
+        b = Broadcast {}
+        d.ring.clear(); d.head = 0; d.last = 0
+        if !valid { return }
+    }
+    d.last = end
+    d.at = origin
+    let v = Decision { origin, soft: soft.clamp(-100.0,100.0) }
+    if d.ring.len() < 1852 { d.ring.push(v) } else { d.ring[d.head] = v; d.head = (d.head+1)%1852 }
+    if d.ring.len() != 1852 { return }
+    let (a,ea) = d.word(0)
+    let (z,ez) = d.word(1800)
+    let index = end-1852
+    let predicted: Option<u64> = .None
+    if b.last is .Some(m) && m.cnav2 is .Some(info) && m.anchor.index+1800 == index {
+        predicted = .Some((info.toi+1)%400)
+    }
+    for toi in 0..400u64 {
+        let difference = a^d.headers[toi]
+        let distance = difference.popcount()
+        if distance > 4 && distance < 48 { continue }
+        let inverted = distance > 26
+        let mask = if inverted { (1u64<<52)-1 } else { 0u64 }
+        let sf1 = ((difference^mask)|ea).popcount()
+        let next = ((z^mask^d.headers[(toi+1)%400])|ez).popcount()
+        if (sf1 > 2 || next > 2) && (predicted != .Some(toi) || (sf1 > 2 && next > 2) ||
+            2*sf1-ea.popcount() > 4 || 2*next-ez.popcount() > 4) { continue }
+        // Undo the 38 by 46 interleaver. Testing both polarities through
+        // both CRCs resolves the complementary TOI patterns.
+        let coded = Vec.with_capacity<f64>(1748)
+        for k in 0..1748u64 {
+            let x = d.ring[(d.head+52+(k%46)*38+k/46)%1852].soft
+            coded.push(if inverted { -x } else { x })
+        }
+        let .Some((two,sf2)) = ldpc(coded[..1200],SF2_ROWS,SF2_COLS) else { continue }
+        let .Some((three,sf3)) = ldpc(coded[1200..],SF3_ROWS,SF3_COLS) else { continue }
+        let itow = two.u(13,8)
+        if itow >= 84 || three.u(0,8) != prn { continue }
+        let tow = (itow*7200+((toi+399)%400)*18).to_f64()
+        let orbit = elements(two,prn,tow)
+        let continuous = true
+        if b.last is .Some(old) && old.week is .Some(week) {
+            let elapsed = (orbit.week-week).to_f64()*WEEK+tow-old.anchor.tow
+            continuous = (elapsed-(index-old.anchor.index).to_f64()*0.01).abs() < 0.0001
+        }
+        let info = Cnav2Info { toi, itow, sf1, sf2, sf3, continuous, integrity: two.u(565,1) != 0,
+            ura_ed: two.s(33,5,0).to_i64(), ura_ned0: two.s(459,5,0).to_i64(),
+            top: two.u(21,11)*300, wn_op: two.u(566,8), tgd: isc(two,526), pilot: isc(two,539), data: isc(two,552) }
+        let page = three.u(8,6)
+        let m = Message { id: 2, page, inverted, corrected: sf1+sf2+sf3, cnav2: .Some(info),
+            week: .Some(orbit.week), anchor: Anchor { index, tow }, healthy: .Some(orbit.health == 0) }
+        b.accept(m,0.01)
+        b.orbit = .Some(orbit)
+        b.bias_data = info.data
+        b.bias_pilot = info.pilot
+        b.qualified_clock = info.valid_time(orbit)
+        b.bad_time = !continuous
+        if !continuous || orbit.health != 0 { b.iono = .None }
+        else if page == 1 && three.u(112,64) != 0 {
+            b.iono = .Some(Iono {
+                alpha: [three.s(112,8,-30),three.s(120,8,-27),three.s(128,8,-24),three.s(136,8,-24)],
+                beta: [three.s(144,8,11),three.s(152,8,14),three.s(160,8,16),three.s(168,8,16)],
+            })
+        }
+        d.origin = d.ring[d.head].origin
+        d.raw = move two.raw
+        d.raw.append_move(move three.raw)
+        return
+    }
+}
+
+test "the ninth TOI bit complements all 52 symbols" {
+    for t in 0..144u64 { assert (header(t)^header(t+256)) == (1u64<<52)-1 }
+}

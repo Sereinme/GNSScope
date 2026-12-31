@@ -1,0 +1,253 @@
+namespace gnsscope
+
+// An interval contains whole archived publications. The end is exclusive,
+// so the figure writer and the chart iterate over exactly the same samples.
+@derive(Copy, Eq, std.Json)
+pub struct PlotWindow { first: u64, end: u64 }
+
+@derive(Copy, Eq, std.Json)
+pub struct Vertical { metric: Chart, bounds: analysis.Bounds }
+
+@derive(Copy, Eq)
+pub enum PlotAction { Wheel(f32,bool), Zoom(bool), Fit, Box, Expand(Chart), Edit, Apply, Auto, Cancel }
+
+@derive(Copy)
+pub struct Brush { side: u64, metric: Chart, start: Vertex, window: PlotWindow, bounds: analysis.Bounds }
+
+pub fn Pane.vertical_range(p: Pane, metric: Chart) -> Option<analysis.Bounds> {
+    if p.vertical is .Some(scale) && scale.metric == metric && scale.bounds.valid() { .Some(scale.bounds) } else { .None }
+}
+
+pub fn Analysis.plot_range(a: Analysis, side: u64) -> (u64,u64) {
+    if a.brush is .Some(d) && d.side == side && d.window.end <= a.length() { return (d.window.first,d.window.end) }
+    let p = a.location.panes.at(side)
+    if p.window is .Some(w) && w.first < w.end && w.end <= a.length() { return (w.first,w.end) }
+    a.range()
+}
+
+pub fn Analysis.plot_index(a: Analysis, side: u64, x: f32) -> u64 {
+    let (lo,hi) = a.plot_range(side)
+    a.index_between(lo,hi,x)
+}
+
+// Scale elapsed sample time around the pointer, then snap both bounds to
+// real records. A dense burst of events must not move the zoom centre.
+pub fn Analysis.zoomed(a: Analysis, side: u64, x: f32, inward: bool) -> Option<PlotWindow> {
+    let n = a.length()
+    if n < 3 { return .None }
+    let (lo,hi) = a.plot_range(side)
+    let m = a.file.marks
+    let total = m[n-1].sample-m[0].sample
+    let begin = m[lo].sample-m[0].sample
+    let span = m[hi-1].sample-m[lo].sample
+    if span == 0 || (inward && hi-lo <= 2) { return a.location.panes.at(side).window }
+    let factor = if inward { 0.5f64 } else { 2.0f64 }
+    let size = (factor*span.to_f64()).min(total.to_f64())
+    let pivot = x.clamp(0.0,1.0)
+    let left = (begin.to_f64()+(span.to_f64()-size)*pivot.to_f64()).clamp(0.0,total.to_f64()-size)
+    let first = a.file.nearest(m[0].sample+left.round().to_u64())
+    let last = a.file.nearest(m[0].sample+(left+size).round().to_u64())
+    let focus = a.index_between(lo,hi,pivot)
+    first = std.num.min(first,focus); last = std.num.max(last,focus)
+    if first == last {
+        if first > lo && (last+1 >= hi || pivot >= 0.5) { first -= 1 } else if last+1 < hi { last += 1 }
+    }
+    // With very uneven spacing, rounding can otherwise make repeated wheel
+    // ticks at an endpoint ineffective.
+    if first == lo && last+1 == hi {
+        if inward {
+            if first < focus && (last == focus || pivot > 0.5) { first += 1 } else { last -= 1 }
+        } else {
+            if first > 0 { first -= 1 }
+            if last+1 < n { last += 1 }
+        }
+    }
+    if first == 0 && last+1 == n && a.location.zoom == 1 { .None } else { .Some(PlotWindow { first, end: last+1 }) }
+}
+
+pub fn Analysis.start_brush(mut a: Analysis, h: Hover, bounds: analysis.Bounds) {
+    if a.length() == 0 || a.box_side != .Some(h.side) { return }
+    let (first,end) = a.plot_range(h.side)
+    a.brush = .Some(Brush { side: h.side, metric: h.kind, bounds, window: PlotWindow { first, end }, start: Vertex { x: h.x, y: h.y } })
+    a.hover = .Some(h); a.playing = false; a.follow = false
+}
+
+pub fn Analysis.finish_brush(mut a: Analysis, h: Hover) {
+    let .Some(d) = a.brush else { return }
+    defer { a.hover = .None; a.brush = .None; a.box_side = .None }
+    if d.side != h.side || d.metric != h.kind || d.window.end > a.length() { return }
+    let x = a.plot_index(d.side,d.start.x); let y = a.plot_index(d.side,h.x)
+    if x == y { return }
+    let p = a.location.panes.at(h.side)
+    p.window = .Some(PlotWindow { first: std.num.min(x,y), end: std.num.max(x,y)+1 })
+    // A single-satellite pane shows several loop quantities at once. Keep
+    // the axis editor, interval readout and figure on the brushed quantity.
+    if p.sync_metric(d.metric) { p.metric = d.metric }
+    if (d.start.y-h.y).abs() >= 0.04 && d.bounds.valid() {
+        let lo = d.bounds.at(1.0-h.y.max(d.start.y).to_f64())
+        let hi = d.bounds.at(1.0-h.y.min(d.start.y).to_f64())
+        if hi > lo { p.vertical = .Some(Vertical { metric: h.kind, bounds: analysis.Bounds { lo, hi } }) }
+    }
+    a.location.panes.set(h.side,p); a.location.side = h.side
+}
+
+pub fn Analysis.draw_brush(a: Analysis, mut v: ui.View<Msg>, k: Ink, ax: Axes, side: u64, metric: Chart) {
+    let .Some(d) = a.brush else { return }
+    let .Some(h) = a.hover else { return }
+    if d.side != side || d.metric != metric || h.side != side || h.kind != metric { return }
+    if d.bounds.lo != ax.lo || d.bounds.hi != ax.hi { return }
+    let x = ax.inset+(ax.w-ax.inset-3.0)*h.x.min(d.start.x)
+    let y = 5.0+(ax.h-29.0)*h.y.min(d.start.y)
+    let w = (ax.w-ax.inset-3.0)*(d.start.x-h.x).abs()
+    let height = (ax.h-29.0)*(d.start.y-h.y).abs()
+    bar(mut v,x,y,w,height,k.accent.with_alpha(0.13))
+    for xx in [x,x+w] { bar(mut v,xx,y,1.0,height,k.accent) }
+    for yy in [y,y+height] { bar(mut v,x,yy,w,1.0,k.accent) }
+}
+
+pub fn Desk.plot_action(mut s: Desk, side: u64, action: PlotAction) fails { receiver.Error } {
+    let box = s.analysis.box_side == .Some(side)
+    s.analysis.box_side = .None; s.analysis.brush = .None; s.analysis.hover = .None
+    let a = s.analysis
+    if side > 1 || (side == 1 && !a.location.split) || a.length() == 0 || a.location.log { return }
+    let p = a.location.panes.at(side)
+    let band = p.page == .Navigation || (p.page == .Tracking && p.chart() == .Profile)
+    if p.page == .Signal || (!p.can_measure() && !(band && action is .Wheel(_,_) | .Zoom(_) | .Fit)) { return }
+    let metric = a.chart(p)
+    match action {
+        .Wheel(x,inward) => p.window = a.zoomed(side,x,inward),
+        .Zoom(inward) => {
+            let (lo,hi) = a.plot_range(side)
+            let first = a.file.marks[lo].sample; let last = a.file.marks[hi-1].sample
+            let x = if a.current.sample < first || a.current.sample > last || last == first { 0.5f32 }
+                else { ((a.current.sample-first).to_f64()/(last-first).to_f64()).to_f32() }
+            p.window = a.zoomed(side,x,inward)
+        },
+        .Fit => { p.window = .None; if !band { p.vertical = .None } },
+        .Box => if !box { s.analysis.box_side = .Some(side); s.analysis.playing = false; s.analysis.follow = false },
+        .Expand(m) => {
+            if !a.expanded && p.page != .Overview { p.metric = m }
+            s.analysis.expanded = !a.expanded
+        },
+        .Edit => {
+            s.entry = ""; s.group = ""
+            if p.vertical_range(metric) is .Some(b) { s.entry = "${b.lo}"; s.group = "${b.hi}" }
+            s.panel = .Axis
+        },
+        .Apply | .Auto => {
+            if s.panel != .Axis || a.location.side != side { return }
+            if action == .Auto { p.vertical = .None }
+            else {
+                let b = analysis.Bounds { lo: std.num.parse_f64(s.entry.trim()) ?? std.f64.NAN, hi: std.num.parse_f64(s.group.trim()) ?? std.f64.NAN }
+                if !b.valid() { fail .Invalid(s.t("Enter a finite minimum below the maximum.","请输入有限数值，下限需小于上限。")) }
+                p.vertical = .Some(Vertical { metric, bounds: b })
+            }
+            s.panel = .Closed
+        },
+        .Cancel => return,
+    }
+    s.analysis.location.panes.set(side,p); s.analysis.location.side = side
+}
+
+pub fn plot_controls(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64) {
+    let p = a.location.panes.at(side)
+    if p.page == .Signal { return }
+    let metric = a.chart(p)
+    let active = p.vertical_range(metric).is_some()
+    button(mut v,k,"out","−",.Plot(side,.Zoom(false)),.Normal,fixed(25.0),25.0,14.0)
+    v.describe_label(k.t("Zoom out","缩小图表"))
+    hint(mut v,k.t("Zoom out    −","缩小图表    −"))
+    button(mut v,k,"in","+",.Plot(side,.Zoom(true)),.Normal,fixed(25.0),25.0,14.0)
+    v.describe_label(k.t("Zoom in","放大图表"))
+    hint(mut v,k.t("Zoom in    =","放大图表    ="))
+    button(mut v,k,"fit",k.t("Fit","复位"),.Plot(side,.Fit),chosen(p.window.is_some() || p.vertical.is_some()),.Hug,25.0,11.5)
+    v.describe_label(k.t("Match timeline and reset Y","跟随时间轴并复位纵轴"))
+    hint(mut v,k.t("Match timeline and reset Y    0","跟随时间轴并复位纵轴    0"))
+    button(mut v,k,"box",k.t("Box","框选"),.Plot(side,.Box),chosen(a.box_side == .Some(side)),.Hug,25.0,11.5)
+    v.describe_label(k.t("Drag a rectangle to zoom","拖出矩形放大"))
+    hint(mut v,k.t("Drag a rectangle to zoom    X","拖出矩形放大    X"))
+    button(mut v,k,"axis","Y",.Plot(side,.Edit),chosen(active),fixed(25.0),25.0)
+    v.describe_label(k.t("Set vertical limits","设置纵轴范围"))
+    hint(mut v,k.t("Set vertical limits    Y","设置纵轴范围    Y"))
+    button(mut v,k,"expand",if a.expanded { "↙" } else { "↗" },.Plot(side,.Expand(metric)),.Quiet,fixed(26.0),25.0,15.0)
+    v.describe_label(if a.expanded { k.t("Leave large view","退出大图") } else { k.t("Expand graph","查看大图") })
+    hint(mut v,if a.expanded { k.t("Leave large view    Esc","退出大图    Esc") } else { k.t("Expand graph    G","查看大图    G") })
+}
+
+pub fn axis_panel(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let l = s.analysis.location; let metric = s.analysis.chart(l.active())
+    let spec = field_style(mut v,k)
+    let title = metric_name(k,metric,s.analysis.cm); let unit = units(metric)
+    label(mut v,"$title   $unit",k.muted,13.0,ui.FACE_MEDIUM)
+    v.row("bounds",ui.Box { gap: 12.0 }) { mut v =>
+        v.col("low",ui.Box { gap: 4.0 }) { mut v =>
+            label(mut v,k.t("Minimum","下限"),k.muted,12.0)
+            v.field("min","",s.entry,spec) { move x => .Entry(move x) }
+            v.on_key(.Enter,ui.Mods {},.Plot(l.side,.Apply))
+        }
+        v.col("high",ui.Box { gap: 4.0 }) { mut v =>
+            label(mut v,k.t("Maximum","上限"),k.muted,12.0)
+            v.field("max","",s.group,spec) { move x => .Group(move x) }
+            v.on_key(.Enter,ui.Mods {},.Plot(l.side,.Apply))
+        }
+    }
+    v.row("buttons",ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v,k,"auto",k.t("Automatic","自动"),.Plot(l.side,.Auto),.Normal,.Fill)
+        button(mut v,k,"apply",k.t("Apply","应用"),.Plot(l.side,.Apply),.Primary,.Fill)
+    }
+}
+
+test "plot zoom is anchored to sample time in one pane and survives uneven spacing and end points" {
+    let a = Analysis {}
+    for sample in [100u64,101,102,103,104,110,120,140,160,180,200] { a.file.marks.push(library.mark(receiver.Epoch { sample, total: 200 })) }
+    a.location.split = true; a.location.epoch = 6
+    let left = a.location.panes.left
+    assert a.zoomed(1,0.4,true) == .Some(PlotWindow { first: 6, end: 9 })
+    a.location.panes.right.window = a.zoomed(1,0.4,true)
+    assert a.plot_range(1) == (6u64,9u64) && a.plot_range(0) == (0u64,11u64) && a.range() == (0u64,11u64)
+    assert a.plot_index(1,0.25) == 6 && a.plot_index(1,0.26) == 7 && a.index_at(0.25) == 6
+    a.hover = .Some(Hover { side: 1, kind: .Time, x: 0.5, y: 0.0, timeline: true })
+    assert a.preview(1) == 7 && a.preview(0) == 6
+    a.hover = .Some(Hover { side: 1, kind: .Strength, x: 1.0, y: 0.0 })
+    assert a.preview(1) == 8 && a.preview(0) == 6
+    for x in [0.0f32,0.3,0.5,0.7,1.0] {
+        a.location.panes.right.window = .None
+        for i in 0..12u64 {
+            let (first,end) = a.plot_range(1)
+            let hit = a.plot_index(1,x)
+            a.location.panes.right.window = a.zoomed(1,x,true)
+            let (lo,hi) = a.plot_range(1)
+            assert lo >= first && hi <= end && lo <= hit && hit < hi && hi-lo >= 2
+            assert i < 10 || hi-lo == 2
+        }
+        for _ in 0..12u64 { a.location.panes.right.window = a.zoomed(1,x,false) }
+        assert a.location.panes.right.window.is_none()
+    }
+    assert a.location.epoch == 6 && a.location.panes.left == left && a.location.zoom == 1
+}
+
+test "rectangle retains a metric-specific Y range, with reverse drag and empty input guarded" {
+    let a = Analysis {}
+    for i in 0..11u64 { a.file.marks.push(library.mark(receiver.Epoch { sample: i+1, total: 11 })) }
+    let bounds = analysis.Bounds { lo: -10.0, hi: 10.0 }
+    a.box_side = .Some(1); a.location.split = true; a.location.panes.right.single = true
+    a.start_brush(Hover { side: 1, kind: .Frequency, x: 0.8, y: 0.75 },bounds)
+    a.finish_brush(Hover { side: 1, kind: .Frequency, x: 0.2, y: 0.25 })
+    let p = a.location.panes.right
+    assert a.plot_range(1) == (2u64,9u64) && p.chart() == .Frequency && p.vertical_range(.Frequency) == .Some(analysis.Bounds { lo: -5.0, hi: 5.0 })
+    assert p.vertical_range(.Strength).is_none() && p.for_run().window.is_none() && p.for_run().vertical.is_none()
+    assert !a.brush.is_some() && a.box_side.is_none() && a.location.epoch == 0 && a.back.is_empty()
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {}, analysis: move a }
+    s.plot_action(1,.Edit) catch { _ => assert false }
+    for value in ["","nan","inf","-10","-11"] {
+        s.entry = "-10"; s.group = value.clone()
+        assert (try s.plot_action(1,.Apply)) is .Err(_)
+        assert s.panel == .Axis && s.analysis.location.active() == p
+    }
+    s.group = "-9.9"
+    s.plot_action(1,.Apply) catch { _ => assert false }
+    assert s.panel == .Closed && s.analysis.location.active().vertical_range(.Frequency) == .Some(analysis.Bounds { lo: -10.0, hi: -9.9 })
+    s.analysis.armed = .Some(Armed { side: 1, second: false })
+    assert s.analysis.place_marker(Hover { side: 1, kind: .Lock, x: 1.0, y: 0.5 })
+    assert s.analysis.location.active().chart() == .Lock && s.analysis.location.active().a == .Some(8)
+}

@@ -1,0 +1,192 @@
+namespace paper
+
+// One clock per publication and one scalar per channel. The large optional
+// fields shared by the table writers are expanded only as a row is visited.
+@derive(Copy)
+priv struct Stamp { sample: u64, time: f64, gps: Option<navigation.Time>, due: bool }
+
+@derive(Copy)
+priv struct Sample {
+    segment: u64 = 0, value: Option<f64> = .None, part: Option<radio.Part> = .None,
+    status: State = .Missing, qualified: Option<receiver.Status> = .None, used: Option<bool> = .None,
+}
+
+priv struct Tracks {
+    stamps: Vec<Stamp> = [], values: Vec<Vec<Sample>> = [], ids: Vec<u64> = [],
+    index: [u64; 64] = [0; 64], observation: bool = false,
+}
+
+priv fn tracking_row(tracks: Tracks, line: u64, i: u64) -> Row {
+    let stamp = tracks.stamps[i]
+    let row = Row { sample: stamp.sample, elapsed_s: stamp.time, gps: stamp.gps, x: .Some(stamp.time), prn: .Some(tracks.ids[line]) }
+    if tracks.observation && !stamp.due { row.status = .NotSampled; return row }
+    if i >= tracks.values[line].len() { row.status = .Missing; return row }
+    let v = tracks.values[line][i]
+    row.component = v.part; row.y = v.value; row.status = v.status; row.qualified = v.qualified; row.used = v.used
+    if v.segment > 0 { row.segment = .Some(v.segment) }
+    row
+}
+
+priv fn use_pilot(r: receiver.Row, branch: Branch) -> bool {
+    if branch != .Automatic { return branch == .Pilot }
+    if r.pilot is .Some(p) { return p.key.part == .Q5 || r.source == .Some(p.key.part) }
+    false
+}
+
+priv fn degrees(angle: Option<f64>) -> Option<f64> {
+    if angle is .Some(v) { .Some(v/navigation.DEG) } else { .None }
+}
+
+priv fn measurement(r: receiver.Row, c: receiver.Component, s: Selection) -> Sample {
+    let v = Sample { part: .Some(c.key.part), segment: c.segment, qualified: .Some(r.status), used: .Some(r.used) }
+    let p = s.plot
+    if !(c.state is .Locked | .Weak) { v.status = .Unlocked; return v }
+    if c.state == .Weak { v.status = .Weak; if p != .Cn0 { return v } }
+    if p.observation() {
+        v.value = match p {
+            .Range => r.observed_range(), .Sigma => r.sigma, .Residual => r.residual, .VelocityResidual => r.velocity_residual,
+            .Azimuth => degrees(r.az), .Elevation => degrees(r.el), .Ionosphere => r.ionosphere, .Troposphere => r.troposphere,
+            _ => .None,
+        }
+        if !r.used && v.value.is_none() && p is .Residual | .VelocityResidual { v.status = .NotUsed }
+    } else if c.reading is .Some(d) {
+        let q = d.fields()
+        if p == .Cn0 && q.cn0 { v.value = .Some(d.cn0) }
+        if p == .Doppler { v.value = if s.branch == .Automatic && r.doppler.is_some() { r.doppler } else { d.frequency() } }
+        if p == .Dll && q.dll { v.value = .Some(d.error) }
+        if p == .Pll && q.pll { v.value = .Some(d.pll) }
+        if p == .Lock && q.lock { v.value = .Some(d.lock) }
+        if p == .Code && q.code { v.value = .Some(d.code) }
+    }
+    if v.value.is_some() && v.status != .Weak { v.status = .Observed }
+    v
+}
+
+priv fn tracking(mut d: Document, s: Selection, e: receiver.Epoch, rate: f64, family: radio.Family) fails { receiver.Error } {
+    let idx = d.tracks.stamps.len()
+    let due = if s.plot == .Range { e.range_snapshot() } else { e.pvt_due ?? true }
+    d.tracks.observation = s.plot.observation()
+    d.tracks.stamps.push(Stamp { sample: e.sample, time: e.sample.to_f64()/rate, gps: e.gps, due })
+    for r in e.rows {
+        if r.prn == 0 || r.prn > family.limit() { fail .Archive("Invalid satellite in archived observation") }
+        if (s.prn != 0 && r.prn != s.prn) || (s.hidden&(1u64<<r.prn)) != 0 { continue }
+        if d.tracks.index[r.prn] == 0 {
+            d.tracks.ids.push(r.prn); d.tracks.index[r.prn] = d.tracks.ids.len(); d.tracks.values.push([])
+        }
+        let j = d.tracks.index[r.prn]-1
+        if d.tracks.values[j].len() > idx { fail .Archive("Duplicate satellite in archived observation") }
+        let v = Sample {}
+        if use_pilot(r,s.branch) {
+            if r.pilot is .Some(p) { v = measurement(r,p,s) }
+        } else { v = measurement(r,r.data,s) }
+        while d.tracks.values[j].len() < idx { d.tracks.values[j].push(Sample {}) }
+        d.tracks.values[j].push(v)
+    }
+}
+
+priv fn finish_tracks(mut d: Document, f: radio.Family) fails { receiver.Error } {
+    if d.tracks.ids.is_empty() { fail .Invalid("No satellite matches this selection") }
+    for id in d.tracks.ids { d.head.curves.push(Curve { run: 0, label: f.sv(id) }) }
+}
+
+priv fn track_stamp(e: receiver.Epoch, c: receiver.Component, rate: f64) -> Row {
+    let row = stamp(e,rate); row.component = .Some(c.key.part); row.prn = .Some(c.key.prn)
+    if c.segment != 0 { row.segment = .Some(c.segment) }
+    if c.state == .Weak { row.status = .Weak } else if c.state != .Locked { row.status = .Unlocked }
+    row
+}
+
+priv fn correlation_at(mut doc: Document, s: Selection, e: receiver.Epoch, c: receiver.Component, rate: f64, imported: bool) {
+    let row = track_stamp(e,c,rate)
+    let values: [Option<f64>; 3] = [.None; 3]
+    if c.state == .Locked || s.raw {
+        if analysis.arm_sample(c,imported) is .Some(d) {
+            row.iq = .Some(d.prompt)
+            values = d.values(s.plot == .Sqm,s.raw)
+        } else if c.state == .Locked { row.status = .Missing }
+    }
+    if s.plot == .PromptIQ {
+        row.x = .None
+        if row.iq is .Some(z) { row.x = .Some(z.i); row.y = .Some(z.q); row.break_before = true }
+        doc.rows[0].push(row)
+        return
+    }
+    for i in 0..3u64 {
+        let point = row; point.y = values[i]
+        if values[i].is_none() && point.status == .Observed {
+            point.status = if imported && i > 0 && c.sides_i.is_none() { .NoProfile } else { .Undefined }
+        }
+        doc.rows[i].push(point)
+    }
+}
+
+priv fn correlation(mut doc: Document, s: Selection, e: receiver.Epoch, rate: f64, imported: bool) fails { receiver.Error } {
+    if doc.head.curves.is_empty() {
+        let zh = doc.head.zh
+        if s.plot == .PromptIQ { curve(mut doc,analysis.local(zh,"Prompt I/Q","即时 I/Q")) }
+        else if s.plot == .Sqm {
+            for label in ["Delta ratio","Delta (I)","Ratio (I)"] { curve(mut doc,label) }
+            doc.head.y_label = analysis.local(zh,"Dimensionless SQM","无量纲 SQM")
+        } else {
+            for label in ["Early","Prompt","Late"] { curve(mut doc,label) }
+            doc.head.y_label = analysis.local(zh,"Amplitude · receiver units","幅度 · 接收机单位")
+        }
+    }
+    if e.row(s.prn) is .Some(i) {
+        let r = e.rows[i]
+        if !use_pilot(r,s.branch) { correlation_at(mut doc,s,e,r.data,rate,imported); return }
+        if r.pilot is .Some(p) { correlation_at(mut doc,s,e,p,rate,imported); return }
+    }
+    let row = stamp(e,rate); row.prn = .Some(s.prn); row.status = .Missing
+    if s.plot == .PromptIQ { row.x = .None }
+    for i in 0..doc.rows.len() { doc.rows[i].push(row) }
+}
+
+priv fn component_taps(mut doc: Document, run: library.Run, s: Selection, e: receiver.Epoch, c: receiver.Component) fails { receiver.Error } {
+    if c.state != .Locked && !s.raw { fail .Invalid("Select a locked epoch or enable raw correlators") }
+    let cfg = run.config; let imported = run.summary.history.is_some(); let zh = doc.head.zh
+    let spacing = analysis.arm_spacing(cfg,c.key.part,imported)
+    let profile = analysis.profile_grid(c,imported)
+    let complex = if profile is .Some(g) { g.complex } else { false }
+    let row = track_stamp(e,c,cfg.rate.to_f64())
+    let part = if c.key.part == .Ca { "" } else { "   ·   ${library.component(c.key.part)}" }
+    doc.head.notes = "${doc.head.notes}$part   ·   ${analysis.decimal(row.elapsed_s,6)} s"
+    doc.head.x_label = analysis.local(zh,"Code delay · chip","码延迟 · chip")
+    doc.head.y_label = analysis.local(zh,"Amplitude · receiver units","幅度 · 接收机单位")
+    let ms = c.key.part.ms()
+    doc.head.correlation = .Some(Correlation { step_chip: c.profile_step, arm_spacing_chip: spacing,
+        complex_profile: complex, locked: c.state == .Locked, sqm: analysis.quality(c,imported),
+        profile_integration_ms: if complex { .Some(ms) } else { .None },
+        arm_integration_ms: if analysis.arms(c).is_none() { .None } else { .Some(if c.key.part is .Q5 | .Cl { 20u64 } else { ms }) } })
+    if s.plot == .Taps {
+        let .Some(d) = analysis.arms(c) else { fail .Invalid("No discrete correlators at this epoch") }
+        let values = [d.early,d.prompt,d.late]
+        for j in 0..3u64 {
+            curve(mut doc,["Early","Prompt","Late"][j])
+            let v = row; v.x = .Some((j.to_f64()-1.0)*spacing); v.y = .Some(values[j].norm()); v.bin = .Some(j)
+            if j == 1 || !imported { v.iq = .Some(values[j]) }
+            doc.rows[j].push(v)
+        }
+        return
+    }
+    let .Some(grid) = profile else { fail .Invalid("No measured profile at this epoch") }
+    curve(mut doc,analysis.local(zh,"Magnitude","幅度"))
+    if complex { curve(mut doc,"I"); curve(mut doc,"Q") }
+    else { doc.head.y_label = analysis.local(zh,"Normalized magnitude","归一化幅度") }
+    for i in 0..grid.count {
+        let z = c.profile[i]; let v = row
+        v.bin = .Some(i); v.x = .Some(grid.chip(i))
+        if complex { v.iq = .Some(z) }
+        for j in 0..doc.rows.len() {
+            v.y = .Some([z.norm(),z.i,z.q][j]); doc.rows[j].push(v)
+        }
+    }
+}
+
+priv fn taps(mut doc: Document, run: library.Run, s: Selection, e: receiver.Epoch) fails { receiver.Error } {
+    let .Some(i) = e.row(s.prn) else { fail .Invalid("This satellite was not sampled") }
+    let r = e.rows[i]
+    if !use_pilot(r,s.branch) { component_taps(mut doc,run,s,e,r.data)?; return }
+    let .Some(p) = r.pilot else { fail .Invalid("No pilot at this epoch") }
+    component_taps(mut doc,run,s,e,p)?
+}

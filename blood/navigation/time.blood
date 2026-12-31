@@ -1,0 +1,96 @@
+namespace navigation
+
+pub const WEEK: f64 = 604800.0
+pub const BDT_EPOCH: i64 = 1356
+pub const BDT_OFFSET: f64 = 14.0
+
+// File time, reception time and clock-corrected system time stay separate.
+// Only published system time is converted to GPS for UTC display.
+@derive(Copy, Eq, std.Json)
+pub struct Time { week: i64, tow: f64 }
+
+// Keep the small SOW difference separate from whole weeks, including for
+// observations either side of Sunday midnight.
+pub fn Time.since(t: Time, earlier: Time) -> f64 {
+    let weeks = t.week-earlier.week
+    if weeks == 0 { t.tow-earlier.tow }
+    else if weeks < 0 { -((-weeks-1).to_f64()*WEEK+(WEEK-t.tow)+earlier.tow) }
+    else { (weeks-1).to_f64()*WEEK+(WEEK-earlier.tow)+t.tow }
+}
+
+pub fn Time.add(t: Time, dt: f64) -> Time {
+    let seconds = t.tow + dt
+    let rolls = (seconds / WEEK).floor()
+    Time { week: t.week + rolls.to_i64(), tow: seconds - rolls*WEEK }
+}
+
+pub fn Time.gps(t: Time, family: radio.Family) -> Time {
+    if family == .B1I { Time { week: t.week + BDT_EPOCH, tow: t.tow }.add(BDT_OFFSET) } else { t }
+}
+
+pub fn wrap_week(delta: f64) -> f64 {
+    if delta.abs() <= WEEK*0.5 { delta } else { delta - (delta/WEEK).round()*WEEK }
+}
+
+pub fn resolve_week(short: i64, reference: i64) -> Option<i64> {
+    if short < 0 || short > 1023 || reference < 0 || reference > 65535 { return .None }
+    let distance = (short-reference+66048)%1024-512
+    let week = reference+distance
+    if distance == -512 || week < 0 || week > 65535 { .None } else { .Some(week) }
+}
+
+// UTC midnights following positive leap seconds, expressed in POSIX seconds.
+priv const LEAP: [i64; 18] = [
+    362793600,394329600,425865600,489024000,567993600,631152000,
+    662688000,709948800,741484800,773020800,820454400,867715200,
+    915148800,1136073600,1230768000,1341100800,1435708800,1483228800,
+]
+pub const EPOCH: i64 = 315964800
+
+pub fn from_unix(s: i64) -> Option<Time> {
+    if s < EPOCH || s >= EPOCH+65536*604800 { return .None }
+    let elapsed = s-EPOCH
+    for leap in LEAP { if s >= leap { elapsed += 1 } }
+    if elapsed >= 65536*604800 { return .None }
+    .Some(Time { week: elapsed/604800, tow: (elapsed%604800).to_f64() })
+}
+
+pub fn from_date(s: str) -> Option<Time> {
+    if s.len() != 10 { return .None }
+    let date = std.time.parse_date(s) catch { _ => return .None }
+    if std.time.format_date(date) != s { return .None }
+    from_unix(std.time.days_from_civil(date)*86400)
+}
+
+// Automatic UTC fields must include a zone. UTC_LOCK_TIME uses the
+// recorder's zone-free UTC grammar. Never fold a leap second into midnight.
+pub fn from_utc(s: str, lock: bool) -> Option<Time> {
+    if s.len() < 19 || !std.text.is_ascii(s) || s[17..19] == "60" { return .None }
+    if lock && (s[10..11] != " " || (s.len() > 19 && s[19..20] != ".")) { return .None }
+    let text = if lock { "${s[..10]}T${s[11..]}Z" } else { s.clone() }
+    let timestamp = std.time.parse_rfc3339(text) catch { _ => return .None }
+    let .Some(t) = from_unix(timestamp.ns/1000000000) else { return .None }
+    .Some(t.add((timestamp.ns%1000000000).to_f64()*1e-9))
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn Time.utc(t: Time) -> str {
+    if t.week < 0 || t.week > 65535 || !t.tow.is_finite() || t.tow.abs() > 2.0*WEEK { return "" }
+    let ms = (t.tow*1000.0).round().to_i64()+(t.week*604800+EPOCH)*1000
+    let whole = ms/1000
+    let seconds = whole
+    let leap = false
+    for i in 0..18u64 {
+        let midnight = LEAP[i]+i.to_i64()
+        if whole < midnight { break }
+        seconds -= 1
+        if whole == midnight { leap = true; break }
+    }
+    let date = std.time.format_date(std.time.civil_from_days(seconds/86400))
+    let hh = two(seconds/3600%24)
+    let mm = two(seconds/60%60)
+    let ss = if leap { "60" } else { two(seconds%60) }
+    let frac = "${1000+ms%1000}"
+    "${date}T$hh:$mm:$ss.${frac[1..]}Z"
+}

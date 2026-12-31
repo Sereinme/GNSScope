@@ -1,5 +1,7 @@
 # GNSScope QA · 验证与复现
 
+在 `rewrite/blood` 分支，使用 [Blood 验收摘要](blood/validation.zh-CN.md)和[复验命令](blood/validation.md#reproduce-the-checks)检查独立接收机和桌面。下文的 `scripts/qa.py` 面向保留的 Rust 与 Rune 对照实现。
+
 [Choose checks](#choose-checks) · [Fixtures](#fixtures) · [Replay and upgrades](#replay-and-upgrades) · [Release verification](#release-verification) · [Device checks](#device-checks)
 
 从仓库根目录运行 [`scripts/qa.py`](../scripts/qa.py)。先用 `--plan` 检查输入，去掉该选项才会执行。每次运行都会打印独立目录，保留日志和 `summary.json`。`ready` 仅表示预检通过。缺少实录、依赖或实机环境时，请单独列出未完成项。见 [0.8.9 三平台整窗与五种信号复验](validation/0.8.9/review/README.md)和 [L1 C/A 录制日期与周号对照](validation/0.8.8/configuration.md#定位历元与-utc)。

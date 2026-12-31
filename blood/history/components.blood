@@ -1,0 +1,121 @@
+namespace history
+
+priv fn track(x: std.json.DocNode, c: receiver.Config, prn: u64, part: radio.Part, sample: u64) -> receiver.Component fails { receiver.Error } {
+    if text(x,"component")? != library.component(part) { fail .Archive("Archived component disagrees with signal or PRN") }
+    let state: receiver.State = match text(x,"state")? {
+        "miss" => .Search, "candidate" | "confirming" => .Trial, "rejected" | "lost" => .Lost,
+        "weak" => .Weak, "locked" => .Locked, _ => fail .Archive("Unknown component state"),
+    }
+    let r = receiver.Component { key: radio.Key { prn, part }, state, segment: uint(x,"segment")? }
+    let start = maybe(x,"origin")?; let overlay = opt_uint(x,"overlay")?
+    if start.is_some() != present(x,"cn0") || start.is_some() != present(x,"doppler") ||
+        (start.is_none() && state == .Locked && c.family == .L1C) ||
+        (overlay.is_some() && (state != .Locked || part != .Cp || (overlay ?? 0) >= 1800)) { fail .Archive("Inconsistent component measurement") }
+    if start is .Some(at) {
+        if state != .Locked || at < 0.0 || at >= sample.to_f64() { fail .Archive("Invalid component code origin") }
+        let d = measurement(sample,at,num(x,"cn0")?,num(x,"doppler")?)
+        d.secondary = overlay
+        r.reading = .Some(d)
+    }
+    profile(mut r,x,c)?
+    move r
+}
+
+priv fn status(raw: str, bds: bool) -> receiver.Status fails { receiver.Error } {
+    if bds && (raw is "awaiting_frame" | "missing_bias" | "component_mismatch" | "invalid_orbit") { fail .Archive("Invalid B1I qualification") }
+    if !bds && (raw is "awaiting_time" | "awaiting_orbit") { fail .Archive("Invalid L1C qualification") }
+    match raw {
+        "no_lock" => .NoLock, "awaiting_frame" => .AwaitingFrame, "awaiting_time" => .NoTime,
+        "awaiting_orbit" => .MissingOrbit, "component_mismatch" => .ComponentMismatch, "unhealthy" => .Unhealthy,
+        "no_accuracy" => .NoAccuracy, "time_mismatch" => .TimeMismatch, "stale" => .Stale,
+        "missing_bias" => .MissingBias, "invalid_orbit" => .InvalidOrbit, "available" => .Available,
+        _ => fail .Archive("Unknown range qualification"),
+    }
+}
+
+priv fn frame(mut r: receiver.Row, nav: std.json.DocNode, sample: u64) -> u64 fails { receiver.Error } {
+    let t = uint(nav,"decision")?; let start = num(nav,"start")?; let sow = num(nav,"start_sow")?
+    let week = opt_uint(nav,"week")?; let page = opt_uint(nav,"page")?; let id = opt_uint(nav,"subframe")?
+    let toi = opt_uint(nav,"toi")?; let corrected = uint(nav,"corrected")?
+    r.frames = uint(nav,"count")?
+    if r.frames == 0 || uint(nav,"segment")? != r.data.segment || t > sample || start < 0.0 || start >= t.to_f64() ||
+        sow < 0.0 || sow >= navigation.WEEK || (week ?? 0) >= 8192 { fail .Archive("Invalid component frame timing") }
+    if r.data.key.part == .Cd {
+        if (toi ?? 400) >= 400 || sow.rem_euclid(7200.0) != 18.0*(((toi ?? 0)+399)%400).to_f64() || week.is_none() ||
+            id.is_some() || corrected > 1800 || (page ?? 64) >= 64 { fail .Archive("Invalid CNAV-2 frame metadata") }
+    } else {
+        let paged = r.data.key.part == .D2 && id == .Some(1)
+        let has_week = id == .Some(1) && (!paged || page == .Some(1))
+        if toi.is_some() || (id ?? 0) == 0 || (id ?? 0) > 5 || week.is_some() != has_week || corrected > 4 ||
+            paged != page.is_some() || (paged && ((page ?? 0) == 0 || (page ?? 0) > 10)) { fail .Archive("Invalid D1 or D2 frame metadata") }
+    }
+    r.frame_origin = .Some(start)
+    r.recorded = .Some(receiver.RecordedNav { toi, page })
+    if week is .Some(w) { r.week = .Some(w.to_i64()) }
+    r.message = .Some(navigation.Message { id: id ?? 2, page: page ?? 0, corrected, week: r.week, healthy: r.health,
+        ura: r.ura, anchor: navigation.Anchor { index: 0, tow: sow } })
+    t
+}
+
+priv fn range(mut r: receiver.Row, x: std.json.DocNode, rx: Option<navigation.Time>, bds: bool) fails { receiver.Error } {
+    let .Some(t) = rx else { fail .Archive("Missing receiver time for range") }
+    let .Some(tx) = time(x,"time")? else { fail .Archive("Missing transmit time") }
+    let name = text(x,"component")?
+    let part = r.data.key.part
+    if name != library.component(part) {
+        if bds || name != "GPS-L1CP" { fail .Archive("Unknown ranging component") }
+        let .Some(p) = r.pilot else { fail .Archive("Missing ranging pilot") }
+        let .Some(d) = p.reading else { fail .Archive("Missing pilot measurement") }
+        if d.secondary.is_none() { fail .Archive("Missing L1CO phase") }
+        part = .Cp
+    }
+    let metres = num(x,"metres")?; let clock = num(x,"clock")?
+    let flight = metres/navigation.C
+    if r.health != .Some(true) || r.frames == 0 || r.data.reading.is_none() || (bds && (r.ura ?? 15) >= 15) ||
+        flight < (if bds { 0.035 } else { 0.045 }) || flight >= (if bds { 0.165 } else { 0.105 }) ||
+        ((t.since(tx)-clock)*navigation.C-metres).abs() >= 0.05 { fail .Archive("Range disagrees with transmit time or health") }
+    r.source = .Some(part); r.transmit = .Some(tx); r.range = .Some(metres); r.tx = .Some(tx.tow)
+    r.satellite = .Some(navigation.Satellite { position: point(x,"ecef")?, clock })
+    if r.reading() is .Some(d) { r.doppler = .Some(d.hz) }
+}
+
+pub fn components(s: Snapshot, v: std.json.DocNode, previous: u64) -> receiver.Epoch fails { receiver.Error } {
+    let c = s.item.config; let bds = c.family == .B1I
+    let e = receiver.Epoch { sample: uint(v,"sample")?, total: s.item.samples }
+    let rx = time(v,"receiver")?
+    let sats = array(v,"sats")?
+    let n = if c.prns.is_empty() { c.family.limit() } else { c.prns.len() }
+    if sats.len() != n { fail .Archive("Incorrect number of component channels") }
+    for i in 0..n {
+        let x = element(sats,i)?
+        let prn = uint(x,"prn")?
+        if prn != (if c.prns.is_empty() { i+1 } else { c.prns[i] }) || present(x,"pilot") == bds { fail .Archive("Unexpected component PRN or pilot") }
+        let data = track(field(x,"data")?,c,prn,c.family.data(prn),e.sample)?
+        let r = receiver.Row { prn, data: move data, used: flag(x,"used")?, status: status(text(x,"status")?,bds)?, ura: opt_uint(x,"ura_index")? }
+        if !bds { r.pilot = .Some(track(field(x,"pilot")?,c,prn,.Cp,e.sample)?) }
+        if opt_flag(x,"unhealthy")? is .Some(bad) { r.health = .Some(!bad) }
+        let orbit = present(x,"orbit"); let nav = present(x,"nav")
+        if (orbit && (!bds || !(text(x,"orbit")? is "GEO" | "IGSO" | "MEO"))) || (r.ura.is_some() && (!bds || (r.ura ?? 0) > 15)) ||
+            r.health.is_some() != (if bds { r.ura.is_some() } else { nav }) || (!nav && (orbit || r.health.is_some())) ||
+            (nav && !(r.data.state is .Locked | .Weak)) || (r.status != .NoLock && r.data.reading.is_none()) ||
+            (r.status == .AwaitingFrame && nav) || (bds && r.status == .NoAccuracy && r.ura != .Some(15)) ||
+            (r.status == .Available) != present(x,"range") || (r.used && r.status != .Available) ||
+            (r.status == .Unhealthy && r.health != .Some(false)) { fail .Archive("Invalid component telemetry for PRN $prn") }
+        if nav {
+            let t = frame(mut r,field(x,"nav")?,e.sample)?
+            if orbit && r.recorded is .Some(fields) {
+                let saved = fields.clone(); saved.orbit_class = .Some(text(x,"orbit")?); r.recorded = .Some(move saved)
+            }
+            if t > previous {
+                e.events.push(receiver.Event { sample: t, key: .Some(r.data.key), kind: .Message, segment: r.data.segment, message: r.message })
+            }
+        }
+        if r.status == .Available {
+            if bds && !orbit { fail .Archive("Missing B1I orbit class") }
+            range(mut r,field(x,"range")?,rx,bds)?
+        }
+        e.rows.push(move r)
+    }
+    positions(mut e,v,c)?
+    move e
+}

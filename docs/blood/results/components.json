@@ -1,0 +1,33 @@
+{
+  "passed": true,
+  "reference": "696404b6712cb8e7e9bb85b6b14e089bbc90e88e",
+  "sha256": "5d7ebdb0fd2877def070521d5ef8d6eeb236cee6ee4324b5d6cbc59a73aa6200",
+  "dump_sha256": "9e6f81f69ba1d30bc44a210b92ae147db9af6216de5c224339b3502f80e4326c",
+  "compared": {
+    "GPS-L1CD": {
+      "channels": 32,
+      "primary": 327360,
+      "waveform": 654720,
+      "secondary": 0
+    },
+    "GPS-L1CP": {
+      "channels": 32,
+      "primary": 327360,
+      "waveform": 3928320,
+      "secondary": 57600
+    },
+    "BDS-B1I-D2": {
+      "channels": 10,
+      "primary": 20460,
+      "waveform": 20460,
+      "secondary": 0
+    },
+    "BDS-B1I-D1": {
+      "channels": 53,
+      "primary": 108438,
+      "waveform": 108438,
+      "secondary": 1060
+    }
+  },
+  "blood_sha256": "1711b1c836252fee16242a29c1e811a36671f638779ac34ec78029ce175fc268"
+}

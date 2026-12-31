@@ -1,0 +1,414 @@
+namespace radio
+
+// Integer sample arms share one replica with guard chips at both ends. A
+// fractional code origin lives in the channel NCO, never in a read buffer.
+pub struct Replica {
+    key: Key, n: u64, chip: f64, margin: u64, priv values: Vec<f64>,
+}
+
+// The CM/CL correlator integrates slots directly from its two chip codes.
+// It needs timing, but no sample-rate copy of the alternating waveform.
+pub fn Replica.timing(key: Key, rate: u64) -> Replica {
+    assert key.valid()
+    let n = key.part.ms()*(rate/1000)
+    let chip = n.to_f64()/key.part.chips().to_f64()
+    let margin = std.num.min(n,(chip*3.0).ceil().to_u64()+2)
+    Replica { key, n, chip, margin, values: [] }
+}
+
+pub fn Replica.new(key: Key, rate: u64) -> Replica {
+    let r = Replica.timing(key,rate)
+    let n = r.n; let margin = r.margin
+    let wave = key.wave()
+    let values = Vec.with_capacity<f64>(n+2*margin)
+    for k in 0..n+2*margin {
+        values.push(wave[((k+n-margin)%n)*wave.len()/n].to_f64())
+    }
+    r.values = move values
+    move r
+}
+
+@derive(Copy)
+pub struct Arms {
+    early: IQ = IQ {}, prompt: IQ = IQ {}, late: IQ = IQ {},
+    first: IQ = IQ {}, energy: f64 = 0.0, half_energy: f64 = 0.0,
+}
+
+pub fn Arms.power(a: Arms) -> f64 { a.prompt.power() / a.energy.max(1.0) }
+pub fn Arms.split(a: Arms, seconds: f64) -> f64 {
+    a.prompt.sub(a.first).mul(a.first.conj()).angle() / (std.f64.PI*seconds)
+}
+pub fn IQ.costas(z: IQ) -> f64 {
+    if z.i.abs() < 1e-30 { 0.0 } else { (z.q/z.i).atan() / TAU }
+}
+
+// The second arm follows the nominal start of the code. A positive
+// offset delays the replica. No scratch allocation in the tracking loop.
+pub fn Replica.correlate(r: Replica, input: [IQ], phase: f64, cycles: f64, tap: u64, offset: i64) -> Arms {
+    assert input.len() == r.n && tap+offset.abs().to_u64() <= r.margin
+    let base = (r.margin.to_i64()-offset).to_u64()
+    let code = r.values.view_of()
+    let mixer = phasor(-TAU*phase.fract())
+    let delta = phasor(-TAU*cycles)
+    let arms = Arms {}
+    let half = r.n/2
+    for h in 0..2u64 {
+        let e = IQ {}
+        let p = IQ {}
+        let l = IQ {}
+        let energy = 0.0f64
+        let end = if h == 0 { half } else { r.n }
+        for i in h*half..end {
+            let x = input[i]
+            let sample = x.mul(mixer)
+            mixer = mixer.mul(delta)
+            energy += x.power()
+            e = e.add(sample.scale(code[base+i+tap]))
+            p = p.add(sample.scale(code[base+i]))
+            l = l.add(sample.scale(code[base+i-tap]))
+        }
+        if h == 0 { arms.first = p; arms.half_energy = energy }
+        arms.energy += energy
+        arms.early = arms.early.add(e)
+        arms.prompt = arms.prompt.add(p)
+        arms.late = arms.late.add(l)
+    }
+    arms
+}
+
+// BOC side peaks have opposite polarity. Test both half-window winners
+// before allowing a jump. The usual path shares a single carrier wipeoff
+// across all five taps and allocates no per-period scratch array.
+pub fn Replica.boc(r: Replica, input: [IQ], phase: f64, cycles: f64, tap: u64) -> (Arms,i64,bool) {
+    let half = (r.chip*0.5).round().to_u64()
+    let code = r.values.view_of()
+    let mixer = phasor(-TAU*phase.fract())
+    let delta = phasor(-TAU*cycles)
+    let a = Arms {}
+    let before = IQ {}
+    let after = IQ {}
+    let winner: [i64; 2] = [0,0]
+    for h in 0..2u64 {
+        let p = IQ {}
+        let early = IQ {}
+        let late = IQ {}
+        let b = IQ {}
+        let c = IQ {}
+        let energy = 0.0f64
+        for i in h*(r.n/2)..(h+1)*r.n/2 {
+            let x = input[i]
+            let z = x.mul(mixer)
+            mixer = mixer.mul(delta)
+            energy += x.power()
+            let k = r.margin+i
+            early = early.add(z.scale(code[k+tap]))
+            late = late.add(z.scale(code[k-tap]))
+            p = p.add(z.scale(code[k]))
+            b = b.add(z.scale(code[k+half]))
+            c = c.add(z.scale(code[k-half]))
+        }
+        let limit = (1.8*p.power()).max(16.0*energy)
+        if b.power() > limit { winner[h] = -half.to_i64(); limit = b.power() }
+        if c.power() > limit { winner[h] = half.to_i64() }
+        if h == 0 { a.first = p; a.half_energy = energy }
+        a.energy += energy
+        a.prompt = a.prompt.add(p)
+        a.early = a.early.add(early)
+        a.late = a.late.add(late)
+        before = before.add(b)
+        after = after.add(c)
+    }
+    let side = 0i64
+    let limit = (a.prompt.power()*1.8).max(16.0*a.energy.max(1.0))
+    if before.power() > limit { side = -half.to_i64(); limit = before.power() }
+    if after.power() > limit { side = half.to_i64() }
+    let valid = winner[0] == side && winner[1] == side
+    if side != 0 && valid { a = r.correlate(input,phase,cycles,tap,side) }
+    (a,side,valid)
+}
+
+@inline(always) priv fn pair(x: f64, y: f64) -> simd<f64,2> { std.simd.f64x2.from_array([x,y]) }
+
+@inline(always)
+priv fn wipe(z: simd<f64,2>, i: simd<f64,2>, q: simd<f64,2>) -> simd<f64,2> {
+    i.mul(std.simd.f64x2.splat(z.lane(0))).add(q.mul(std.simd.f64x2.splat(z.lane(1))))
+}
+
+@inline(always) priv fn complex(z: simd<f64,2>) -> IQ { IQ { i: z.lane(0), q: z.lane(1) } }
+
+// The Q5 and I5 arms share one carrier. Keep each complex pair in ADC
+// order so each new chip contributes to all four arms without transposing.
+@inline(always)
+priv fn native_dual(input: [Adc], values: [f64], code: [f64], initial: IQ, step: IQ, tap: u64) -> (Arms,IQ) {
+    assert input.len() == 30690 && values.len() == 30692 && code.len() == 30690
+    let mixer = initial
+    let e = pair(0.0,0.0); let p = e; let l = e; let d = e; let energy = e
+    for j in 0..10230u64 {
+        let k = j*3
+        let x = input[k].iq().lanes()
+        let y = input[k+1].iq().lanes()
+        let z = input[k+2].iq().lanes()
+        let sum = x.add(y).add(z)
+        let early = if tap == 1 { z } else { y.add(z) }
+        let late = if tap == 1 { x } else { x.add(y) }
+        let sign = values[k+1]
+        let prompt = sum.mul(std.simd.f64x2.splat(sign))
+        let before = prompt.add(early.mul(std.simd.f64x2.splat(values[k+4]-sign)))
+        let after = prompt.add(late.mul(std.simd.f64x2.splat(values[k]-sign)))
+        let i = pair(mixer.i,mixer.q); let q = pair(-mixer.q,mixer.i)
+        // Both prompt codes are signs. Rotate the shared chip sum once,
+        // then apply the Q5 and I5 signs before the ordered accumulations.
+        let center = wipe(sum,i,q)
+        e = e.add(wipe(before,i,q)); l = l.add(wipe(after,i,q))
+        p = p.add(center.mul(std.simd.f64x2.splat(sign)))
+        d = d.add(center.mul(std.simd.f64x2.splat(code[k])))
+        // The two ADC rails sum exactly through 30,690 signed 16-bit samples.
+        energy = energy.add(x.mul(x).add(y.mul(y)).add(z.mul(z)))
+        mixer = mixer.mul(step)
+    }
+    (Arms { early: complex(e), prompt: complex(p), late: complex(l), energy: energy.lane(0)+energy.lane(1) },complex(d))
+}
+
+// Simultaneous Q5 and I5. Use the same oscillator and window for both
+// components. On the native zero-IF grid one phasor covers three samples.
+// The generic path retains the exact mixer for real or complex IF.
+pub fn Replica.dual(q: Replica, i5: Replica, input: [Adc], phase: f64, cycles: f64, tap: u64, native: bool) -> (Arms,IQ) {
+    assert q.n == input.len() && i5.n == q.n && tap <= q.margin
+    let a = Arms {}
+    let b = IQ {}
+    let values = q.values.view_of()
+    let code = i5.values.view_of()
+    let m = q.margin
+    let mixer = phasor(-TAU*phase.fract())
+    if native && q.n == 30690 && (tap == 1 || tap == 2) {
+        let step = phasor(-3.0*TAU*cycles)
+        mixer = mixer.mul(phasor(-TAU*cycles))
+        let pilot = values[m-1..m+30691]; let data = code[m..m+30690]
+        if tap == 1 { return native_dual(input,pilot,data,mixer,step,1) }
+        return native_dual(input,pilot,data,mixer,step,2)
+    } else {
+        let step = phasor(-TAU*cycles)
+        for k in 0..q.n {
+            let sample = input[k].iq()
+            let x = sample.mul(mixer)
+            a.early = a.early.add(x.scale(values[m+k+tap]))
+            a.late = a.late.add(x.scale(values[m+k-tap]))
+            a.prompt = a.prompt.add(x.scale(values[m+k]))
+            b = b.add(x.scale(code[m+k]))
+            a.energy += sample.power()
+            mixer = mixer.mul(step)
+        }
+    }
+    (a,b)
+}
+
+pub fn Replica.primary<T: Sample>(r: Replica, input: [T], phase: f64, cycles: f64, native: bool) -> IQ {
+    assert r.n == input.len()
+    let values = r.values.view_of()
+    let mixer = phasor(-TAU*phase.fract())
+    let sum = IQ {}
+    if native && r.n == 30690 {
+        let step = phasor(-3.0*TAU*cycles)
+        mixer = mixer.mul(phasor(-TAU*cycles))
+        for j in 0..10230u64 {
+            let k = j*3
+            sum = sum.add(input[k].iq().add(input[k+1].iq()).add(input[k+2].iq()).scale(values[r.margin+k]).mul(mixer))
+            mixer = mixer.mul(step)
+        }
+    } else {
+        let step = phasor(-TAU*cycles)
+        for k in 0..r.n {
+            sum = sum.add(input[k].iq().scale(values[r.margin+k]).mul(mixer))
+            mixer = mixer.mul(step)
+        }
+    }
+    sum
+}
+
+test "Q5 and I5 lane pairs preserve both tap widths and the scalar carrier history" {
+    let q = Replica.new(Key { part: .Q5, prn: 28 },30690000)
+    let i5 = Replica.new(Key { part: .I5, prn: 28 },30690000)
+    let data: Vec<IQ> = []
+    let adc = Vec.filled(30690u64,Adc {})
+    for j in 0..30690u64 {
+        let i = if j%7 == 0 { -32768.0 } else { (j%157).to_f64()-86.0 }
+        let q = if j%5 == 0 { 32767.0 } else { (j%97).to_f64()-37.0 }
+        data.push(IQ { i, q })
+        adc[j].set_adc(i.to_i16(),q.to_i16())
+    }
+    for tap in [1u64,2] {
+        let hz = -1975.642/30690000.0
+        let phase = 0.25921f64
+        let z = phasor(-TAU*phase).mul(phasor(-TAU*hz))
+        let step = phasor(-3.0*TAU*hz)
+        let arms = Arms {}; let bits = IQ {}
+        for j in 0..10230u64 {
+            let k = j*3
+            let e = IQ {}; let p = IQ {}; let l = IQ {}; let b = IQ {}
+            let energy = 0.0f64
+            for a in k..k+3 {
+                let x = data[a]; let offset = q.margin+a
+                e = e.add(x.scale(q.values[offset+tap])); l = l.add(x.scale(q.values[offset-tap]))
+                p = p.add(x.scale(q.values[offset])); b = b.add(x.scale(i5.values[offset])); energy += x.power()
+            }
+            arms.early = arms.early.add(e.mul(z)); arms.late = arms.late.add(l.mul(z))
+            arms.prompt = arms.prompt.add(p.mul(z)); arms.energy += energy
+            bits = bits.add(b.mul(z)); z = z.mul(step)
+        }
+        let (a,b) = q.dual(i5,adc,phase,hz,tap,true)
+        assert q.primary(data,phase,hz,true) == q.primary(adc,phase,hz,true)
+        assert q.primary(data,phase,hz,false) == q.primary(adc,phase,hz,false)
+        assert a.early == arms.early && a.prompt == arms.prompt && a.late == arms.late && a.energy == arms.energy && b == bits
+    }
+}
+
+// A whole-sample delay can reuse the tracking replica at any rate. If the
+// waveform slots have an integral length, a fractional delay selects the
+// same samples as its ceiling. Keep the original floor calculation for
+// boundaries close enough for binary64 rounding to affect that decision.
+priv fn profile_lag(shift: f64, n: u64, slots: u64) -> Option<i64> {
+    if shift.fract() == 0.0 { return .Some(shift.to_i64()) }
+    if n%slots != 0 { return .None }
+    let edge = shift-1e-9*(n/slots).to_f64()
+    if (edge-edge.round()).abs() < 4e-15*n.to_f64() { return .None }
+    .Some(edge.ceil().to_i64())
+}
+
+priv fn profile_direct(wiped: [IQ], code: [i8], shift: f64) -> IQ {
+    let n = wiped.len().to_f64()
+    let sum = IQ {}
+    for i in 0..wiped.len() {
+        let index = ((i.to_f64()+n-shift)*code.len().to_f64()/n+1e-9).to_u64()%code.len()
+        sum = sum.add(wiped[i].scale(code[index].to_f64()))
+    }
+    sum
+}
+
+@inline
+priv fn profile_dot(wiped: [IQ], code: [f64]) -> IQ {
+    assert code.len() == wiped.len()
+    let sum = std.simd.f64x2.splat(0.0)
+    for i in 0..wiped.len() { sum = sum.add(pair(wiped[i].i,wiped[i].q).mul(std.simd.f64x2.splat(code[i]))) }
+    IQ { i: sum.lane(0), q: sum.lane(1) }
+}
+
+// On a CM-only timing replica, a sample-rate copy of the local code can
+// outweigh all the chip data. Walk contiguous slots and skip CL samples.
+// Clip both ends of the period without reordering the I/Q additions.
+@inline
+priv fn slot_dot(wiped: [IQ], wave: [i8], lag: i64) -> IQ {
+    let n = wiped.len()
+    let span = n/wave.len()
+    let origin = (n.to_i64()-lag).to_u64()%n
+    let chip = origin/span
+    let end = span-origin%span
+    let at = 0u64
+    let sum = std.simd.f64x2.splat(0.0)
+    while at < n {
+        let sign = wave[chip]
+        if sign != 0 {
+            let scale = std.simd.f64x2.splat(sign.to_f64())
+            for x in wiped[at..std.num.min(n,end)] { sum = sum.add(pair(x.i,x.q).mul(scale)) }
+        }
+        chip += 1
+        if chip == wave.len() { chip = 0 }
+        at = end
+        end += span
+    }
+    IQ { i: sum.lane(0), q: sum.lane(1) }
+}
+
+pub fn Replica.profile(r: Replica, data: [IQ], phase: f64, cycles: f64, center: i64,
+    radius: f64, step: f64) -> Vec<IQ> {
+    let width = (radius/step).round().to_i64()
+    assert width <= 40 && step > 0.0 && radius <= 2.0
+    assert data.len() == r.n
+    let slots = r.key.part.chips() * match r.key.part { .Cm | .Cl | .Cd => 2u64, .Cp => 12u64, _ => 1u64 }
+    let values = r.values.view_of()
+    let code: Vec<i8> = []
+    let wiped = Vec.with_capacity<IQ>(r.n)
+    let mixer = phasor(-TAU*phase.fract())
+    let delta = phasor(-TAU*cycles)
+    for sample in data {
+        wiped.push(sample.mul(mixer))
+        mixer = mixer.mul(delta)
+    }
+    let out = Vec.with_capacity<IQ>((2*width+1).to_u64())
+    let previous: Option<i64> = .None
+    for d in 0..=(2*width).to_u64() {
+        let shift = center.to_f64()+(d.to_i64()-width).to_f64()*step*r.chip
+        if profile_lag(shift,r.n,slots) is .Some(lag) && lag.abs().to_u64() <= r.margin && (!values.is_empty() || r.n%slots == 0) {
+            let z = if previous == .Some(lag) { out[d-1] } else if values.is_empty() {
+                if code.is_empty() { code = r.key.wave() }
+                slot_dot(wiped,code,lag)
+            } else {
+                let start = (r.margin.to_i64()-lag).to_u64()
+                profile_dot(wiped,values[start..start+r.n])
+            }
+            out.push(z)
+            previous = .Some(lag)
+        } else {
+            if code.is_empty() { code = r.key.wave() }
+            out.push(profile_direct(wiped,code,shift))
+            previous = .None
+        }
+    }
+    move out
+}
+
+test "measured delay profiles preserve fractional slots, repeated lags and wrapped BOC edges" {
+    for (part,rate,step) in [(Part.Ca,4000000u64,0.1f64),(.Ca,10230000,0.05),(.Cp,6250000,0.1),
+        (.Cd,10230000,0.1),(.Q5,30690000,1.0/3.0),(.Cm,10230000,0.1),(.Cm,20460000,0.125),
+        (.Cm,5100000,0.25),(.D1,6250000,0.25)] {
+        let key = Key { part, prn: 10 }
+        let r = if part == .Cm { Replica.timing(key,rate) } else { Replica.new(key,rate) }
+        let code = key.wave()
+        let data = Vec.filled(r.n,IQ {})
+        for i in 0..r.n { data[i] = phasor((i*i+3).to_f64()*0.725) }
+        let center = if part == .Cp || part == .Cd { -3i64 } else { 0i64 }
+        let measured = r.profile(data,0.0,0.0,center,1.0,step)
+        let width = (1.0/step).round().to_i64()
+        assert measured.len() == (2*width+1).to_u64()
+        for j in 0..measured.len() {
+            let shift = center.to_f64()+(j.to_i64()-width).to_f64()*step*r.chip
+            assert measured[j] == profile_direct(data,code,shift)
+        }
+    }
+    assert profile_lag(1.0+3e-9,30690,10230).is_none()
+}
+
+// Recover the fractional slot discarded by CM acquisition. A prefix sum
+// of the wiped samples turns a 20 ms matched filter into 10,230 subtractions.
+pub fn refine_cm(mut peak: Peak, data: [IQ], rate: u64, intermediate: f64) {
+    let n = rate/50
+    let width = (rate+1022999)/1023000
+    let code = peak.key.code()
+    let delta = phasor(-TAU*(peak.frequency+intermediate)/rate.to_f64())
+    let power = Vec.filled(2*width+1,0.0f64)
+    let prefix = Vec.filled(n+1,IQ {})
+    for period in 0..data.len()/n {
+        let mixer = IQ { i: 1.0 }
+        let sum = IQ {}
+        for i in 0..n {
+            sum = sum.add(data[period*n+i].mul(mixer))
+            prefix[i+1] = sum
+            mixer = mixer.mul(delta)
+        }
+        for j in 0..=2*width {
+            let start = peak.lag+n+j-width
+            let prompt = IQ {}
+            for k in 0..10230u64 {
+                let first = (start+(2*k*n+20459)/20460)%n
+                let last = (start+((2*k+1)*n+20459)/20460)%n
+                let arm = prefix[last].sub(prefix[first])
+                if last < first { arm = arm.add(sum) }
+                prompt = prompt.add(arm.scale(code[k].to_f64()))
+            }
+            power[j] += prompt.power()
+        }
+    }
+    let j = width
+    for k in 0..power.len() { if power[k] > power[j] { j = k } }
+    peak.lag = (peak.lag+n+j-width)%n
+    peak.slice = move power
+}

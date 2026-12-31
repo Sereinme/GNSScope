@@ -1,0 +1,226 @@
+namespace gnsscope
+
+pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink, mut plots: PlotCache) {
+    let width = v.width()
+    let root = paint(mut v,k.base)
+    let docks = s.docks(width)
+    let lw = docks.left; let rw = docks.right
+    let left = lw > 0.0; let right = rw > 0.0
+    let body = width-lw-rw-(if left { 1.0f32 } else { 0.0f32 })-(if right { 1.0f32 } else { 0.0f32 })
+    v.stack("root",ui.Box { style: root, h: .Fill }) { mut v =>
+        v.col("workspace",ui.Box { h: .Fill }) { mut v =>
+            header(mut v,s,k,width)
+            line(mut v,k,"top-rule")
+            v.row("body",ui.Box { h: .Fill }) { mut v =>
+                if left {
+                    library_dock(mut v,s,k,lw,true)
+                    divider(mut v,k,true,width,rw,s.resizing is .Some(d) && d.left)
+                }
+                v.col("main",ui.Box { h: .Fill }) { mut v =>
+                    v.row("middle",ui.Box { h: .Fill }) { mut v =>
+                        if s.editing { draft_view(mut v,s,k,body) }
+                        else if s.displayed() is .Some(current) {
+                            if s.analysis.length() == 0 { job_empty(mut v,s,k,current) }
+                            else { pages(mut v,s,k,current,body,mut plots) }
+                            if right {
+                                divider(mut v,k,false,width,lw,s.resizing is .Some(d) && !d.left)
+                                inspector(mut v,s,k,current,rw,true)
+                            }
+                        }
+                    }
+                    if !s.editing && s.analysis.length() > 0 {
+                        line(mut v,k,"timeline-rule")
+                        timeline(mut v,s,k,width-lw-(if left { 1.0f32 } else { 0.0f32 }),mut plots.rail)
+                    }
+                }
+            }
+            line(mut v,k,"lower-rule")
+            footer(mut v,s,k,width)
+        }
+        if s.panel == .Context { context_menu(mut v,s,k) }
+        else if s.panel != .Closed { popup(mut v,s,k,width) }
+        else if s.dragging { drop_overlay(mut v,k) }
+        else if s.hint.visible { show_hint(mut v,k,s.hint) }
+    }
+    shortcuts(mut v,s)
+}
+
+priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
+    let style = paint(mut v,k.bar)
+    let inset = if std.os.target() is .MacOs { 84.0f32 } else { 12.0f32 }
+    v.row("bar",ui.Box { h: fixed(50.0), align: .Center, gap: 6.0, pad: ui.Insets { left: inset, right: 12.0 }, style }) { mut v =>
+        logo(mut v,k,26.0)
+        if width >= 720.0 { label(mut v,"GNSScope",k.text,16.0,ui.FACE_SEMIBOLD) }
+        let show: Msg = if width < 860.0 { .Show(.Library) } else { .Left }
+        button(mut v,k,"runs",k.t("Runs","任务"),move show,chosen(s.prefs.left && !s.focus && width >= 860.0))
+        hint(mut v,k.t("Runs and projects","任务与项目"),"B")
+        if width < 860.0 || !s.prefs.left || s.focus { button(mut v,k,"new","＋",.New,.Normal,fixed(28.0)) }
+        if !s.editing && width > 940.0 && (!s.analysis.back.is_empty() || !s.analysis.ahead.is_empty()) {
+            button(mut v,k,"back","‹",.Back,.Quiet,fixed(28.0),28.0,18.0)
+            hint(mut v,k.t("Back","后退"),"[")
+            button(mut v,k,"forward","›",.Forward,.Quiet,fixed(28.0),28.0,18.0)
+            hint(mut v,k.t("Forward","前进"),"]")
+        }
+        if !s.editing && s.displayed() is .Some(r) {
+            if r.id > 0 { label(mut v,"#${r.id}",k.accent,12.0,ui.FACE_MEDIUM) }
+            cell(mut v,"file",s.title(r),.Fill,k.text,13.0,ui.FACE_MEDIUM)
+            v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }
+            hint(mut v,s.title(r))
+            if r.summary.history is .Some(h) {
+                if h.version == 1 { label(mut v,if width < 850.0 { "V01" } else { k.t("V01 · no payload checksums","V01 · 无载荷校验和") },k.amber,11.5) }
+            }
+            if r.id == library.PREVIEW { label(mut v,k.t("Simulated preview","仿真预览"),k.amber,11.5,ui.FACE_SEMIBOLD) }
+            else if r.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
+            if width > 980.0 { label(mut v,r.config.signal_id(),k.muted,12.0,ui.FACE_MEDIUM) }
+            if r.config.policy != .Strict { label(mut v,if width < 720.0 { k.t("Research","研究") } else { k.t("Research only","仅限研究") },k.amber,12.0,ui.FACE_SEMIBOLD) }
+            if width > 900.0 && s.analysis.length() > 0 {
+                button(mut v,k,"split",k.t("Split","分屏"),.Split,chosen(s.analysis.location.split))
+                hint(mut v,k.t("Toggle split view","切换分屏"),"\\")
+                button(mut v,k,"focus",k.t("Focus","专注"),.Focus,chosen(s.focus))
+            }
+            if r.archived() && s.analysis.length() > 0 { button(mut v,k,"export",k.t("Export","导出"),.Show(.Export),.Normal) }
+            else if r.id == library.PREVIEW && width >= 720.0 {
+                button(mut v,k,"save-demo",k.t("Save demo","保存演示"),.Example(.Demo),.Normal)
+                hint(mut v,k.t("Create a saved run for export and annotations","创建可导出和添加注释的仿真任务"))
+            }
+            let info: Msg = if width < 1130.0 { .Show(.Config) } else { .Right }
+            button(mut v,k,"details",k.t("Inspector","检查器"),move info,chosen(s.prefs.right && width >= 1130.0 && !s.focus))
+            hint(mut v,k.t("Inspector","检查器"),"I")
+        } else {
+            v.space()
+            if s.selected != 0 { button(mut v,k,"previous",k.t("Return to analysis","返回分析"),.Select(s.selected)) }
+            button(mut v,k,"settings",k.t("Settings","设置"),.Settings)
+        }
+        let shortcut = if std.os.target() is .MacOs { "⌘K" } else { "Ctrl+K" }
+        let title = if width > 760.0 { "${k.t("Commands","命令")}  $shortcut" } else { shortcut.clone() }
+        button(mut v,k,"commands",title,.Show(.Commands),.Normal)
+        hint(mut v,k.t("Search commands","搜索命令"),"K")
+    }
+}
+
+priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
+    let style = paint(mut v,k.panel)
+    v.row("footer",ui.Box { h: fixed(29.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0,0.0), style }) { mut v =>
+        if s.index(s.active) is .Some(i) {
+            let r = s.runs[i]
+            label(mut v,"●  #${r.id}    ${fmt(progress(r)*100.0,1)}%",k.accent,11.5,ui.FACE_MEDIUM)
+            if width > 870.0 { progress_bar(mut v,k,100.0,progress(r)) }
+        } else { label(mut v,k.t("●  Offline","●  离线"),k.ok,11.5,ui.FACE_MEDIUM) }
+        if !s.error.is_empty() { cell(mut v,"error",s.error,.Fill,k.red,12.0); v.describe_live_polite() }
+        else if !s.info.is_empty() { cell(mut v,"notice",s.info,.Fill,k.accent,12.0) }
+        else if !s.editing && s.analysis.length() > 0 {
+            let e = s.analysis.current
+            let at = s.analysis.location.epoch+1
+            let status = if e.week_conflict { s.t("Week conflict","周号冲突") } else if e.gps is .Some(g) { g.utc() }
+                else if e.short_week is .Some(w) { s.t("WN $w (10-bit) · Need reference week","周号 $w（10 位）· 需参考周") }
+                else { s.t("No absolute time","无绝对时间") }
+            cell(mut v,"status","$at / ${s.analysis.length()}    ·    ${e.sample} ${k.t("samples","采样")}    ·    $status",.Fill,k.muted,11.5)
+        } else { v.space() }
+        if s.saving {
+            label(mut v,if s.deleting > 0 { k.t("Checking #${s.deleting}…","正在核验 #${s.deleting}…") }
+                else if s.studying { k.t("Comparing…","对比中…") } else if s.pending.is_some() { k.t("Importing…","导入中…") }
+                else if s.browsing { k.t("Reading history…","读取历史任务…") } else { k.t("Exporting…","导出中…") },k.accent,11.5)
+            button(mut v,k,"stop-export",k.t("Cancel","取消"),.StopExport,.Quiet,.Hug,24.0,11.5)
+        }
+        if width > 760.0 { label(mut v,APP_VERSION,k.faint,11.0,ui.FACE_MEDIUM) }
+    }
+}
+
+priv fn job_empty(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run) {
+    v.col("waiting",ui.Box { h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+        logo(mut v,k,62.0)
+        if s.opening.wanted != 0 {
+            label(mut v,k.t("Checking replay #${r.id}…","正在校验回放 #${r.id}…"),k.text,16.0,ui.FACE_SEMIBOLD)
+            if r.summary.epochs > 0 { label(mut v,"${r.summary.epochs} ${k.t("epochs","个历元")}",k.muted,13.0) }
+            button(mut v,k,"stop-open",k.t("Cancel loading","取消载入"),.StopOpening,.Normal)
+            return
+        }
+        if !s.opening.error.is_empty() {
+            label(mut v,k.t("Unable to open replay #${r.id}","无法打开回放 #${r.id}"),k.red,16.0,ui.FACE_SEMIBOLD)
+            label(mut v,s.opening.error,k.muted,13.0)
+            button(mut v,k,"retry-open",k.t("Retry","重试"),.Select(r.id),.Primary)
+            button(mut v,k,"back-to-draft",k.t("Return to draft","返回草稿"),.StopOpening,.Normal)
+            return
+        }
+        if r.id == library.PREVIEW {
+            if r.phase == .Failed {
+                label(mut v,r.summary.detail,k.red,13.0)
+                button(mut v,k,"retry",k.t("Retry preview","重试预览"),.Preview,.Normal)
+            } else { label(mut v,k.t("Preparing the simulated preview…","正在准备仿真预览…"),k.muted,14.0) }
+            button(mut v,k,"choose",k.t("New analysis","新建分析"),.New,.Primary)
+            return
+        }
+        label(mut v,phase_name(k,r.phase),phase_color(k,r.phase),20.0,ui.FACE_SEMIBOLD)
+        label(mut v,s.title(r),k.muted,13.0)
+        if r.summary.empty_cm() {
+            label(mut v,k.t("The CM search completed without a tracking candidate.","CM 搜索已完成，没有捕获到可跟踪的候选。"),k.muted,13.0)
+            button(mut v,k,"empty-csv",k.t("Export empty observation table","导出空观测表"),.Export(.Observations),.Normal)
+        } else if !r.summary.detail.is_empty() { label(mut v,r.summary.detail,k.red,13.0) }
+        if r.phase == .Running { progress_bar(mut v,k,240.0,progress(r)) }
+        v.row("actions",ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+            if r.config.example != .Some(.Demo) { button(mut v,k,"copy",k.t("Copy to draft","复制到草稿"),.Copy(r.id),.Normal) }
+            if r.phase is .Running | .Queued { button(mut v,k,"cancel",k.t("Cancel","取消"),.Cancel(r.id),.Normal) }
+            else { button(mut v,k,"again",k.t("Run again","重新分析"),.Again(r.id),.Primary) }
+        }
+    }
+}
+
+priv fn shortcuts(mut v: ui.View<Msg>, s: Desk) {
+    if s.panel != .Closed { return }
+    traversal(mut v,.Main)
+    // Blood maps Command on macOS and physical Ctrl on Win32/X11/Wayland
+    // to the same primary modifier. The ctrl field maps to Super there.
+    let mod = ui.Mods { cmd: true }
+    v.key(.Char { ch: 107 },mod,.Show(.Commands)); v.key(.Char { ch: 110 },mod,.New)
+    v.key(.Char { ch: 44 },mod,.Settings); v.key(.Char { ch: 102 },mod,.Show(.Library))
+    v.key(.Char { ch: 111 },mod,.Pick("file"))
+    v.key(.Char { ch: 98 },mod,if v.width() < 860.0 { .Show(.Library) } else { .Left })
+    v.key(.Char { ch: 118 },ui.Mods { cmd: true, shift: true },.PasteFiles)
+    if !s.editing && s.opening.wanted != 0 { v.key(.Escape,ui.Mods {},.StopOpening) }
+    if s.editing || s.analysis.length() == 0 { return }
+    v.key(.Char { ch: 105 },mod,if v.width() < 1130.0 { .Show(.Config) } else { .Right })
+    if s.analysis.file.archived() { v.key(.Char { ch: 101 },mod,.Export(.Observations)) }
+    v.key(.Char { ch: 92 },mod,.Split)
+    v.key(.Char { ch: 91 },mod,.Back); v.key(.Char { ch: 93 },mod,.Forward)
+    v.key(.Home,ui.Mods {},.Seek(0)); v.key(.End,ui.Mods {},.Seek(s.analysis.last()))
+    v.key(.Left,ui.Mods { shift: true },.NextEvent(false)); v.key(.Right,ui.Mods { shift: true },.NextEvent(true))
+    let p = s.analysis.location.active()
+    let i = s.analysis.location.side
+    if s.analysis.location.log {
+        v.key(.Left,ui.Mods {},.NextEvent(false)); v.key(.Right,ui.Mods {},.NextEvent(true))
+        if s.analysis.location.focus_event(s.analysis.events) is .Some(row) { v.key(.Enter,ui.Mods {},.Review(row)) }
+    } else if p.page == .Signal {
+        v.key(.Char { ch: 119 },ui.Mods {},.Spectrum(i,.Waterfall))
+        v.key(.Char { ch: 112 },ui.Mods {},.Spectrum(i,.Hold))
+        if p.hold { v.key(.Char { ch: 114 },ui.Mods {},.Spectrum(i,.Reset)) }
+        v.key(.Left,ui.Mods {},.Spectrum(i,.Previous)); v.key(.Right,ui.Mods {},.Spectrum(i,.Next))
+        if s.analysis.armed.is_none() { v.key(.Enter,ui.Mods {},.Anchor(i,p.a.is_some() && p.b.is_none())) }
+    } else { v.key(.Left,ui.Mods {},.Step(-1)); v.key(.Right,ui.Mods {},.Step(1)) }
+    v.key(.Space,ui.Mods {},.Play)
+    if p.page == .Tracking && !s.analysis.location.log && !s.analysis.expanded {
+        v.key(.Char { ch: 114 },ui.Mods {},.Profile(i,.Raw))
+        v.key(.Char { ch: 100 },ui.Mods {},.Profile(i,.Plot(.Delay)))
+        v.key(.Char { ch: 101 },ui.Mods {},.Profile(i,.Plot(.Arms)))
+        v.key(.Char { ch: 105 },ui.Mods {},.Profile(i,.Plot(.Prompt)))
+        v.key(.Char { ch: 113 },ui.Mods {},.Profile(i,.Plot(.Sqm)))
+    }
+    if !s.analysis.location.log && (p.can_measure() || p.page == .Navigation || p.chart() == .Profile) && p.page != .Signal {
+        v.key(.Char { ch: 61 },ui.Mods {},.Plot(i,.Zoom(true))); v.key(.Char { ch: 45 },ui.Mods {},.Plot(i,.Zoom(false)))
+        v.key(.Char { ch: 48 },ui.Mods {},.Plot(i,.Fit))
+    }
+    if !s.analysis.location.log && p.can_measure() {
+        v.key(.Char { ch: 97 },ui.Mods {},.Anchor(i,false)); v.key(.Char { ch: 98 },ui.Mods {},.Anchor(i,true))
+        if p.page != .Signal {
+            v.key(.Char { ch: 121 },ui.Mods {},.Plot(i,.Edit))
+            v.key(.Char { ch: 120 },ui.Mods {},.Plot(i,.Box)); v.key(.Char { ch: 103 },ui.Mods {},.Plot(i,.Expand(s.analysis.chart(p))))
+        }
+        if s.analysis.armed is .Some(marker) { v.key(.Enter,ui.Mods {},.Anchor(marker.side,marker.second)) }
+    }
+    if s.analysis.armed.is_some() { v.key(.Escape,ui.Mods {},.Arm(.None)) }
+    else if s.analysis.box_side.is_some() { v.key(.Escape,ui.Mods {},.Plot(i,.Cancel)) }
+    else if s.analysis.expanded { v.key(.Escape,ui.Mods {},.Plot(i,.Expand(s.analysis.chart(p)))) }
+    else if s.analysis.location.log { v.key(.Escape,ui.Mods {},.Events) }
+    else if s.focus { v.key(.Escape,ui.Mods {},.Focus) }
+    else if p.prn != 0 { v.key(.Escape,ui.Mods {},.Satellite(i,0)) }
+    for i in 0..8u64 { v.key(.Char { ch: 49+i.to_u32() },mod,.Page(s.analysis.location.side,PAGES[i])) }
+}

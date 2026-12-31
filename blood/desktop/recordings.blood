@@ -1,0 +1,153 @@
+namespace gnsscope
+
+// Files on an unmounted volume can stall stat or directory enumeration.
+// Only the worker sees the filesystem. Its reply carries the request ID,
+// since two drafts can refer to the very same pathname with different edits.
+pub struct InputRead { token: u64, path: str }
+pub struct InputReply { token: u64, info: receiver.Recording }
+pub struct Inspection {
+    serial: u64 = 0, request: Option<InputRead> = .None, sent: bool = false,
+    launch: Option<receiver.Config> = .None, repeat: bool = false,
+}
+
+pub fn Inspection.clear(mut q: Inspection) {
+    q.request = .None; q.launch = .None; q.sent = false; q.repeat = false
+}
+
+pub fn Inspection.start(mut q: Inspection, path: str) {
+    q.clear(); q.serial += 1
+    q.request = .Some(InputRead { token: q.serial, path: path.clone() })
+}
+
+pub fn Desk.refresh_input(mut s: Desk) {
+    s.input.clear()
+    let path = s.draft.read("file")
+    s.draft.recording = .None; s.draft.detected = .None
+    s.draft.check()
+    if !path.is_empty() && s.draft.example.is_none() { s.input.start(path) }
+}
+
+pub fn Desk.request_run(mut s: Desk, move c: receiver.Config, again: bool) needs { std.sys.Clock, std.sys.Fs } fails { receiver.Error } {
+    let why = c.validation()
+    if !why.is_empty() { fail .Invalid(why) }
+    if c.example.is_some() {
+        s.enqueue(c)?
+        if !again { s.draft = Draft.new(desktop_defaults(c.family)) }
+        return
+    }
+    if s.input.request.is_some() { fail .Invalid(s.t("Checking the recording…","正在检查录制文件…")) }
+    s.input.start(c.file)
+    s.input.launch = .Some(move c); s.input.repeat = again
+}
+
+pub fn Desk.input_result(mut s: Desk, reply: InputReply) needs { std.sys.Clock, std.sys.Fs } fails { receiver.Error } {
+    if s.input.request.is_none() || reply.token != s.input.serial { return }
+    let again = s.input.repeat
+    let config = std.mem.replace(mut s.input.launch,.None)
+    s.input.clear()
+    if move config is .Some(c) {
+        if !again {
+            if !s.editing || s.draft.config()? != c { return }
+            let changed = s.draft.recording is .Some(old) && old.bytes.is_some() && old != reply.info
+            s.draft.recording = .Some(reply.info); s.draft.check()
+            if changed { fail .Invalid(s.t("Recording changed. Review the new file information before starting.","录制文件已变化，请检查新信息后再提交。")) }
+        }
+        let _ = reply.info.samples(c)?
+        s.enqueue(c)?
+        if !again { s.draft = Draft.new(desktop_defaults(c.family)) }
+    } else { s.draft.found(reply.info) }
+}
+
+pub fn recording_worker(reads: std.sync.Channel<InputRead>, replies: std.sync.Channel<InputReply>) needs { std.sys.Fs } {
+    loop {
+        let q = reads.recv() catch { _ => break }
+        let info = receiver.Recording.read(q.path)
+        if replies.send(InputReply { token: q.token, info }) is .Err(_) { break }
+    }
+}
+
+pub fn Desk.input_io(mut s: Desk, reads: std.sync.Channel<InputRead>, replies: std.sync.Channel<InputReply>) -> bool
+    needs { std.sys.Fs, std.sys.Clock } {
+    let changed = false
+    while replies.try_recv() is .Ok(res) {
+        changed = true
+        s.input_result(res) catch { e => s.error = library.explain(e) }
+    }
+    if !s.input.sent && s.input.request is .Some(q) {
+        if reads.try_send(q.clone()) is .Ok(_) { s.input.sent = true; changed = true }
+        else if reads.is_closed() { s.input.clear(); s.error = s.t("Recording reader unavailable","录制文件读取线程不可用"); changed = true }
+    }
+    changed
+}
+
+// A .dat or .LS4 and its adjacent INI describe one input, in either order.
+// Until the user submits the draft no path obtained here can start a job.
+pub fn recording_choice(paths: [str]) -> Option<(u64,bool)> {
+    choice_in(paths,std.path.host_flavor())
+}
+
+priv fn choice_in(paths: [str], flavor: std.path.PathFlavor) -> Option<(u64,bool)> {
+    if paths.len() == 0 { return .None }
+    if paths.len() == 2 {
+        for i in 0..2u64 {
+            let file = paths[i]; let ini = paths[1-i]
+            let ext = std.text.ascii_lower_str(std.path.extension_in(flavor,file) ?? "")
+            if !(ext is "ls4" | "dat") || receiver.recording_dir(file,flavor) != receiver.recording_dir(ini,flavor) { continue }
+            let expected = receiver.ini_name(file,flavor) catch { _ => continue }
+            if std.text.eq_ignore_ascii_case(expected,std.path.file_name_in(flavor,ini) ?? "") { return .Some((i,false)) }
+        }
+    }
+    .Some((0u64,paths.len() > 1))
+}
+
+pub fn Desk.choose_files(mut s: Desk, paths: [str]) {
+    if s.panel != .Closed { return }
+    let .Some((index,multiple)) = recording_choice(paths) else { return }
+    let file = paths[index]
+    if file.trim().is_empty() || file.contains("\u{0}") { return }
+    if s.editing && s.draft.preset {
+        s.draft.edit("file",file); s.refresh_input(); s.error = ""
+        s.info = s.t("Preset retained. Reset to use the recording settings.","已保留预设。重置可恢复录制文件的参数。")
+        return
+    }
+    let family = guess_family(file,s.draft.family)
+    let next = draft_for(file,family)
+    next.modified = true
+    s.replace_draft(move next)
+    s.error = ""
+    s.info = if multiple { s.t("First file selected. Review settings before adding another.","已选中第一个文件。请检查设置后再添加其他文件。") } else { "" }
+}
+
+test "drop pairs require the same folder and stem and are independent of order" {
+    let a = "北斗 03/接收 #1.LS4"; let b = "北斗 03/接收 #1.InI"
+    assert recording_choice([]).is_none() && recording_choice([a.clone()]) == .Some((0u64,false))
+    assert recording_choice([b.clone(),a.clone()]) == .Some((1u64,false)) && recording_choice([a.clone(),b.clone()]) == .Some((0u64,false))
+    assert recording_choice([b.clone(),"北斗 03/接收 #1.DAT"]) == .Some((1u64,false))
+    assert recording_choice([b.clone(),"北斗 04/接收 #1.dat"]) == .Some((0u64,true))
+    assert recording_choice([a,b,"another.iq"]) == .Some((0u64,true))
+    assert choice_in(["D:\\raw\\测量.INI","D:\\raw\\测量.LS4"],.Windows) == .Some((1u64,false))
+    assert choice_in(["C:\\raw\\测量.INI","D:\\raw\\测量.LS4"],.Windows) == .Some((0u64,true))
+}
+
+test "automatic band and layout follow the INI while manual parameters survive" {
+    for family in SIGNALS {
+        let rate = if family == .L5 { 30690000u64 } else { 10230000u64 }
+        let info = receiver.Recording { labsat: .Some(receiver.Metadata { rate, center: family.rf().to_u64() }), bytes: .Some(rate*2) }
+        let draft = draft_for("测量.LS4",if family == .L1C { .L1C } else { .L1Ca })
+        draft.edit("threshold","12.25")
+        draft.found(info)
+        let config = draft.config()?
+        assert config.family == family && config.rate == rate && config.layout == .LS4 && config.threshold == 12.25
+        assert draft.samples == rate && draft.warning.is_empty() && info.samples(config)? == rate
+        config.layout = .IQ8
+        assert (try info.samples(config)) is .Err(_)
+        config.file = "测量.dat"
+        assert info.samples(config)? == rate
+        config.intermediate = 1.0
+        assert (try info.samples(config)) is .Err(_)
+        config.intermediate = 0.0; config.layout = .Real16
+        assert (try info.samples(config)) is .Err(_)
+    }
+    assert guess_family("File_L1C(A).dat",.L1C) == .L1Ca
+    assert guess_family("L1C.iq",.L1Ca) == .L1C
+}

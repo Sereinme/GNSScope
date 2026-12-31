@@ -1,0 +1,174 @@
+namespace gnsscope
+
+@derive(Copy, Eq)
+pub enum MenuTarget { Tab(Page), Satellite(u64), Event(EventRow) }
+
+@derive(Copy, Eq)
+pub struct ContextMenu {
+    target: MenuTarget, side: u64, origin: ui.Id, at: Vertex,
+    run: i64 = 0, epoch: u64 = 0, selected: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub enum MenuChoice { Here, Other, Select, Track, TrackOther, Toggle, All, Review, Locate, Annotate }
+
+pub fn context_trigger(mut v: ui.View<Msg>, side: u64, target: MenuTarget) {
+    let origin = v.last_id()
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
+        let mouse = e.kind is .Down { button: .Right, .. }
+        let key = e.mods.shift && e.kind is .Key { key: .F { n: 10 }, repeat: false }
+        if !mouse && !key { return .Pass }
+        let at = if mouse { Vertex { x: e.rect.x+e.x, y: e.rect.y+e.y } }
+            else { Vertex { x: e.rect.x+4.0, y: e.rect.y+e.rect.h } }
+        .Send(.Context(ContextMenu { target, side, origin, at }))
+    }
+}
+
+pub fn ContextMenu.choices(menu: ContextMenu, s: Desk) -> Vec<MenuChoice> {
+    let p = s.analysis.location.panes.at(menu.side)
+    match menu.target {
+        .Tab(_) => [.Here,.Other],
+        .Satellite(_) => {
+            let rows: Vec<MenuChoice> = [.Select,.Track,.TrackOther]
+            if !p.single && p.page is .Tracking | .Observations | .Overview && p.chart() != .Profile {
+                rows.push(.Toggle)
+                if p.hidden != 0 { rows.push(.All) }
+            }
+            move rows
+        },
+        .Event(_) => if s.analysis.file.archived() { [.Review,.Locate,.Annotate] } else { [.Review,.Locate] },
+    }
+}
+
+pub fn Desk.open_context(mut s: Desk, menu: ContextMenu) {
+    let a = s.analysis
+    if s.panel != .Closed || s.editing || a.length() == 0 || menu.side > 1 || (menu.side == 1 && !a.location.split) { return }
+    if menu.target is .Satellite(prn) && !a.knows_prn(prn) { return }
+    if menu.target is .Event(row) && a.events.get(row).is_none() { return }
+    let epoch = a.location.epoch
+    s.menu = .Some(ContextMenu { run: s.selected, epoch, selected: 0, ..menu })
+    s.panel = .Context; s.analysis.hover = .None; s.analysis.playing = false; s.analysis.follow = false
+}
+
+pub fn Desk.menu_step(mut s: Desk, forward: bool) {
+    let .Some(m) = s.menu else { return }
+    if s.panel != .Context { return }
+    let n = m.choices(s).len()
+    m.selected = (m.selected+if forward { 1u64 } else { n-1 })%n
+    s.menu = .Some(m)
+}
+
+pub fn Desk.choose_menu(mut s: Desk, row: Option<u64>) needs { std.sys.Fs } fails { receiver.Error } {
+    let .Some(m) = s.menu else { return }
+    if s.panel != .Context { return }
+    let index = row ?? m.selected
+    let choices = m.choices(s)
+    s.panel = .Closed
+    if m.run != s.selected || m.epoch != s.analysis.location.epoch || index >= choices.len() { return }
+    let action = choices[index]
+    let side = if action is .Other | .TrackOther { 1-m.side } else { m.side }
+    match m.target {
+        .Tab(page) => s.navigate(side,page)?,
+        .Satellite(prn) => {
+            let old = s.analysis.location.panes.at(m.side)
+            match action {
+                .Select => s.analysis.choose(side,if old.prn == prn { 0 } else { prn }),
+                .Toggle => s.analysis.visibility(side,prn,.Toggle),
+                .All => s.analysis.visibility(side,prn,.All),
+                .Track | .TrackOther => {
+                    // navigate() records the original pane pair once, before
+                    // opening the other side or changing the target PRN.
+                    s.navigate(side,.Tracking)?
+                    let p = s.analysis.location.active()
+                    if p.prn != prn { p.clear_grid() }
+                    p.single = true; p.prn = prn; p.metric = s.analysis.tracking_metric()
+                    p.hidden &= std.u64.MAX^(1u64<<prn)
+                    s.analysis.location.panes.set(side,p); s.analysis.location.event_page = .None
+                },
+                _ => (),
+            }
+        },
+        .Event(event) => {
+            let .Some(entry) = s.analysis.events.get(event) else { return }
+            s.analysis.review(event,action == .Review,.Some(side))?
+            if action == .Annotate {
+                s.prepare_note(); s.notes.prn = entry.prn; s.notes.linked = entry.prn != 0; s.panel = .Notes
+            }
+        },
+    }
+}
+
+priv fn MenuChoice.caption(c: MenuChoice, k: Ink, prn: u64, p: Pane) -> str {
+    match c {
+        .Here => k.t("Open in this pane","在当前窗格打开"),
+        .Other => k.t("Open in other pane","在另一窗格打开"),
+        .Select => if p.prn == prn { k.t("Clear selection","清除选星") } else { k.t("Select satellite","选中卫星") },
+        .Track => k.t("Single-satellite tracking","单星跟踪"),
+        .TrackOther => k.t("Track in other pane","在另一窗格跟踪"),
+        .Toggle => if p.shows(prn,prn) { k.t("Hide curve","隐藏曲线") } else { k.t("Show curve","显示曲线") },
+        .All => k.t("Show all curves","显示全部曲线"),
+        .Review => k.t("Open diagnostics","打开诊断"),
+        .Locate => k.t("Go to snapshot","定位到快照"),
+        .Annotate => k.t("Annotate snapshot…","标注快照…"),
+    }
+}
+
+pub fn ContextMenu.bounds(m: ContextMenu, count: u64, width: f32, height: f32) -> ui.Rect {
+    let w = 233.0f32; let h = 40.0f32+31.0*count.to_f32()
+    let x = if m.at.x+w+8.0 > width { m.at.x-w } else { m.at.x }
+    let y = if m.at.y+h+8.0 > height { m.at.y-h } else { m.at.y }
+    ui.Rect { x: x.clamp(8.0,(width-w-8.0).max(8.0)), y: y.clamp(8.0,(height-h-8.0).max(8.0)), w, h }
+}
+
+test "object menus fit beside the target in a compact window, including all four corners" {
+    for x in [0.0f32,274.0,540.0] {
+        for y in [0.0f32,440.0,520.0] {
+            let m = ContextMenu { target: .Tab(.Tracking), side: 0, origin: ui.Id.root(), at: Vertex { x, y } }
+            let b = m.bounds(5,540.0,520.0)
+            assert b.x >= 8.0 && b.y >= 8.0 && b.x+b.w <= 532.0 && b.y+b.h <= 512.0
+        }
+    }
+}
+
+pub fn context_menu(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let .Some(m) = s.menu else { return }
+    let family = s.display_family()
+    let pane = s.analysis.location.panes.at(m.side)
+    let prn = if m.target is .Satellite(j) { j } else { 0u64 }
+    let title = match m.target {
+        .Tab(page) => page_name(k,page), .Satellite(_) => "${family.sv(prn)}    ·    ${family.id()}",
+        .Event(row) => if s.analysis.events.get(row) is .Some(e) { "${incident_name(k,e)}    ·    ${fmt(e.sample.to_f64()/s.rate(),3)} s" } else { "—" },
+    }
+    let choices = m.choices(s)
+    let bounds = m.bounds(choices.len(),v.width(),v.height())
+    let block = v.style(ui.Style { overlay: true, blocks_input: true })
+    let pad = ui.Insets { left: bounds.x, top: bounds.y }
+    v.col("context",ui.Box { style: block, pad, h: .Fill }) { mut v =>
+        v.key(.Escape,ui.Mods {},.Show(.Closed))
+        v.key(.Up,ui.Mods {},.MenuStep(false)); v.key(.Down,ui.Mods {},.MenuStep(true))
+        v.key(.Enter,ui.Mods {},.MenuSelect(.None))
+        let style = v.style(ui.Style { bg: .Some(k.bar), radius: 9.0, border: .Some(k.line), border_w: 1.0,
+            shadow_blur: 14.0, shadow_alpha: 0.24, shadow_dy: 4.0, clip_children: true })
+        v.col("menu",ui.Box { style, w: fixed(bounds.w), h: fixed(bounds.h), pad: ui.Insets.all(7.0), gap: 2.0 }) { mut v =>
+            cell(mut v,"title","  $title",.Fill,k.muted,11.5,ui.FACE_SEMIBOLD)
+            line(mut v,k,"line")
+            for j in 0..choices.len() {
+                let on = m.selected == j
+                let style = v.style(ui.Style { bg: .Some(if on { k.active } else { ui.Color.clear() }), hover_bg: .Some(k.hover),
+                    color: .Some(if on { k.accent } else { k.text }), radius: 5.0, pad: ui.Insets.xy(8.0,6.0),
+                    font: font(12.5,ui.FACE_MEDIUM), text_align: .Some(.Left) })
+                v.button_box("choice-$j",choices[j].caption(k,prn,pane),.Fill,fixed(29.0),style,.MenuSelect(.Some(j)))
+                v.on_key(.Enter,ui.Mods {},.MenuSelect(.Some(j)))
+                v.on_key(.Tab,ui.Mods {},.MenuStep(true)); v.on_key(.Tab,ui.Mods { shift: true },.MenuStep(false))
+            }
+        }
+        v.describe_dialog()
+    }
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Up)) { move e =>
+        let x = e.rect.x+e.x; let y = e.rect.y+e.y
+        let outside = x < bounds.x || y < bounds.y || x > bounds.x+bounds.w || y > bounds.y+bounds.h
+        if outside && e.kind is .Down { .. } { return .Take }
+        if outside && e.kind is .Up { .. } { return .Send(.Show(.Closed)) }
+        .Pass
+    }
+}

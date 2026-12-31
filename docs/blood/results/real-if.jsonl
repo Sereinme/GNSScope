@@ -1,0 +1,2 @@
+{"band": "l2c", "samples": 65881201, "epochs": 24, "symbols": 160, "modes": 4, "sha256": "38131f42995a4c42bb5eb00eb8729e3827143233dd5497d70446745cf50c1b21", "compared": 24, "max_edge_samples": 0.34872162342071533, "max_doppler_hz": 0.005718395215467353, "max_cn0_db": 0.572552863472005}
+{"band": "l5", "samples": 197643601, "epochs": 24, "symbols": 319, "modes": 4, "sha256": "d3ff95ca1d22565b6f36d3f6054a6109121dcbad5481c55dbc020bd75a6702e6", "compared": 23, "max_edge_samples": 0.6684939861297607, "max_doppler_hz": 0.226710077828443, "max_cn0_db": 1.752622909462339}

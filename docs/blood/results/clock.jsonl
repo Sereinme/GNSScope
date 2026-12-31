@@ -1,0 +1,7 @@
+{"recording": "LabSat", "mode": "short", "fixes": 81, "run": 1}
+{"recording": "LabSat", "mode": "resolved", "fixes": 81, "run": 2}
+{"recording": "LabSat", "mode": "resolved", "fixes": 81, "run": 3}
+{"recording": "LabSat", "mode": "resolved", "fixes": 81, "run": 4}
+{"recording": "LabSat", "mode": "conflict", "fixes": 81, "run": 5}
+{"recording": "LabSat", "mode": "short", "fixes": 81, "run": 6}
+{"recording": "CTTC", "autonomous": 750, "assisted": 870, "week": 1734, "sources": 3, "lab_sky_digest": "65d54ff39166b4fa83a8ba713175967a6c9fb42e456138ac6087a46d023cdcfb", "unassisted_digest": "65dbfd3c9bda22243c6b01cf2be4a349fd1a92ad62497de615957c26bf5957e0"}

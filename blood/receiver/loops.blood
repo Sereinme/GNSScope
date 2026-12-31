@@ -1,0 +1,261 @@
+namespace receiver
+
+// Windowed power and squared complex prompt sums. Squaring removes the
+// 180-degree polarity ambiguity without assuming any navigation bits.
+pub struct Quality {
+    values: Vec<radio.IQ> = [], powers: Vec<f64> = [], index: u64 = 0,
+    energy: f64 = 0.0, double: radio.IQ = radio.IQ {}, avg: f64 = 0.0,
+}
+
+pub fn Quality.observe(mut q: Quality, c: Config, p: radio.IQ, power: f64, seconds: f64) -> (f64,f64) {
+    let square = p.mul(p).scale(power/p.power().max(1e-30))
+    if q.values.len() < c.cn0_window {
+        q.values.push(square)
+        q.powers.push(power)
+    } else {
+        q.energy -= q.powers[q.index]
+        q.double = q.double.sub(q.values[q.index])
+        q.values[q.index] = square
+        q.powers[q.index] = power
+    }
+    q.index = (q.index+1)%c.cn0_window
+    q.energy += power
+    q.double = q.double.add(square)
+    let value = ((q.energy/q.values.len().to_f64()-1.0)/seconds).max(1.0)
+    q.avg = if q.avg == 0.0 { value } else { q.avg+c.alpha*(value-q.avg) }
+    (10.0*q.avg.log10(),(q.double.norm()/q.energy.max(1e-12)).clamp(0.0,1.0))
+}
+
+// Second-order DLL, selectable second/third-order Costas PLL. The
+// integrator stores cycles/s (carrier) or chips/s (code), not radians.
+priv struct Feedback {
+    frequency: f64, slew: f64 = 0.0, code: f64 = 0.0, previous: f64 = 0.0,
+    filtered: f64 = 0.0, count: u64 = 0,
+    e: radio.IQ = radio.IQ {}, p: radio.IQ = radio.IQ {}, l: radio.IQ = radio.IQ {},
+}
+
+priv fn Feedback.update(mut f: Feedback, c: Config, a: radio.Arms, error: f64, current: f64) -> f64 {
+    f.e = f.e.add(a.early)
+    f.p = f.p.add(a.prompt)
+    f.l = f.l.add(a.late)
+    f.count += 1
+    if f.count < c.coherent_ms { return current }
+    let dt = 0.001*f.count.to_f64()
+    let disc = f.p.costas()
+    let e = f.e.norm()
+    let l = f.l.norm()
+    let dll = if f.count == 1 { error } else { (1.0-c.spacing)*(l-e)/(l+e).max(1e-30) }
+    f.count = 0
+    f.e = radio.IQ {}
+    f.p = radio.IQ {}
+    f.l = radio.IQ {}
+    let w = c.dll*1.8856180831641267
+    f.code += 0.5*w*w*dt*(dll+f.previous)
+    f.filtered = f.code+1.4142135623730951*w*dll
+    f.previous = dll
+    if c.pll_order == 3 {
+        let wn = c.pll/0.7845
+        f.slew += dt*wn*wn*wn*disc
+        f.frequency += dt*(0.25*f.slew+0.55*wn*wn*disc)
+        f.frequency+2.4*wn*disc
+    } else {
+        let wn = c.pll/0.53
+        let before = f.frequency
+        f.frequency += wn*wn*disc*dt
+        (before+f.frequency)*0.5+1.4142135623730951*wn*disc
+    }
+}
+
+pub struct Loop {
+    replica: radio.Replica, next: f64, phase: f64 = 0.0, hz: f64, count: u64 = 0,
+    good: u64 = 0, bad: u64 = 0, state: State = .Trial,
+    reading: Option<Reading> = .None, profile: Vec<radio.IQ> = [],
+    private_quality: Quality = Quality {}, feedback: Feedback,
+    hz_sum: f64 = 0.0, hz_count: u64 = 0,
+    tdm: Tdm = Tdm {},
+    fifth: Option<Fifth> = .None,
+    secondary: Secondary = Secondary {}, edge: Edge = Edge {},
+    recent: [f64; 12] = [0.0; 12],
+}
+
+pub fn Loop.new(peak: radio.Peak, c: Config, samples: [radio.IQ]) -> Loop {
+    let replica = if peak.key.part == .Cm && peak.refined.is_some() { radio.Replica.timing(peak.key,c.rate) }
+        else { radio.Replica.new(peak.key,c.rate) }
+    let n = replica.n
+    let hz = peak.frequency
+    let lag = peak.recovered_lag ?? peak.lag
+    if c.component_bank() { lag += c.search_samples() }
+    let phase = 0.0f64
+    let secs = n.to_f64()/c.rate.to_f64()
+    let scale = (hz+c.intermediate)/c.rate.to_f64()
+    let tap = std.num.max(1u64,(replica.chip*c.spacing).round().to_u64())
+    if peak.key.part == .Ca {
+        let prev = radio.IQ {}
+        let first = radio.IQ {}
+        let sum = radio.IQ {}
+        let count = std.num.min((samples.len()-lag)/n,16u64)
+        for j in 0..count {
+            let k = lag+j*n
+            let prompt = replica.correlate(samples[k..k+n],(j*n).to_f64()*scale,scale,tap,0).prompt
+            if j == 0 { first = prompt }
+            let diff = prompt.mul(prev.conj())
+            sum = sum.add(diff.mul(diff))
+            prev = prompt
+        }
+        if count >= 3 { hz += sum.angle()/(2.0*radio.TAU*secs) }
+        phase = first.costas()-0.5*(hz-peak.frequency)*secs
+    } else if peak.key.part == .Cm && peak.refined is .Some(refined) {
+        hz = refined
+        phase = -0.5*hz*secs
+    } else if peak.key.part == .Cm && lag+n <= samples.len() {
+        // Avoid a data transition across a circular PCPS window. Sweep a
+        // local frequency neighbourhood on a full, code-aligned CM symbol.
+        let score = 0.0f64
+        let best = radio.Arms {}
+        for bin in 0..13u64 {
+            let df = (bin.to_f64()-6.0)*12.5
+            let arm = replica.correlate(samples[lag..lag+n],0.0,scale+df/c.rate.to_f64(),tap,0)
+            if arm.power() > score { score = arm.power(); best = arm; hz = peak.frequency+df }
+        }
+        let fine = best.split(secs)
+        phase = best.prompt.costas()-0.5*fine*secs
+        hz += fine
+    }
+    let fifth: Option<Fifth> = .None
+    if peak.key.part == .Q5 {
+        fifth = .Some(Fifth.new(peak,c))
+        if lag == 0 { lag = n }
+        hz = peak.refined ?? hz
+    }
+    Loop { replica: move replica, next: (peak.sample+lag).to_f64(), phase, hz, feedback: Feedback { frequency: hz },
+        tdm: Tdm { ratio: peak.ratio }, fifth: move fifth }
+}
+
+pub fn Loop.start(l: Loop) -> u64 { l.next.round().max(0.0).to_u64() }
+
+pub fn Loop.doppler(mut l: Loop, mean: bool) -> f64 {
+    let result = if mean && l.hz_count > 0 { l.hz_sum/l.hz_count.to_f64() } else { l.hz }
+    l.hz_count = 0
+    l.hz_sum = 0.0
+    if mean && l.reading is .Some(r) && r.edge.is_some() { return r.mean_hz ?? r.hz }
+    result
+}
+
+pub fn Loop.admit(mut l: Loop, c: Config, good: bool, empty: bool) {
+    if good {
+        l.good = std.num.min(c.confirm,l.good+1)
+        l.bad = 0
+        l.state = if l.good == c.confirm { .Locked } else { .Trial }
+    } else {
+        l.bad += 1
+        if l.good < c.confirm { l.good = 0 }
+        if l.bad >= c.loss || empty || (l.good == 0 && c.family != .L1Ca) { l.state = .Lost }
+        else if l.good == c.confirm && (c.family != .L1Ca || l.bad >= 2) { l.state = .Weak }
+    }
+}
+
+pub fn Loop.step(mut l: Loop, c: Config, data: [radio.IQ], capture: bool, pilot: Option<Pilot>) -> f64 {
+    let n = l.replica.n
+    let chip = l.replica.chip
+    let ca = c.family == .L1Ca
+    let boc = c.family == .L1C
+    let rate = c.rate.to_f64()
+    let seconds = n.to_f64()/rate
+    let start = l.start()
+    let freq = (c.intermediate+l.hz)/rate
+    let phase = l.phase.fract()+freq*(start.to_f64()-l.next)
+    let tap = std.num.max(1u64,(chip*c.spacing).round().to_u64())
+    let (a,shift,consistent) = if boc { l.replica.boc(data,phase,freq,tap) }
+        else { (l.replica.correlate(data,phase,freq,tap,0),0i64,true) }
+    let p = a.prompt
+    let early = a.early.norm()
+    let late = a.late.norm()
+    let strength = a.power()
+    let pll = p.costas()
+    let split = a.split(seconds)
+    let (cn0,coherence) = l.private_quality.observe(c,p,strength,seconds)
+    let halves = a.first.power()+p.sub(a.first).power()
+    let lock = if ca { coherence } else { (p.power()/(2.0*halves).max(1e-20)).clamp(0.0,1.0) }
+    let empty = a.half_energy == 0.0 || a.half_energy == a.energy
+    let initial = l.count == 0
+    let detectable = true
+    let aligned = false
+    let pilot_hz = 0.0f64
+    let stronger = false
+    if pilot is .Some(ref) {
+        let period = n.to_f64()*(1.0-ref.hz/c.family.rf())
+        let delta = l.next-ref.origin
+        detectable = strength*100.0 >= ref.power
+        aligned = l.good == c.confirm && (l.hz-ref.hz).abs() < 0.15/seconds &&
+            (delta-(delta/period).round()*period).abs() < 0.2*chip
+        pilot_hz = ref.hz
+        stronger = ref.power >= 2.0*strength
+    }
+    let good = if ca {
+        l.count+1 >= c.cn0_window && cn0 >= c.min_cn0 && lock >= c.min_lock
+    } else {
+        !empty && detectable && consistent && strength >= c.min_power && cn0 >= c.tracking_cn0 && lock > 0.55 &&
+        (initial || (radio.TAU*pll).cos() >= c.min_lock) && split.abs() < 0.48/seconds
+    }
+    let aided = false
+    if l.replica.key.part == .Cd {
+        l.recent[l.count%12] = if detectable && consistent { strength } else { 0.0 }
+        let total = 0.0f64
+        for x in l.recent { total += x }
+        aided = !good && aligned && detectable && !empty && consistent && shift == 0 &&
+            total >= c.min_power*12.0 && p.i*p.i >= a.energy.max(1.0)
+    }
+    let slope = if boc { chip/3.0 } else { chip }
+    let scale = if ca { (slope-tap.to_f64()).max(0.25*chip) } else { slope-tap.to_f64() }
+    let drift = if ca { -0.5*n.to_f64()*l.hz/c.family.rf() } else { 0.0f64 }
+    let bound = if ca { chip/2.0 } else { 1.0f64 }
+    let delay = (scale*(late-early)/(late+early).max(if ca { 1e-12 } else { a.energy.max(1.0).sqrt() })-drift).clamp(-bound,bound)
+    let error = start.to_f64()-l.next+delay
+    let origin = l.next
+    let adjust = 0.0f64
+    if ca {
+        l.hz = l.feedback.update(c,a,error/chip,l.hz)
+        origin += l.feedback.filtered*seconds*chip
+    } else if good {
+        origin += shift.to_f64()+error*(if initial { 0.8f64 } else { c.dll })
+        let gentle = !initial && aligned && stronger && strength < 4.0*c.min_power
+        let df = if initial { 0.85*split } else if gentle { 0.25*(pilot_hz-l.hz)+0.025*pll/seconds }
+            else { 0.08*split+0.075*pll/seconds }
+        l.hz += df
+        adjust = pll*(if initial { 1.0f64 } else if gentle { 0.5*c.pll } else { c.pll })-0.5*seconds*df
+    } else if aided { l.hz = pilot_hz }
+    l.count += 1
+    if aided { l.bad = 0; l.state = .Weak }
+    else if !ca || l.count >= std.num.max(c.cn0_window,c.sync_start_ms) || empty {
+        l.admit(c,good && !empty,empty)
+    } else if l.count >= 100 && l.count%100 == 0 && l.private_quality.avg < 100.0 && lock < 0.4 {
+        // End a noise-only trial before the navigation pull-in interval.
+        l.state = .Lost
+    }
+    let cycles = l.phase+(origin-l.next)*freq
+    let aid = if c.aiding { l.hz/c.family.rf() } else { 0.0 }
+    let advance = n.to_f64()*(1.0-aid)
+    l.next = origin+advance
+    l.phase = cycles+adjust+(c.intermediate+l.hz)*advance/rate
+    l.hz_sum += l.hz
+    l.hz_count += 1
+    let r = Reading { origin, end: start+n, hz: l.hz, phase: cycles-c.intermediate*origin/rate,
+        cn0, lock, power: strength, error: error/chip, pll, code: origin.rem_euclid(n.to_f64())/chip,
+        early: a.early, prompt: p, late: a.late, shift: if good { shift } else { 0 }, aided }
+    let sign: i8 = if p.i < 0.0 { -1 } else { 1 }
+    if !ca {
+        if l.state == .Locked { l.edge.update(c,n,l.count,mut r) }
+        let key = l.replica.key
+        if key.part == .D1 || key.part == .Cp {
+            if l.state == .Locked || (l.state == .Weak && key.part == .D1) {
+                r.secondary = l.secondary.observe(key,if l.state == .Locked { sign } else { 0 })
+                r.polarity = l.secondary.polarity
+            } else { l.secondary = Secondary {} }
+        }
+    }
+    l.reading = .Some(r)
+    if capture && c.profile && (l.state == .Locked || l.state == .Weak) {
+        l.profile = l.replica.profile(data,phase,freq,shift,c.profile_radius,c.profile_step)
+    } else { l.profile.clear() }
+    if aided { p.i/a.energy.max(1.0).sqrt() } else if p.i < 0.0 { -strength.sqrt() } else { strength.sqrt() }
+}

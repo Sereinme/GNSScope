@@ -1,0 +1,56 @@
+namespace gnsscope
+
+priv fn receive_drop(path: str) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost, ui.desktop.Host, DropHost } fails { receiver.Error } {
+    let db = library.Store { path: path.clone() }
+    let lease = db.start()?
+    defer lease.release()
+    let s = Desk.new(db,false)?
+    s.w = 960.0; s.h = 640.0; s.prefs.reduced = true
+    let r = ui.app.Runner.open<Window,Msg>()
+    defer r.close()
+    defer detach_drop()
+    let attached = 0u64
+    let hover = false; let left = false
+    let bytes: [u8; 24579] = [0u8; 24579]
+    loop {
+        turn(mut r,mut s)?
+        attach_drop(r.window_handle(.Main),mut attached)
+        if s.drop_io(mut bytes) { r.invalidate(.Main) }
+        if s.dragging { hover = true }
+        else if hover && !s.draft.modified { left = true }
+        if !s.error.is_empty() { fail .Archive(s.error.clone()) }
+        if !s.draft.modified { continue }
+        if !hover || !left || s.dragging || !s.editing || !s.runs.is_empty() || !s.info.is_empty() ||
+           s.draft.read("file") != "/tmp/测量 #1.LS4" { fail .Archive("Unexpected Xdnd state or recording pair") }
+        break
+    }
+}
+
+// The driver runs in a private Xvfb display. Nothing here reads the user's
+// clipboard, opens an existing library, starts a job or writes the chosen file.
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, FilePanels, DropHost } {
+        let paths = ui.desktop.clipboard_read_files() catch { e => { std.sys.Stdio.eprintln("$e"); return 1 } }
+        if paths != ["/tmp/测量 #1.ini","/tmp/测量 #1.LS4"] || recording_choice(paths) != .Some((1u64,false)) { return 2 }
+        std.sys.Stdio.eprintln("Opening the file chooser")
+        let result = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+            title: .Some("GNSScope Open"), allowed_extensions: ["json"]
+        }) catch { e => { std.sys.Stdio.eprintln("$e"); return 3 } }
+        let .Some(chosen) = result else { return 4 }
+        if chosen != ["${std.os.args()[0]}/preset.JSON"] { std.sys.Stdio.eprintln("${std.json.encode(chosen)}"); return 5 }
+        std.sys.Stdio.eprintln("Opening the save dialog")
+        let save = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+            title: .Some("GNSScope Save"), default_name: .Some("测量 1.csv"), allowed_extensions: ["csv"]
+        }) catch { e => { std.sys.Stdio.eprintln("$e"); return 6 } }
+        if save != .Some("${std.os.args()[0]}/测量 1.csv") { std.sys.Stdio.eprintln("${std.json.encode(save)}"); return 7 }
+        std.sys.Stdio.eprintln("Cancelling a multiple-file selection")
+        let cancel = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+            title: .Some("GNSScope Cancel"), allows_multiple: true
+        }) catch { e => { std.sys.Stdio.eprintln("$e"); return 8 } }
+        if cancel.is_some() { return 9 }
+        std.sys.Stdio.eprintln("Linux file clipboard, open, save and cancellation OK")
+        receive_drop("${std.os.args()[0]}/drop.db") catch { e => { std.sys.Stdio.eprintln(library.explain(e)); return 10 } }
+        std.sys.Stdio.eprintln("X11 hover, leave, invalid offers and local recording drop OK")
+        0
+    }
+}

@@ -1,0 +1,142 @@
+namespace paper
+
+// Image coordinates are the physical 300 dpi pixels of the document. The
+// leading zero on every row is the PNG filter byte. No second canvas or
+// platform font rasterizer is required.
+@derive(Copy)
+priv struct Rect { left: f64, top: f64, right: f64, bottom: f64 }
+
+priv struct Raster { w: u64, h: u64, clip: Rect, pixels: Vec<u8> = [] }
+
+priv fn raster(style: analysis.Style, active: bool) -> Raster {
+    let w = style.width; let h = style.height
+    let r = Raster { w, h, clip: Rect { left: 0.0, top: 0.0, right: w.to_f64(), bottom: h.to_f64() } }
+    if active {
+        r.pixels = Vec.filled((w*3+1)*h,255u8)
+        for y in 0..h { r.pixels[y*(w*3+1)] = 0 }
+    }
+    move r
+}
+
+@inline(always)
+priv fn channel(a: u8, b: u8, weight: f64) -> u8 {
+    (a.to_f64()+(b.to_f64()-a.to_f64())*weight).round().to_u8()
+}
+
+@inline(always)
+priv fn paint(mut r: Raster, x: u64, y: u64, color: u32, alpha: f64) {
+    if alpha <= 0.0 || x >= r.w || y >= r.h { return }
+    let k = y*(r.w*3+1)+1+3*x
+    let red = ((color>>16)&255).to_u8(); let green = ((color>>8)&255).to_u8(); let blue = (color&255).to_u8()
+    if alpha >= 1.0 { r.pixels[k] = red; r.pixels[k+1] = green; r.pixels[k+2] = blue; return }
+    r.pixels[k] = channel(r.pixels[k],red,alpha)
+    r.pixels[k+1] = channel(r.pixels[k+1],green,alpha)
+    r.pixels[k+2] = channel(r.pixels[k+2],blue,alpha)
+}
+
+priv fn fill_box(mut r: Raster, box: Rect, color: u32) {
+    let left = box.left.round().max(0.0).to_u64(); let right = box.right.round().min(r.w.to_f64()).max(0.0).to_u64()
+    let top = box.top.round().max(0.0).to_u64(); let bottom = box.bottom.round().min(r.h.to_f64()).max(0.0).to_u64()
+    for y in top..bottom { for x in left..right { paint(mut r,x,y,color,1.0) } }
+}
+
+// Scan orthogonally to the longer dimension. This keeps work linear in
+// length even on steep strokes and preserves round caps on isolated points.
+priv fn stroke_pixels(mut r: Raster, a: Point, b: Point, width: f64, color: u32) {
+    let dx = b.x-a.x; let dy = b.y-a.y; let norm = (dx*dx+dy*dy).max(1e-24)
+    let pad = width*0.5+0.5
+    let vertical = dy.abs() > dx.abs()
+    let u = if vertical { a.y } else { a.x }; let v = if vertical { a.x } else { a.y }
+    let du = if vertical { dy } else { dx }; let dv = if vertical { dx } else { dy }
+    let lo = if vertical { r.clip.top } else { r.clip.left }; let hi = if vertical { r.clip.bottom } else { r.clip.right }
+    let start = (u.min(u+du)-pad).floor().clamp(lo,hi).round().to_u64()
+    let end = (u.max(u+du)+pad).ceil().clamp(lo,hi).round().to_u64()
+    let lower = if vertical { r.clip.left } else { r.clip.top }; let upper = if vertical { r.clip.right } else { r.clip.bottom }
+    for j in start..end {
+        let x = j.to_f64()+0.5-u
+        let y0 = if du == 0.0 { v } else { v+dv*(x/du).clamp(0.0,1.0) }
+        let first = (y0-1.415*pad).floor().clamp(lower,upper).round().to_u64()
+        let last = (y0+1.415*pad).ceil().clamp(lower,upper).round().to_u64()
+        for k in first..last {
+            let y = k.to_f64()+0.5-v
+            let t = ((x*du+y*dv)/norm).clamp(0.0,1.0)
+            let p = x-t*du; let q = y-t*dv
+            let alpha = pad-(p*p+q*q).sqrt()
+            if vertical { paint(mut r,k,j,color,alpha) } else { paint(mut r,j,k,color,alpha) }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Edge { a: Point, b: Point }
+@derive(Copy)
+priv struct Intersection { x: f64, direction: i64 }
+
+// Flatten quadratic outlines to a subpixel tolerance, then integrate the
+// non-zero winding area with four scan lines and exact horizontal coverage.
+priv fn flatten(mut edges: Vec<Edge>, a: Point, c: Point, b: Point) {
+    let curvature = (a.x+b.x-2.0*c.x).abs()+(a.y+b.y-2.0*c.y).abs()
+    let steps = (curvature*2.5).sqrt().ceil().clamp(1.0,64.0).to_u64()
+    let prev = a
+    for j in 1..=steps {
+        let t = j.to_f64()/steps.to_f64(); let u = 1.0-t
+        let end = Point { x: a.x*u*u+2.0*u*t*c.x+b.x*t*t, y: a.y*u*u+2.0*u*t*c.y+b.y*t*t }
+        edges.push(Edge { a: prev, b: end }); prev = end
+    }
+}
+
+priv fn fill_glyph(mut r: Raster, edges: [Edge], color: u32) {
+    if edges.is_empty() { return }
+    let x0 = r.w.to_f64(); let x1 = 0.0f64; let y0 = r.h.to_f64(); let y1 = 0.0f64
+    for e in edges {
+        x0 = x0.min(e.a.x); x1 = x1.max(e.a.x); y0 = y0.min(e.a.y); y1 = y1.max(e.a.y)
+    }
+    let left = x0.floor().max(0.0).to_u64(); let right = x1.ceil().min(r.w.to_f64()).to_u64()
+    if right <= left { return }
+    let hits: Vec<Intersection> = []
+    let row = Vec.filled(right-left,0.0f64)
+    for j in y0.floor().max(0.0).to_u64()..y1.ceil().min(r.h.to_f64()).to_u64() {
+        for a in mut row { a = 0.0 }
+        for sub in 0..4u64 {
+            let y = j.to_f64()+(sub.to_f64()+0.5)*0.25
+            hits.clear()
+            for e in edges {
+                if (e.a.y > y) == (e.b.y > y) { continue }
+                let x = e.a.x+(y-e.a.y)*(e.b.x-e.a.x)/(e.b.y-e.a.y)
+                let v = Intersection { x, direction: if e.b.y > e.a.y { 1 } else { -1 } }
+                let k = hits.len(); hits.push(v)
+                while k > 0 && hits[k-1].x > x { hits[k] = hits[k-1]; k -= 1 }
+                hits[k] = v
+            }
+            let winding = 0i64; let start = 0.0f64
+            for hit in hits {
+                if winding == 0 { start = hit.x }
+                winding += hit.direction
+                if winding != 0 { continue }
+                let first = start.floor().clamp(left.to_f64(),right.to_f64()).to_u64()
+                let last = hit.x.ceil().clamp(left.to_f64(),right.to_f64()).to_u64()
+                for i in first..last { row[i-left] += 0.25*(hit.x.min(i.to_f64()+1.0)-start.max(i.to_f64())) }
+            }
+        }
+        for i in left..right { paint(mut r,i,j,color,row[i-left]) }
+    }
+}
+
+priv fn chunk(mut buf: std.bytes.Bytes, tag: str, data: [u8]) {
+    buf.push_u32_be(data.len().to_u32()); buf.push_str(tag); buf.push_bytes(data)
+    buf.push_u32_be(std.hash.crc32_from(std.hash.crc32(tag),data))
+}
+
+priv fn write_png(r: Raster, fd: std.os.Fd, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_be(0x89504e470d0a1a0a)
+    let header = std.bytes.Bytes.new(); header.push_u32_be(r.w.to_u32()); header.push_u32_be(r.h.to_u32())
+    header.push_bytes([8u8,2,0,0,0]); chunk(mut b,"IHDR",header.view_of())
+    let resolution = std.bytes.Bytes.new(); resolution.push_u32_be(11811); resolution.push_u32_be(11811); resolution.push_byte(1)
+    chunk(mut b,"pHYs",resolution.view_of())
+    if cancel.load(.Acquire) { fail .Cancelled }
+    let compressed = std.compress.deflate.deflate_zlib_level(r.pixels,3)
+    if cancel.load(.Acquire) { fail .Cancelled }
+    chunk(mut b,"IDAT",compressed); chunk(mut b,"IEND",[])
+    library.write(fd,b.view_of())?
+}

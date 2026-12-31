@@ -1,0 +1,291 @@
+namespace gnsscope
+
+// Bind a recording by its original path and decoding layout. A missing IQ
+// file does not change membership. Two formats at one path stay distinct.
+pub fn recording_key(r: library.Run) -> str {
+    if r.config.example is .Some(kind) { return "example-$kind" }
+    let origin = if r.simulated() { "simulation" } else { "file" }
+    "$origin-${r.config.layout}-${r.config.file}"
+}
+
+@derive(Eq, std.Json)
+pub struct Membership { recording: str, name: str }
+
+@derive(Eq, std.Json)
+pub struct Projects { names: Vec<str> = [], links: Vec<Membership> = [], grouped: bool = false }
+
+pub struct Assignment { id: i64, key: str, count: u64, name: str, whole: bool }
+
+pub struct Organizer {
+    // None selects every project. The empty string selects unassigned runs.
+    scope: Option<str> = .None, collapsed: Vec<str> = [],
+    hide_queue: bool = false, hide_recent: bool = false, hide_events: bool = false,
+    rename: str = "", text: str = "", destination: Option<str> = .None,
+    single: bool = false, pending: Option<Assignment> = .None,
+    memo: str = "", inherit: bool = true, choosing: bool = false,
+}
+
+pub enum ProjectAction {
+    Group, Collapse(i64), FoldQueue, FoldRecent, FoldEvents, Scope(Option<str>), Edit(str), Text(str), Save, Add(str), Single(bool),
+    Choose, Inherit, Memo(str), Assign(i64), Confirm(i64), Back,
+}
+
+pub fn Organizer.reset(mut o: Organizer) {
+    o.rename = ""; o.text = ""; o.destination = .None; o.single = false; o.pending = .None; o.choosing = false
+}
+
+pub fn Organizer.folded(o: Organizer, key: str) -> bool {
+    for x in o.collapsed { if x == key { return true } }
+    false
+}
+
+pub fn Preferences.ensure(mut p: Preferences, id: i64) -> u64 {
+    if p.record(id) is .Some(j) { return j }
+    p.info.push(library.RecordInfo { id }); p.info.len()-1
+}
+
+pub fn Preferences.grouped(p: Preferences) -> bool { p.projects is .Some(c) && c.grouped }
+
+pub fn Preferences.recording_project(p: Preferences, r: library.Run) -> str {
+    if p.projects is .Some(c) && !c.links.is_empty() {
+        let key = recording_key(r)
+        for item in c.links { if item.recording == key { return item.name.clone() } }
+    }
+    ""
+}
+
+pub fn Preferences.project_for(p: Preferences, r: library.Run) -> str {
+    if p.record(r.id) is .Some(j) {
+        let row = p.info[j]
+        if row.unassigned == .Some(true) { return "" }
+        if !row.project.is_empty() { return row.project.clone() }
+    }
+    p.recording_project(r)
+}
+
+pub fn Projects.has(c: Projects, name: str) -> bool {
+    for n in c.names { if name == n { return true } }
+    false
+}
+
+priv fn Projects.include(mut c: Projects, name: str) {
+    if !name.is_empty() && !c.has(name) { c.names.push(name.clone()) }
+}
+
+// Older libraries only have per-run names. Include them without rewriting
+// the library on open, and keep empty projects after the last member leaves.
+pub fn Preferences.catalog(p: Preferences) -> Projects {
+    let c = p.projects.clone() ?? Projects {}
+    for row in p.info { c.include(row.project) }
+    c.names.sort()
+    move c
+}
+
+priv fn good_name(text: str) -> bool {
+    if characters(text) > 120 { return false }
+    for ch: u32 in text.chars() { if ch < 32 || (ch >= 127 && ch <= 159) { return false } }
+    true
+}
+
+pub fn Desk.toggle_record(mut s: Desk, id: i64, star: bool) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.panel != .Record || s.target != id || s.index(id).is_none() { return }
+    let next = s.prefs.clone(); let i = next.ensure(id)
+    if star { next.info[i].starred = !next.info[i].starred }
+    else { next.info[i].hidden = !next.info[i].hidden }
+    s.write_items(move next)?
+}
+
+pub fn Desk.save_record(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.panel != .Record || s.index(s.target).is_none() { return }
+    let name = s.group.trim(); let title = s.entry.trim(); let memo = s.organizer.memo.trim()
+    if !good_name(title) || !good_name(name) { fail .Invalid(s.t("Use single-line names of up to 120 characters.","名称限单行，最多 120 个字符。")) }
+    if characters(memo) > 4096 || memo.contains("\u{0}") { fail .Invalid(s.t("Notes can contain up to 4,096 characters.","备注最多 4,096 个字符。")) }
+    let p = s.prefs.clone(); let i = p.ensure(s.target)
+    p.info[i].title = title.clone()
+    p.info[i].memo = if memo.is_empty() { .None } else { .Some(memo.clone()) }
+    p.info[i].project = if s.organizer.inherit { "" } else { name.clone() }
+    p.info[i].unassigned = if !s.organizer.inherit && name.is_empty() { .Some(true) } else { .None }
+    if !name.is_empty() || !s.prefs.info.is_empty() {
+        let c = s.prefs.catalog(); c.include(name); c.names.sort()
+        if !c.names.is_empty() { p.projects = .Some(move c) }
+    }
+    s.write_items(move p)?; s.panel = .Closed
+}
+
+priv fn Desk.save_project(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
+    let name = s.organizer.text.trim(); let old = s.organizer.rename
+    if name.is_empty() || !good_name(name) { fail .Invalid(s.t("Enter a name of 1–120 characters.","请输入 1 至 120 个字符的名称。")) }
+    let c = s.prefs.catalog()
+    if !old.is_empty() && !c.has(old) { fail .Invalid(s.t("Project no longer available.","项目已不存在。")) }
+    if name != old && c.has(name) { fail .Invalid(s.t("This project already exists.","项目已存在。")) }
+    let p = s.prefs.clone()
+    if !old.is_empty() {
+        c.names.retain(|n| n != old)
+        for link in mut c.links { if link.name == old { link.name = name.clone() } }
+        for row in mut p.info { if row.project == old { row.project = name.clone() } }
+    }
+    c.include(name); c.names.sort(); p.projects = .Some(move c)
+    s.write_items(move p)?
+    if !old.is_empty() && s.organizer.scope == .Some(old.clone()) { s.organizer.scope = .Some(name.clone()) }
+    s.organizer.reset()
+}
+
+priv fn Desk.assignment(s: Desk, id: i64) -> Option<Assignment> {
+    let .Some(i) = s.index(id) else { return .None }
+    let .Some(name) = s.organizer.destination else { return .None }
+    if !name.is_empty() && !s.prefs.catalog().has(name) { return .None }
+    let key = recording_key(s.runs[i]); let whole = !s.organizer.single
+    let count = 0u64
+    for run in s.runs { if run.id == id || (whole && recording_key(run) == key) { count += 1 } }
+    .Some(Assignment { id, key, count, name: name.clone(), whole })
+}
+
+priv fn Desk.assign_project(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.Error } {
+    let .Some(move_to) = s.organizer.pending else { return }
+    if move_to.id != id { return }
+    let .Some(current) = s.assignment(id) else { fail .Invalid(s.t("Recording unavailable.","录制已不可用。")) }
+    if current.count != move_to.count || current.key != move_to.key || current.name != move_to.name || current.whole != move_to.whole {
+        s.organizer.pending = .None
+        fail .Invalid(s.t("The selection changed. Choose it again.","所选任务有变化，请重新选择。"))
+    }
+    let p = s.prefs.clone(); let c = p.catalog()
+    if current.whole {
+        c.links.retain(|item| item.recording != current.key)
+        if !current.name.is_empty() { c.links.push(Membership { recording: current.key.clone(), name: current.name.clone() }) }
+        for row in mut p.info {
+            if s.index(row.id) is .Some(i) && recording_key(s.runs[i]) == current.key { row.project = ""; row.unassigned = .None }
+        }
+    } else {
+        let i = p.ensure(id); p.info[i].project = current.name.clone()
+        p.info[i].unassigned = if current.name.is_empty() { .Some(true) } else { .None }
+    }
+    p.projects = .Some(move c); s.write_items(move p)?
+    s.organizer.scope = .Some(current.name.clone()); s.organizer.reset(); s.panel = .Library
+}
+
+pub fn Desk.organize(mut s: Desk, move action: ProjectAction) needs { std.sys.Fs } fails { receiver.Error } {
+    match move action {
+        .FoldQueue => s.organizer.hide_queue = !s.organizer.hide_queue,
+        .FoldRecent => s.organizer.hide_recent = !s.organizer.hide_recent,
+        .FoldEvents => s.organizer.hide_events = !s.organizer.hide_events,
+        .Group => {
+            let c = s.prefs.catalog(); c.grouped = !c.grouped
+            let next = s.prefs.clone(); next.projects = .Some(move c); s.write_items(move next)?
+        },
+        .Collapse(id) => if s.index(id) is .Some(i) {
+            let key = recording_key(s.runs[i])
+            if s.organizer.folded(key) { s.organizer.collapsed.retain(|x| x != key) } else { s.organizer.collapsed.push(move key) }
+        },
+        .Memo(value) => if s.panel == .Record { s.organizer.memo = move value },
+        .Inherit => if s.panel == .Record && s.index(s.target) is .Some(i) {
+            s.group = s.prefs.recording_project(s.runs[i]); s.organizer.inherit = true
+        },
+        .Choose => if s.panel == .Record { s.organizer.reset(); s.organizer.choosing = true; s.panel = .Projects },
+        .Scope(value) => {
+            if s.panel == .Projects && s.organizer.choosing {
+                s.group = value ?? ""; s.organizer.inherit = false; s.panel = .Record; s.organizer.reset()
+            } else {
+                if value == s.organizer.scope { s.organizer.scope = .None } else { s.organizer.scope = move value }
+                if s.panel == .Projects { s.panel = .Library; s.organizer.reset() }
+            }
+        },
+        other => {
+            if s.panel != .Projects { return }
+            match move other {
+                .Edit(name) => { s.organizer.rename = name.clone(); s.organizer.text = move name },
+                .Text(t) => s.organizer.text = move t,
+                .Save => s.save_project()?,
+                .Add(name) => { s.organizer.reset(); s.organizer.destination = .Some(move name) },
+                .Single(single) => s.organizer.single = single,
+                .Assign(id) => s.organizer.pending = s.assignment(id),
+                .Confirm(id) => s.assign_project(id)?,
+                .Back => {
+                    if s.organizer.pending.is_some() { s.organizer.pending = .None; return }
+                    if s.organizer.choosing { s.panel = .Record }
+                    else if s.organizer.destination.is_none() && s.organizer.rename.is_empty() { s.panel = .Library }
+                    s.organizer.reset()
+                },
+                _ => (),
+            }
+        },
+    }
+}
+
+pub struct RecordingGroup { first: u64, rows: Vec<u64> = [] }
+
+// Order groups by the most recent visible run.
+// The map only locates a group and never determines display order.
+pub fn Desk.recordings(s: Desk, recent: bool, single: bool) -> Vec<RecordingGroup> {
+    let groups: Vec<RecordingGroup> = []; let seen = Map.new<str,u64>()
+    for i in 0..s.runs.len() {
+        let r = s.runs[i]
+        if recent && (r.phase is .Running | .Queued || !s.matches(r)) { continue }
+        let key = recording_key(r)
+        if !single && (try seen.get(key)) is .Ok(at) { groups[at].rows.push(i); continue }
+        if !single { seen.insert(move key,groups.len()) }
+        groups.push(RecordingGroup { first: i, rows: [i] })
+    }
+    move groups
+}
+
+test "project links follow exact recordings and preserve per-run exceptions and unassigned scope" {
+    provide { std.sys.Host } { check_membership()? }
+}
+
+priv fn check_membership() needs { std.sys.Fs } fails { receiver.Error } {
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {}, unattended: true }
+    let c = receiver.Config { file: "一/recording.dat" }
+    for id in [5i64,4,3,2,1] {
+        let config = c.clone()
+        if id == 3 { config.file = "二/recording.dat" }
+        if id == 4 { config.layout = .Real8 }
+        if id == 5 { config.family = .L1C }
+        s.runs.push(library.Run { id, started: 123, phase: .Complete, config })
+    }
+    s.runs[3].summary.history = .Some(library.History { id: 1, started_ms: 0, source: "rune", settings: "test", simulated: true })
+    let old = s.runs.clone()
+    let groups = s.recordings(true,false)
+    assert groups.len() == 4 && groups[0].rows == [0u64,4] && s.recordings(false,true).len() == 5
+    s.prefs.info.push(library.RecordInfo { id: 1, project: "Old", starred: true, notes: [library.Annotation { sample: 2, text: "note" }] })
+    let json = std.json.encode(s.prefs)
+    assert !json.contains("projects") && !json.contains("memo") && !json.contains("unassigned")
+    let restored = std.json.decode<Preferences>(json) catch { _ => fail .Archive("Cannot decode legacy projects") }
+    assert restored.catalog().names == ["Old"]
+    s.panel = .Projects; s.organize(.Text(" New "))?; s.organize(.Save)?
+    assert s.prefs.catalog().names == ["New","Old"]
+    for text in ["", " Old ","x\ty", "bad\nname"] {
+        s.organize(.Text(text.clone()))?; assert (try s.organize(.Save)) is .Err(_)
+    }
+    s.organize(.Add("New"))?; s.organize(.Assign(1))?; s.organize(.Confirm(2))?
+    assert s.prefs.project_for(s.runs[4]) == "Old"
+    s.organize(.Confirm(1))?
+    assert s.prefs.project_for(s.runs[4]) == "New" && s.prefs.project_for(s.runs[0]) == "New"
+    assert s.prefs.info[0].starred && s.prefs.info[0].notes.len() == 1
+    assert s.matches(s.runs[0]) && !s.matches(s.runs[1]) && !s.matches(s.runs[2]) && !s.matches(s.runs[3])
+    s.record_panel(5); s.organize(.Choose)?; s.organize(.Scope(.Some("")))?; s.save_record()?
+    assert s.prefs.project_for(s.runs[0]).is_empty() && !s.matches(s.runs[0])
+    s.panel = .Projects; s.organize(.Edit("New"))?; s.organize(.Text("Revised"))?; s.organize(.Save)?
+    assert s.organizer.scope == .Some("Revised") && s.matches(s.runs[4]) && !s.matches(s.runs[0])
+    s.record_panel(5); s.organize(.Inherit)?; s.save_record()?
+    assert s.matches(s.runs[0]) && s.prefs.project_for(s.runs[0]) == "Revised"
+    s.organize(.Scope(.Some("")))?; assert !s.matches(s.runs[0]) && s.matches(s.runs[3])
+    s.organize(.Group)?; s.organize(.Collapse(5))?; assert s.prefs.grouped() && s.organizer.folded(recording_key(s.runs[4]))
+    s.organize(.Collapse(1))?; assert s.organizer.collapsed.is_empty() && s.runs == old
+}
+
+test "a changed recording group invalidates its confirmation and a single-run move never reassigns the group" {
+    provide { std.sys.Host } { check_assignment()? }
+}
+
+priv fn check_assignment() needs { std.sys.Fs } fails { receiver.Error } {
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {}, unattended: true, panel: .Projects }
+    let r = library.Run { id: 1, started: 1, config: receiver.Config { file: "a" } }
+    s.runs.push(r.clone()); s.organize(.Text("A"))?; s.organize(.Save)?
+    s.organize(.Add("A"))?; s.organize(.Assign(1))?
+    s.runs.push(library.Run { id: 2, ..r })
+    assert (try s.organize(.Confirm(1))) is .Err(_) && s.organizer.pending.is_none()
+    s.organize(.Single(true))?; s.organize(.Assign(1))?; s.organize(.Confirm(1))?
+    assert s.prefs.project_for(s.runs[0]) == "A" && s.prefs.project_for(s.runs[1]).is_empty()
+    s.panel = .Projects; s.organize(.Edit("A"))?; s.organize(.Text("B"))?; s.organize(.Save)?
+    assert s.prefs.project_for(s.runs[0]) == "B"
+}

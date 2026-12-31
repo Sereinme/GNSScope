@@ -1,0 +1,260 @@
+namespace gnsscope
+
+pub enum ExportRequest {
+    Data(library.Run,str,library.Table),
+    Analyze(Vec<library.Run>,analysis.Request),
+    Publish(str,analysis.Metric,analysis.Style,bool),
+    Figure(library.Run,paper.Selection,paper.Output), StudyFigure(analysis.Metric,paper.Output),
+    Catalog(str), Import(library.Run,str), Original(str,i64,bool,str), InspectRemoval(library.Run),
+    ReadPreset(str,u64), WritePreset(str,receiver.Config,bool),
+}
+pub struct Receipt {
+    path: str = "", error: str = "", study: Option<analysis.Preview> = .None,
+    catalog: Option<Catalog> = .None, copied: Option<library.Summary> = .None, warning: str = "",
+    removal: Option<library.Removal> = .None,
+    preset: Option<receiver.Config> = .None, preset_token: u64 = 0,
+    files: Option<paper.Counts> = .None,
+}
+
+priv fn process_export(store: library.Store, move task: ExportRequest, mut cache: Option<analysis.Report>, cancel: std.sync.Atomic<bool>)
+    -> Receipt needs { std.sys.Fs } fails { receiver.Error } {
+    if cancel.load(.Acquire) { fail .Cancelled }
+    match move task {
+        .ReadPreset(path,token) => return Receipt { preset: .Some(history.read_preset(path)?), preset_token: token },
+        .WritePreset(path,config,rune) => {
+            history.save_preset(path,config,rune,cancel)?
+            return Receipt { path: move path }
+        },
+        .Catalog(path) => {
+            let entries = history.catalog(path)?
+            if cancel.load(.Acquire) { fail .Cancelled }
+            return Receipt { catalog: .Some(Catalog { path: move path, entries: move entries }) }
+        },
+        .Import(r,path) => return Receipt { copied: .Some(history.transfer(store,r,path,cancel)?) },
+        .InspectRemoval(r) => return Receipt { removal: .Some(store.inspect_removal(r,cancel)?) },
+        .Original(source,id,events,path) => {
+            let audit = history.dump(history.load(source,id)?,path,events,cancel)?
+            return Receipt { path: move path, warning: move audit.warning }
+        },
+        .Data(run,path,mode) => {
+            library.export_run(store,run,mode,path,cancel)?
+            return Receipt { path: move path }
+        },
+        .Figure(r,s,o) => {
+            let result = paper.publish_run(store,r,s,o,cancel)?
+            return Receipt { path: move o.path, files: .Some(result) }
+        },
+        .StudyFigure(metric,o) => {
+            let .Some(report) = cache else { fail .Invalid("Calculate the comparison first") }
+            let result = paper.publish_study(store,report,metric,o,cancel)?
+            return Receipt { path: move o.path, files: .Some(result) }
+        },
+        .Analyze(runs,request) => {
+            cache = .None
+            let report = analysis.build(store,runs,request,cancel)?
+            let preview = report.preview(cancel)?
+            if cancel.load(.Acquire) { fail .Cancelled }
+            cache = .Some(move report)
+            return Receipt { study: .Some(move preview) }
+        },
+        .Publish(path,metric,style,zh) => {
+            let .Some(report) = std.mem.replace(mut cache,.None) else { fail .Invalid("Calculate the comparison first") }
+            report.recipe.selection.zh = zh
+            let saved = try report.save(path,metric,style,cancel)
+            cache = .Some(move report)
+            if saved is .Err(e) { fail e }
+            return Receipt { path: move path }
+        },
+    }
+}
+
+pub fn exports(store: library.Store, tasks: std.sync.Channel<ExportRequest>, done: std.sync.Channel<Receipt>,
+    cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } {
+    let cache: Option<analysis.Report> = .None
+    loop {
+        let t = tasks.recv() catch { _ => break }
+        let receipt = process_export(store,move t,mut cache,cancel) catch { e => Receipt { error: library.explain(e) } }
+        if done.send(move receipt) is .Err(_) { break }
+    }
+}
+
+pub fn Desk.next_job(mut s: Desk, queue: std.sync.Channel<library.Run>, control: library.Controls)
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if s.active != 0 || !s.auto_start || s.stopping { return }
+    let .Some(i) = library.front(s.runs) else { return }
+    control.reset()
+    s.store.transition(mut s.runs[i],.Running,library.Summary {})?
+    if queue.try_send(s.runs[i].clone()) is .Err(_) {
+        s.store.transition(mut s.runs[i],.Failed,library.Summary { detail: "Receiver worker unavailable" })?
+        s.auto_start = false; fail .Archive("Receiver worker unavailable")
+    }
+    s.active = s.runs[i].id; s.paused = false
+    if s.target == s.active && s.panel == .ConfirmCancel { s.panel = .Closed }
+    if s.selected == s.active || (s.selected == 0 && !s.draft.modified) {
+        let id = s.active
+        let restore_draft = s.editing && s.selected != 0
+        let panel = s.panel
+        s.select(id)?
+        if restore_draft { s.editing = true }
+        if restore_draft || panel is .Record | .Projects | .Library { s.panel = panel }
+    }
+}
+
+// The worker validates the on-disk seal. Check that this view consumed the
+// corresponding prefix exactly once, also when rejoining a running job.
+pub fn Analysis.publish(mut a: Analysis, move marks: Vec<library.Mark>, r: library.Run) needs { std.sys.Fs } fails { receiver.Error } {
+    let expected = r.summary.epochs
+    if a.file.id != r.id || a.file.phase != .Running || a.length()+marks.len() != expected ||
+        a.events.epochs != a.length() || a.levels.epochs != a.length() {
+        fail .Archive("Live timeline lost a publication")
+    }
+    let offset = 0u64; let sample = 0u64
+    if a.length() > 0 {
+        let last = a.file.marks[a.last()]
+        offset = last.offset+last.size; sample = last.sample
+    }
+    for m in marks {
+        if m.sample <= sample || m.offset != offset || m.size == 0 { fail .Archive("Out-of-order live publication") }
+        offset += m.size; sample = m.sample
+    }
+    if offset != r.summary.bytes || sample > r.summary.samples || (r.phase == .Complete && sample != r.summary.total) {
+        fail .Archive("Live timeline disagrees with receiver summary")
+    }
+    a.levels.extend(marks); a.events.extend(marks)
+    a.file.marks.append_move(move marks)
+    a.file.phase = r.phase; a.file.total = r.summary.total
+    if a.follow && a.length() > 0 { a.seek(a.last())? }
+    else if a.loss.is_some() { a.sync_loss()? }
+    if r.phase != .Running { a.follow = false }
+}
+
+pub fn Desk.notice(mut s: Desk, move change: library.Update) needs { std.sys.Fs } fails { receiver.Error } {
+    let .Some(i) = s.index(change.id) else { fail .Archive("Unknown run from receiver") }
+    if change.id != s.active { fail .Archive("Mismatched worker update") }
+    if change.state == .Running { s.runs[i].summary = change.summary.clone() } else {
+        s.store.transition(mut s.runs[i],change.state,change.summary) catch { e => { s.auto_start = false; fail e } }
+        s.active = 0; s.paused = false; s.stopping = false
+        if change.state == .Failed { s.error = change.summary.detail.clone() }
+    }
+    if s.analysis.file.id == change.id {
+        if s.analysis.file.phase != .Running { return }
+        if s.opening.wanted != 0 { s.opening.suffix.append_move(move change.marks); return }
+        if !s.opening.error.is_empty() { return }
+        s.analysis.publish(move change.marks,s.runs[i])?
+        s.extend_pairs()
+        if change.state != .Running { s.persist()? }
+    }
+}
+
+priv fn Desk.save_as(mut s: Desk, mode: library.Table, send: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>)
+    needs { ui.desktop.Host } fails { receiver.Error } {
+    if s.saving { fail .Invalid("An export is already active") }
+    let .Some(i) = s.index(s.selected) else { fail .Invalid("No selected run") }
+    if s.runs[i].phase != .Complete { fail .Invalid("Select a completed run") }
+    let ext = if mode == .Jsonl { "jsonl" } else { "csv" }
+    let filename = "GNSScope-${s.selected}-${mode.name()}.$ext"
+    let path = ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some(filename), allowed_extensions: [ext] }) catch {
+        _ => fail .Invalid("File dialog unavailable. Use --export."),
+    }
+    if path is .Some(file) { s.start_export(mode,file,send,cancel)? }
+}
+
+pub fn Desk.start_export(mut s: Desk, mode: library.Table, file: str, send: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
+    if s.saving { fail .Invalid("An export is already active") }
+    let .Some(i) = s.index(s.selected) else { fail .Invalid("No selected run") }
+    if s.runs[i].phase != .Complete { fail .Invalid("Select a completed run") }
+    cancel.store(false,.Release)
+    if send.try_send(.Data(s.runs[i].clone(),file.clone(),mode)) is .Err(_) { fail .Archive("Export queue closed") }
+    s.saving = true; s.panel = .Closed
+}
+
+pub fn dispatch(mut s: Desk, move msg: Msg, queue: std.sync.Channel<library.Run>,
+    notices: std.sync.Channel<library.Update>, control: library.Controls, tasks: std.sync.Channel<ExportRequest>,
+    done: std.sync.Channel<Receipt>, cancel: std.sync.Atomic<bool>) -> bool
+    needs { std.sys.Fs, std.sys.Clock, ui.desktop.Host } fails { receiver.Error } {
+    match move msg {
+        .Quit => {
+            if s.input.launch.is_some() { s.input.clear() }
+            if s.active != 0 || s.saving || s.draft.modified || !s.drafts.is_empty() { s.panel = .Exit; return false }
+            s.persist()?; return true
+        },
+        .ConfirmExit => { s.persist()?; return true },
+        .Pause => if s.active != 0 {
+            s.paused = !s.paused; control.pause.store(s.paused,.Release)
+        },
+        .Confirm => {
+            if s.target == s.active && s.active != 0 {
+                s.stopping = true; control.cancel.store(true,.Release)
+            } else if s.index(s.target) is .Some(i) && s.runs[i].phase == .Queued {
+                s.store.transition(mut s.runs[i],.Cancelled,library.Summary {})?
+            }
+            s.panel = .Closed
+        },
+        .Export(mode) => s.save_as(mode,tasks,cancel)?,
+        .WriteFigure => s.save_figure(tasks,cancel)?,
+        .PresetFile(action) => s.preset_dialog(action,tasks,cancel)?,
+        .ConfirmDelete(id) => s.begin_delete(id,tasks,cancel)?,
+        .BrowseRune => s.browse_rune(tasks,cancel)?,
+        .OpenRune(path) => s.open_rune(path,tasks,cancel)?,
+        .ImportRune(id) => s.import_rune(id,tasks,cancel)?,
+        .DumpRune(id,events) => s.dump_rune(id,events,tasks,cancel)?,
+        .Calculate => s.calculate(tasks,cancel)?,
+        .Publish(ext) => s.publish_report(ext,tasks,cancel)?,
+        .StopExport => if s.saving { cancel.store(true,.Release) },
+        .Pulse => {
+            while notices.try_recv() is .Ok(change) { s.notice(move change)? }
+            if done.try_recv() is .Ok(result) { s.finish_task(move result,cancel)? }
+            s.apply(.Pulse)?
+        },
+        other => s.apply(move other)?,
+    }
+    s.next_job(queue,control)?
+    false
+}
+
+pub fn Desk.finish_task(mut s: Desk, move result: Receipt, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
+    s.saving = false; s.studying = false; s.browsing = false
+    s.error = result.error.clone(); s.info = ""
+    if s.deleting != 0 {
+        let id = s.deleting; s.deleting = 0
+        s.finish_delete(id,move result,cancel.load(.Acquire))?
+        return
+    }
+    if std.mem.replace(mut s.pending,.None) is .Some(r) {
+        if cancel.load(.Acquire) || !s.error.is_empty() || result.copied.is_none() {
+            history.discard(s.store,r)?
+            if cancel.load(.Acquire) { s.error = ""; s.info = s.t("Import cancelled","已取消导入") }
+            else if s.error.is_empty() { fail .Archive("Missing import receipt") }
+            return
+        }
+        let .Some(summary) = move result.copied else { fail .Archive("Missing import receipt") }
+        history.publish(s.store,mut r,move summary)?
+        let at = 0u64
+        while at < s.runs.len() && s.runs[at].id > r.id { at += 1 }
+        let id = r.id
+        s.runs.insert(at,move r) catch { _ => fail .Archive("Cannot display the new record") }
+        s.info = s.t("Added Rune replay #$id","已导入 Rune 回放 #$id")
+        s.catalog.latest = id
+    } else if move result.preset is .Some(c) {
+        if cancel.load(.Acquire) || s.panel != .Presets || result.preset_token != s.preset_token { return }
+        if s.draft.example.is_none() { c.file = s.draft.read("file") }
+        let d = Draft.new(c); d.modified = true; d.preset = true
+        s.replace_draft(move d)
+        s.info = s.t("Preset loaded. Check the layout and sample rate.","已载入预设，请检查采样格式和采样率。")
+    } else if move result.catalog is .Some(cat) {
+        s.catalog = move cat
+    } else if result.study.is_some() {
+        if cancel.load(.Acquire) { s.info = s.t("Comparison cancelled","已取消对比"); return }
+        s.study = move result.study
+        s.info = s.t("Experiment ready on the Compare page","实验结果已更新至对比页")
+    } else if result.files is .Some(counts) && (counts.saved != 1 || counts.conflict+counts.failed+counts.cancelled > 0) {
+        let summary = s.t("Saved ${counts.saved} · existing ${counts.conflict} · failed ${counts.failed} · cancelled ${counts.cancelled}",
+            "已保存 ${counts.saved} · 重名 ${counts.conflict} · 失败 ${counts.failed} · 已取消 ${counts.cancelled}")
+        if counts.failed > 0 { s.error = summary } else { s.info = summary }
+    } else if result.error.is_empty() {
+        s.info = s.t("Saved ${result.path}","已保存 ${result.path}")
+        if !result.warning.is_empty() { s.info = s.t("Saved · V01 has no payload checksums","已保存 · V01 缺少载荷校验和") }
+    } else if result.error == "Cancelled" && cancel.load(.Acquire) {
+        s.error = ""; s.info = s.t("Operation cancelled","操作已取消")
+    }
+}

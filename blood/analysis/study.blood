@@ -1,0 +1,426 @@
+namespace analysis
+
+// The desktop and batch entry points freeze the same selection. No path to
+// a reference file or to the local recording is part of a published recipe.
+@derive(Copy, Eq, std.Json)
+pub enum Clock { Elapsed, Gps }
+
+@derive(Copy, Eq, std.Json)
+pub enum Origin { Unknown, Recorded, Synthetic }
+
+@derive(Copy, Eq, std.Json)
+pub enum LockFilter { Data, Both, Pilot }
+
+@derive(Eq, std.Json)
+pub struct Selection {
+    ids: Vec<i64> = [], base: i64 = 0, clock: Clock = .Elapsed, prn: u64 = 0,
+    start: str = "", end: str = "", locks: LockFilter = .Data,
+    origins: Vec<Origin> = [], zh: bool = false,
+}
+
+pub struct Request { selection: Selection, csv: str = "", fixed: Option<navigation.Point> = .None }
+
+@derive(Eq, std.Json)
+pub struct Recipe {
+    format: str = "GNSScope.Blood.experiment.v1", version: str = "0.8.9-blood.1",
+    selection: Selection, reference: Reference,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Window {
+    start: f64 = 0.0, end: f64 = 0.0, gps_start: Option<navigation.Time> = .None, gps_end: Option<navigation.Time> = .None,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct AxisPoint { x: f64, y: f64 }
+
+@derive(Copy, Eq, std.Json)
+pub enum Metric { Locked, Cn0, Residual, Height, Speed, Pdop, East, North, Up, Path }
+
+pub const METRICS: [Metric; 10] = [.Locked,.Cn0,.Residual,.Height,.Speed,.Pdop,.East,.North,.Up,.Path]
+
+@derive(Copy, Eq, std.Json)
+pub struct Datum {
+    sample: u64, elapsed: f64, gps: Option<navigation.Time> = .None,
+    axis: f64 = 0.0, locks: u64 = 0, cn0: Option<f64> = .None, residual: Option<f64> = .None,
+    used: u64 = 0, qualified: u64 = 0, xyz: Option<navigation.Point> = .None,
+    height: Option<f64> = .None, speed: Option<f64> = .None, pdop: Option<f64> = .None,
+    delta: Option<navigation.Point> = .None, path: Option<AxisPoint> = .None,
+    segment: u64 = 0, split: bool = false, split_pvt: bool = false,
+    cn_count: u64 = 0, residual_count: u64 = 0, pvt_due: bool = true,
+    peak: Option<f64> = .None,
+}
+
+pub fn Datum.due(d: Datum, m: Metric) -> bool { d.pvt_due || m is .Locked | .Cn0 }
+
+pub fn Datum.point(d: Datum, m: Metric) -> Option<AxisPoint> {
+    if m == .Path { return d.path }
+    let value: Option<f64> = match m {
+        .Locked => .Some(d.locks.to_f64()), .Cn0 => d.cn0, .Residual => d.residual,
+        .Height => d.height, .Speed => d.speed, .Pdop => d.pdop,
+        .East | .North | .Up => if d.delta is .Some(v) { .Some(if m == .East { v.x } else if m == .North { v.y } else { v.z }) } else { .None },
+        .Path => .None,
+    }
+    if value is .Some(y) { .Some(AxisPoint { x: d.axis, y }) } else { .None }
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Stats {
+    scans: Option<u64> = .None, detections: Option<u64> = .None, peak_ratio: Option<f64> = .None,
+    mean_locked: Option<f64> = .None, mean_cn0_dbhz: Option<f64> = .None, residual_rms_m: Option<f64> = .None,
+    fixes: u64 = 0, availability_percent: Option<f64> = .None, mean_height_m: Option<f64> = .None,
+    mean_speed_mps: Option<f64> = .None, mean_pdop: Option<f64> = .None,
+    east_rms_m: Option<f64> = .None, north_rms_m: Option<f64> = .None, up_rms_m: Option<f64> = .None,
+    position_rms_m: Option<f64> = .None, residual_count: u64 = 0, cn_count: u64 = 0,
+}
+
+@derive(Eq, std.Json)
+pub struct Identity {
+    id: i64, started_ns: i64, settings: receiver.Config, samples: u64, records_sha256: str,
+    declared_origin: Origin = .Unknown, research_only: bool = false,
+}
+
+@derive(Eq, std.Json)
+pub struct Rune { id: i64, version: u64, simulated: bool, pvt_epochs: u64 = 0 }
+
+@derive(Eq, std.Json)
+pub struct Summary {
+    run: Identity, stats: Stats = Stats {}, publications: u64 = 0, matched: u64 = 0,
+    timed_fixes: u64 = 0, total_fixes: u64 = 0, prns: Vec<u64> = [],
+    rune: Option<Rune> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Results {
+    window: Window, origin: Option<navigation.Point> = .None, rows: Vec<Summary> = [],
+    paired: bool = true, independent: bool = false,
+}
+
+@derive(Eq, std.Json)
+pub struct Report { recipe: Recipe, results: Results, series: Vec<Vec<Datum>> = [] }
+
+// Distinguish unknown measurements from measured zeros. The RMS of all
+// residuals is weighted by the number used at each epoch.
+@derive(Copy)
+pub struct Moment { sum: f64 = 0.0, squares: f64 = 0.0, n: u64 = 0 }
+
+pub fn Moment.add(mut m: Moment, value: f64, count: u64 = 1) {
+    if !value.is_finite() { return }
+    m.sum += value*count.to_f64(); m.squares += value*value*count.to_f64(); m.n += count
+}
+
+pub fn Moment.mean(m: Moment) -> Option<f64> { if m.n > 0 { .Some(m.sum/m.n.to_f64()) } else { .None } }
+pub fn Moment.rms(m: Moment) -> Option<f64> { if m.n > 0 { .Some((m.squares/m.n.to_f64()).sqrt()) } else { .None } }
+
+priv struct Series { summary: Summary, data: Vec<Datum> = [] }
+
+pub fn locked(row: receiver.Row, filter: LockFilter) -> bool {
+    if row.data.key.part != .Cm || filter == .Data { return row.state() == .Locked }
+    let .Some(pilot) = row.pilot else { return false }
+    pilot.state == .Locked && (filter == .Pilot || row.data.state == .Locked)
+}
+
+pub fn strength(r: receiver.Row, filter: LockFilter) -> Option<f64> {
+    if !locked(r,filter) { return .None }
+    let read = r.reading()
+    if r.data.key.part == .Cm && filter == .Pilot && r.pilot is .Some(p) { read = p.reading }
+    if read is .Some(q) && q.fields().cn0 { return .Some(q.cn0) }
+    .None
+}
+
+pub fn datum(e: receiver.Epoch, rate: f64, pref: Selection) -> Datum {
+    let d = Datum { sample: e.sample, elapsed: e.sample.to_f64()/rate, gps: e.gps, qualified: e.ranges, pvt_due: e.pvt_due ?? true }
+    let cn = Moment {}
+    let res = Moment {}
+    for r in e.rows {
+        if pref.prn > 0 && r.prn != pref.prn { continue }
+        if r.data.key.part == .Cm && pref.locks != .Data && !locked(r,pref.locks) { continue }
+        if r.recorded is .Some(x) && x.ratio is .Some(peak) { d.peak = .Some(peak.max(d.peak ?? peak)) }
+        if locked(r,pref.locks) {
+            d.locks += 1
+            if strength(r,pref.locks) is .Some(value) { cn.add(value) }
+            if pref.prn != 0 { d.segment = r.data.segment }
+        }
+        if r.used && r.residual is .Some(x) { res.add(x) }
+    }
+    d.cn_count = cn.n; d.cn0 = cn.mean(); d.residual_count = res.n
+    d.residual = if pref.prn == 0 { res.rms() } else { res.mean() }
+    if e.candidates.choice() is .Some(fix) {
+        d.xyz = .Some(fix.ecef); d.height = .Some(fix.llh.height); d.used = fix.count
+        if fix.fields().pdop { d.pdop = .Some(fix.dop.pdop) }
+        d.speed = fix.speed()
+    }
+    d
+}
+
+pub fn basename(path: str) -> str {
+    if path.is_empty() { return "" }
+    std.path.file_name_in(std.path.host_flavor(),path.replace("\\","/")) ?? ""
+}
+
+pub fn source_summary(run: library.Run, origin: Origin) -> Summary fails { receiver.Error } {
+    if run.summary.empty_cm() { fail .Invalid("No CM tracking epochs in run #${run.id}") }
+    let config = run.config.clone()
+    config.file = basename(run.config.file); config.nav_file = basename(run.config.nav_file)
+    let identity = Identity { id: run.id, started_ns: run.started, settings: move config, samples: run.summary.total,
+        records_sha256: "", declared_origin: origin, research_only: run.config.policy != .Strict }
+    let s = Summary { run: move identity }
+    if run.summary.history is .Some(h) {
+        s.rune = .Some(Rune { id: h.id, version: h.version, simulated: h.simulated })
+    }
+    if run.simulated() {
+        if origin == .Recorded { fail .Invalid("A simulated run cannot be labeled as a recording") }
+        s.run.declared_origin = .Synthetic
+    }
+    move s
+}
+
+priv fn read_series(store: library.Store, run: library.Run, pref: Selection, origin: Origin, limits: Option<Window>, cancel: std.sync.Atomic<bool>) -> Series
+    needs { std.sys.Fs } fails { receiver.Error } {
+    let s = Series { summary: source_summary(run,origin)? }
+    let rate = run.config.rate.to_f64()
+    let seen: [bool; 64] = [false; 64]
+    let digest = store.visit_checked(run,cancel) { e =>
+        for r in e.rows {
+            if r.prn == 0 || r.prn > run.config.family.limit() { fail .Archive("Invalid PRN in #${run.id}") }
+            seen[r.prn] = true
+        }
+        if limits is .Some(w) {
+            for peak in e.peaks {
+                let time = peak.sample.to_f64()/rate
+                if time >= w.start && time <= w.end && (pref.prn == 0 || peak.key.prn == pref.prn) {
+                    s.summary.stats.scans = .Some((s.summary.stats.scans ?? 0)+(peak.scans ?? 1))
+                    s.summary.stats.detections = .Some((s.summary.stats.detections ?? 0)+(if peak.detected { 1u64 } else { 0u64 }))
+                    s.summary.stats.peak_ratio = .Some((s.summary.stats.peak_ratio ?? peak.ratio).max(peak.ratio))
+                }
+            }
+        }
+        if e.candidates.choice().is_some() {
+            s.summary.total_fixes += 1
+            if e.gps.is_some() { s.summary.timed_fixes += 1 }
+        }
+        let time = e.sample.to_f64()/rate
+        if limits.is_none() || (limits is .Some(w) && time >= w.start && time <= w.end) { s.data.push(datum(e,rate,pref)) }
+    }?
+    for i in 1..64u64 { if seen[i] { s.summary.prns.push(i) } }
+    s.summary.run.records_sha256 = hex_digest(digest)
+    move s
+}
+
+priv fn seconds(raw: str, fallback: f64) -> f64 fails { receiver.Error } {
+    if raw.trim().is_empty() { return fallback }
+    let x = std.num.parse_f64(raw.trim()) ?? -1.0
+    if x < 0.0 || !x.is_finite() { fail .Invalid("Use non-negative elapsed seconds") }
+    x
+}
+
+priv fn gps_bound(raw: str) -> Option<navigation.Time> fails { receiver.Error } {
+    if raw.trim().is_empty() { return .None }
+    if (try std.text.split_once(raw,":")) is .Ok(parts) && parse_time(parts.before,parts.after) is .Some(t) { return .Some(t) }
+    fail .Invalid("Enter GPS time as week:seconds")
+}
+
+priv fn gps_overlap(series: [Series], pref: Selection, cancel: std.sync.Atomic<bool>) -> Window fails { receiver.Error } {
+    let lower = gps_bound(pref.start)?
+    let upper = gps_bound(pref.end)?
+    for s in series {
+        let first: Option<navigation.Time> = .None
+        let last: Option<navigation.Time> = .None
+        for d in s.data {
+            if cancel.load(.Acquire) { fail .Cancelled }
+            let .Some(t) = d.gps else { continue }
+            if last is .Some(prev) && t.since(prev) <= 0.0 { fail .Invalid("GPS time is not increasing in #${s.summary.run.id}") }
+            if first.is_none() { first = .Some(t) }
+            last = .Some(t)
+        }
+        let .Some(a) = first else { fail .Invalid("No resolved GPS time in #${s.summary.run.id}") }
+        let b = last ?? a
+        if lower.is_none() || a.since(lower ?? a) > 0.0 { lower = .Some(a) }
+        if upper.is_none() || b.since(upper ?? b) < 0.0 { upper = .Some(b) }
+    }
+    let .Some(a) = lower else { fail .Invalid("No start time") }
+    let .Some(b) = upper else { fail .Invalid("No end time") }
+    if b.since(a) < 0.0 { fail .Invalid("No overlapping GPS times") }
+    Window { start: 0.0, end: b.since(a), gps_start: .Some(a), gps_end: .Some(b) }
+}
+
+pub fn Window.time(w: Window, d: Datum) -> Option<f64> {
+    if w.gps_start is .Some(a) {
+        let .Some(g) = d.gps else { return .None }
+        if g.since(a) < 0.0 || g.since(w.gps_end ?? a) > 0.0 { return .None }
+        return .Some(g.since(a))
+    }
+    if d.elapsed < w.start || d.elapsed > w.end { .None } else { .Some(d.elapsed) }
+}
+
+@derive(Copy)
+priv struct Match { time: f64, gps: Option<navigation.Time>, xyz: navigation.Point }
+
+priv fn difference(d: Datum, m: Match, clock: Clock) -> f64 {
+    if clock == .Gps && d.gps is .Some(g) && m.gps is .Some(b) { return g.since(b) }
+    d.axis-m.time
+}
+
+priv fn pair(base: [Match], d: Datum, clock: Clock) -> Option<navigation.Point> {
+    let lo = 0u64
+    let hi = base.len()
+    while lo < hi {
+        let j = (lo+hi)/2
+        if difference(d,base[j],clock) > 0.0 { lo = j+1 } else { hi = j }
+    }
+    let chosen: Option<navigation.Point> = .None
+    let tolerance = if clock == .Gps { 0.001f64 } else { 1e-9f64 }
+    for i in (std.num.max(1u64,lo)-1)..std.num.min(base.len(),lo+1) {
+        let dt = difference(d,base[i],clock).abs()
+        if dt <= tolerance && (chosen.is_none() || dt < tolerance) { tolerance = dt; chosen = .Some(base[i].xyz) }
+    }
+    chosen
+}
+
+pub fn Selection.find(p: Selection, id: i64) -> Option<u64> {
+    for i in 0..p.ids.len() { if p.ids[i] == id { return .Some(i) } }
+    .None
+}
+
+pub fn Selection.validate(p: Selection, independent: bool) fails { receiver.Error } {
+    if p.ids.is_empty() || p.ids.len() > 8 || (p.ids.len() == 1 && !independent) {
+        fail .Invalid("Choose two to eight completed runs or provide independent truth")
+    }
+    if p.prn > 63 { fail .Invalid("PRN must be in the range 1–63") }
+    if !p.origins.is_empty() && p.origins.len() != p.ids.len() { fail .Invalid("Specify an origin for each run") }
+    for i in 0..p.ids.len() {
+        if p.ids[i] <= 0 || p.find(p.ids[i]) != .Some(i) { fail .Invalid("Check for invalid or duplicate run IDs") }
+    }
+    if p.base != 0 && p.find(p.base).is_none() { fail .Invalid("Baseline must be in the selection") }
+}
+
+priv fn reduce(mut s: Series, window: Window, origin: Option<navigation.Point>, truth: Truth, base: [Match],
+    pref: Selection, independent: bool, paired: bool, cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
+    let stats = s.summary.stats
+    let m: [Moment; 10] = [Moment {}; 10]
+    let interval = s.summary.run.settings.interval_ms.to_f64()*0.001
+    let last: Option<f64> = .None
+    let last_pvt: Option<f64> = .None
+    let gap = false
+    let n = 0u64
+    let attempts = 0u64
+    for j in 0..s.data.len() {
+        if (j&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
+        let d = s.data[j]
+        if pref.clock == .Gps && !d.pvt_due { continue }
+        let .Some(time) = window.time(d) else { gap = true; continue }
+        d.axis = time
+        d.split = gap || last.is_none() || time <= (last ?? time) || time-(last ?? time) > 1.5*interval
+        gap = false; last = .Some(time)
+        if d.pvt_due {
+            if s.summary.rune.is_some() && last_pvt is .Some(t) { d.split_pvt = time-t > 1.6*interval }
+            attempts += 1; last_pvt = .Some(time)
+        }
+        if d.peak is .Some(peak) { stats.peak_ratio = .Some((stats.peak_ratio ?? peak).max(peak)) }
+        m[0].add(d.locks.to_f64())
+        if d.cn0 is .Some(v) { m[1].add(v,d.cn_count) }
+        if d.residual is .Some(v) { m[2].add(v,d.residual_count) }
+        if d.height is .Some(v) { m[3].add(v) }
+        if d.speed is .Some(v) { m[4].add(v) }
+        if d.pdop is .Some(v) { m[5].add(v) }
+        if d.xyz is .Some(p) {
+            stats.fixes += 1
+            if origin is .Some(o) {
+                let disp = o.geodetic().enu(p.sub(o))
+                d.path = .Some(AxisPoint { x: disp.x, y: disp.y })
+            }
+            let reference: Option<navigation.Point> = if independent { truth.at(d.gps) } else if paired { pair(base,d,pref.clock) } else { .None }
+            if reference is .Some(q) {
+                let delta = q.geodetic().enu(p.sub(q))
+                d.delta = .Some(delta)
+                m[6].add(delta.x); m[7].add(delta.y); m[8].add(delta.z); m[9].add(delta.norm())
+            }
+        }
+        s.data[n] = d; n += 1
+    }
+    s.data.truncate(n)
+    stats.mean_locked = m[0].mean(); stats.mean_cn0_dbhz = m[1].mean(); stats.residual_rms_m = m[2].rms()
+    if attempts > 0 { stats.availability_percent = .Some(100.0*stats.fixes.to_f64()/attempts.to_f64()) }
+    stats.mean_height_m = m[3].mean(); stats.mean_speed_mps = m[4].mean(); stats.mean_pdop = m[5].mean()
+    stats.east_rms_m = m[6].rms(); stats.north_rms_m = m[7].rms(); stats.up_rms_m = m[8].rms()
+    stats.position_rms_m = m[9].rms(); stats.residual_count = m[2].n; stats.cn_count = m[1].n
+    s.summary.publications = n; s.summary.matched = m[9].n; s.summary.stats = stats
+    if s.summary.rune is .Some(r) { s.summary.rune = .Some(Rune { id: r.id, version: r.version, simulated: r.simulated, pvt_epochs: attempts }) }
+}
+
+pub fn build(store: library.Store, runs: [library.Run], request: Request, cancel: std.sync.Atomic<bool>) -> Report
+    needs { std.sys.Fs } fails { receiver.Error } {
+    let pref = request.selection.clone()
+    let independent = !request.csv.is_empty() || request.fixed.is_some()
+    pref.validate(independent)?
+    if pref.base == 0 { pref.base = pref.ids[0] }
+    let truth = read_truth(request.csv,request.fixed,cancel)?
+    let series: Vec<Series> = []
+    let paired = !independent
+    let limits: Option<Window> = .None
+    if pref.clock == .Elapsed {
+        let start = seconds(pref.start,0.0)?; let end = seconds(pref.end,std.f64.INFINITY)?
+        for run in runs {
+            if pref.find(run.id).is_some() { end = end.min(run.summary.total.to_f64()/run.config.rate.to_f64()) }
+        }
+        if end < start { fail .Invalid("No shared interval") }
+        limits = .Some(Window { start, end })
+    }
+    for i in 0..pref.ids.len() {
+        let id = pref.ids[i]
+        let found = false
+        for r in runs {
+            if r.id != id { continue }
+            if r.phase != .Complete { fail .Invalid("Run #$id has not completed") }
+            if r.config.family == .L5 {
+                if pref.clock != .Elapsed || !truth.track.is_empty() { fail .Invalid("L5 comparisons use file elapsed time and support static truth only") }
+                paired = false
+            }
+            let source: Origin = if pref.origins.is_empty() { .Unknown } else { pref.origins[i] }
+            series.push(read_series(store,r,pref,source,limits,cancel)?)
+            found = true; break
+        }
+        if !found { fail .Invalid("Unknown run #$id") }
+    }
+    let window = if limits is .Some(w) { w } else { gps_overlap(series,pref,cancel)? }
+    let baseline = pref.find(pref.base) ?? 0
+    let base: Vec<Match> = []
+    let origin: Option<navigation.Point> = .None
+    for d in series[baseline].data {
+        if cancel.load(.Acquire) { fail .Cancelled }
+        if window.time(d) is .Some(t) && d.xyz is .Some(p) {
+            if origin.is_none() { origin = .Some(p) }
+            if paired { base.push(Match { time: t, gps: d.gps, xyz: p }) }
+        }
+    }
+    if origin.is_none() {
+        for s in series {
+            for d in s.data {
+                if cancel.load(.Acquire) { fail .Cancelled }
+                if d.xyz.is_some() && window.time(d).is_some() { origin = d.xyz; break }
+            }
+            if origin.is_some() { break }
+        }
+    }
+    let report = Report { recipe: Recipe { selection: pref.clone(), reference: truth.source.clone() },
+        results: Results { window, origin, paired, independent } }
+    for s in mut series {
+        reduce(mut s,window,origin,truth,base,pref,independent,paired,cancel)?
+        report.results.rows.push(s.summary.clone())
+        report.series.push(std.mem.take(mut s.data))
+    }
+    move report
+}
+
+test "comparisons pair nearest solutions without interpolation or collapsing SOW precision" {
+    let g = navigation.Time { week: 2435, tow: 0.00002 }
+    let p = navigation.Point { x: 6378137.0 }
+    let rows = [Match { time: 1.0, gps: .Some(g), xyz: p }]
+    let d = Datum { sample: 10, elapsed: 1.0, axis: 1.0, gps: .Some(g.add(-0.0001)) }
+    assert pair(rows,d,.Gps) == .Some(p) && pair(rows,d,.Elapsed) == .Some(p)
+    d.gps = .Some(g.add(0.0011)); d.axis += 2e-9
+    assert pair(rows,d,.Gps).is_none() && pair(rows,d,.Elapsed).is_none()
+    assert (try Selection { ids: [3,3] }.validate(false)) is .Err(_)
+    assert (try Selection { ids: [4] }.validate(false)) is .Err(_)
+    assert (try Selection { ids: [4] }.validate(true)) is .Ok(_)
+}

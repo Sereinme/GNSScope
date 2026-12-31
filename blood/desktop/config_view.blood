@@ -1,0 +1,217 @@
+namespace gnsscope
+
+pub fn signal(f: radio.Family) -> str {
+    match f { .L1Ca => "L1 C/A", .L1C => "L1C", .L2C => "L2C", .L5 => "L5", .B1I => "B1I" }
+}
+
+pub fn short_signal(c: receiver.Config) -> str { if c.preview { "L2CM" } else { signal(c.family) } }
+
+pub fn example_name(source: receiver.Example, zh: bool) -> str {
+    match source {
+        .Demo => tr(zh,"Eight-satellite demo","八星定位演示"),
+        .Reference => tr(zh,"Reference signal","单星参考信号"),
+        .Zero => tr(zh,"Zero input","零输入"),
+    }
+}
+
+pub fn examples_view(mut v: ui.View<Msg>, k: Ink) {
+    for source in [receiver.Example.Demo,.Reference,.Zero] {
+        let title = example_name(source,k.zh)
+        let hint = match source {
+            .Demo => k.t("12 s · Warm start, G16 loss and reacquisition, three position solutions.","12 秒 · 热启动、G16 失锁与重捕、三种定位候选解。"),
+            .Reference => k.t("One C/A code, 2,500 Hz Doppler, a 640 kHz tone and noise.","单颗卫星的 C/A 码、2,500 Hz 多普勒、640 kHz 干扰和噪声。"),
+            .Zero => k.t("Check the noise floor and false detections on a silent input.","检查全零采样下的功率下限与误捕获。"),
+        }
+        let action = if source == .Demo { k.t("Save demo","保存演示") } else { k.t("Configure","配置") }
+        v.col(title,ui.Box { gap: 5.0 }) { mut v =>
+            v.row("title",ui.Box { h: fixed(34.0), align: .Center }) { mut v =>
+                cell(mut v,"title",title,.Fill,k.text,14.0,ui.FACE_SEMIBOLD)
+                if source == .Demo { button(mut v,k,"preview",k.t("Preview","预览"),.Preview,.Primary,fixed(84.0),30.0) }
+                button(mut v,k,"start",action,.Example(source),.Normal,fixed(100.0),30.0)
+            }
+            label(mut v,hint,k.muted,12.0)
+            if source == .Demo { label(mut v,k.t("Preview leaves the library unchanged.","预览不会写入任务库。"),k.accent,11.5) }
+        }
+        line(mut v,k,"example-$source")
+    }
+    label(mut v,k.t("All examples are simulated. The demo uses scripted lock transitions.","所有示例均为仿真数据。演示中的锁定与失锁时间由场景设定。"),k.amber,12.0)
+}
+
+pub fn section_name(k: Ink, choice: Section) -> str {
+    match choice {
+        .Input => k.t("Input","输入"), .Search => k.t("Acquisition","捕获"), .Tracking => k.t("Tracking","跟踪"),
+        .Position => k.t("Position","定位"), .Diagnostics => k.t("Diagnostics","诊断"),
+    }
+}
+
+pub fn section_bar(mut v: ui.View<Msg>, k: Ink, selected: Section) {
+    v.row("sections",ui.Box { h: fixed(32.0), gap: 2.0, align: .Center }) { mut v =>
+        for section in [Section.Input,.Search,.Tracking,.Position,.Diagnostics] {
+            let label = section_name(k,section)
+            choice(mut v,k,label,label,.Section(section),section == selected)
+        }
+    }
+}
+
+pub fn signals(mut v: ui.View<Msg>, k: Ink, selected: radio.Family, info: receiver.Recording) {
+    v.row("signals",ui.Box { h: fixed(32.0), gap: 3.0, align: .Center }) { mut v =>
+        for f in SIGNALS {
+            let t = signal(f)
+            if !info.allows(f) { cell(mut v,t,t,.Fill,k.faint,12.0,ui.FACE_MEDIUM,.Center); continue }
+            choice(mut v,k,t,t,.Family(f),f == selected,.Fill,30.0,12.0,.Normal)
+        }
+    }
+}
+
+priv fn switches(mut v: ui.View<Msg>, k: Ink, field: Field, items: [str]) {
+    v.row("choice",ui.Box { h: fixed(32.0), gap: 3.0, align: .Center }) { mut v =>
+        for name in items {
+            let t = match name {
+                "Strict" => k.t("Strict","严格"), "Research" => k.t("Research","研究"),
+                "L1Reference" => k.t("L1 reference","L1 参考"), _ => name.clone(),
+            }
+            choice(mut v,k,name,t,.Set(field.id.clone(),name.clone()),name == field.value,.Fill,28.0,11.5,.Normal)
+        }
+    }
+}
+
+pub fn Draft.field_title(d: Draft, k: Ink, field: Field) -> str {
+    if d.family == .L2C {
+        if field.kind == .Prns && d.read("preview") == "true" { return k.t("Single PRN · 1–32","单颗卫星编号 · 1–32") }
+        if field.id == "min_lock" { return k.t("Minimum squared coherence","最低相干度平方") }
+    }
+    k.t(field.en,field.zh)
+}
+
+priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, d: Draft) {
+    let title = d.field_title(k,field)
+    let full = field.kind is .Path | .Signal | .Policy | .Format || width < 540.0 || field.id == "recording_date"
+    let row_style = ui.Box { h: fixed(36.0), gap: 10.0, align: .Center }
+    if field.kind == .Switch {
+        v.row(field.id,row_style) { mut v =>
+            cell(mut v,"title",title,.Fill,k.muted,13.0)
+            let on = field.value == "true"
+            let text = if on { k.t("On","开启") } else { k.t("Off","关闭") }
+            button(mut v,k,"switch",text,.Set(field.id.clone(),if on { "false" } else { "true" }),if on { .Selected } else { .Normal },fixed(76.0),26.0)
+            v.describe_switch(on)
+        }
+        return
+    }
+    v.col(field.id,ui.Box { gap: 3.0 }) { mut v =>
+        if full { label(mut v,title,k.muted,12.0,ui.FACE_MEDIUM) }
+        v.row("editor",row_style) { mut v =>
+            if !full { cell(mut v,"title",title,fixed((width*0.43).min(260.0)),k.muted,13.0) }
+            match field.kind {
+                .Signal => signals(mut v,k,d.family,d.recording ?? receiver.Recording {}),
+                .Format => switches(mut v,k,field,["IQ8","IQ16","Real8","Real16","LS4"]),
+                .Policy => switches(mut v,k,field,["Strict","L1Reference","Research"]),
+                _ => {
+                    let spec = field_style(mut v,k)
+                    v.field("input",title,field.value,spec) { move value => .Set(field.id.clone(),move value) }
+                    if field.id == "recording_date" {
+                        let id = v.scope_id().child("calendar")
+                        button(mut v,k,"calendar",k.t("Calendar…","选择日期…"),.Calendar(.Open(id)),.Normal,fixed(96.0),30.0)
+                    }
+                    if field.kind == .Path {
+                        if field.id == "file" { button(mut v,k,"paste",k.t("Paste file","粘贴文件"),.PasteFiles,.Normal,fixed(78.0),30.0) }
+                        button(mut v,k,"choose",k.t("Browse…","浏览…"),.Pick(field.id.clone()),.Normal,fixed(86.0),30.0)
+                    }
+                },
+            }
+        }
+        if field.kind == .Policy && field.value != "Strict" {
+            label(mut v,k.t("Offline research only · MT10 flags remain unchanged","仅限离线研究 · 保留 MT10 原始健康位"),k.amber,12.0)
+        }
+    }
+}
+
+pub fn week_view(mut v: ui.View<Msg>, k: Ink, d: Draft, edit: bool) {
+    if d.family != .L1Ca || d.example.is_some() { return }
+    let choices = [k.t("Auto","自动"),k.t("Recording date","录制日期"),k.t("GPS week","GPS 周号")]
+    let modes = [WeekMode.Auto,.Date,.Manual]
+    if edit {
+        label(mut v,k.t("Resolve 10-bit GPS week","解析 10 位 GPS 周号"),k.muted,12.0,ui.FACE_MEDIUM)
+        v.row("week-mode",ui.Box { h: fixed(30.0), gap: 4.0 }) { mut v =>
+            for j in 0..3u64 {
+                choice(mut v,k,choices[j],choices[j],.Week(modes[j]),d.mode == modes[j],.Fill,28.0,12.0,.Normal)
+            }
+        }
+    } else {
+        for j in 0..3u64 { if d.mode == modes[j] { pair(mut v,k,k.t("Week source","周号来源"),choices[j]) } }
+    }
+    if d.mode == .Auto {
+        if d.detected is .Some(stamp) {
+            if stamp.gps is .Some(gps) {
+                let name = if stamp.origin == .Lock { "UTC_LOCK_TIME" } else { "UTC" }
+                label(mut v,"$name  ·  ${gps.utc()}",k.muted,11.5)
+                pair(mut v,k,k.t("Reference week","参考周"),"${gps.week}")
+            } else { label(mut v,k.t("Invalid or conflicting INI time","INI 时间无效或存在冲突"),k.amber,12.0) }
+        } else if edit {
+            label(mut v,k.t("No INI UTC. A unique RINEX file can date matching orbits.","INI 无 UTC。可用同目录唯一 RINEX 核对同一组星历的周号。"),k.faint,11.5)
+        }
+    } else if d.mode == .Date && navigation.from_date(d.read("recording_date").trim()) is .Some(t) {
+        pair(mut v,k,k.t("Reference week","参考周"),"${t.week}")
+    }
+}
+
+pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
+    let d = s.draft
+    let w = (width-48.0).min(760.0)
+    v.col("draft",ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(20.0,12.0), gap: 12.0 }) { mut v =>
+        v.row("heading",ui.Box { w: fixed(w), h: fixed(42.0), gap: 6.0, align: .Center }) { mut v =>
+            label(mut v,k.t("New analysis","新建分析"),k.text,21.0,ui.FACE_SEMIBOLD)
+            v.describe_heading()
+            v.space()
+            button(mut v,k,"examples",k.t("Examples","示例"),.Show(.Examples),.Normal)
+            button(mut v,k,"presets",k.t("Presets","预设"),.Show(.Presets),.Normal)
+            button(mut v,k,"reset",k.t("Reset","重置参数"),.Reset)
+            if d.modified { button(mut v,k,"clear",k.t("Clear","清空"),.Show(.ClearDraft)) }
+        }
+        let panel = box_style(mut v,k.panel,k.line,10.0)
+        v.col("settings",ui.Box { w: fixed(w), h: .Fill, style: panel, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
+            section_bar(mut v,k,d.section)
+            line(mut v,k,"rule")
+            v.scroll("group-${library.name(d.family)}-${section_name(k,d.section)}",ui.Box { h: .Fill, gap: 9.0, pad: ui.Insets.xy(6.0,6.0) }) { mut v =>
+                if d.example is .Some(example) {
+                    v.row("simulation",ui.Box { align: .Center, h: fixed(32.0), gap: 6.0 }) { mut v =>
+                        cell(mut v,"kind","${example_name(example,k.zh)}   ·   ${k.t("Simulated","仿真")}   ·   L1 C/A",.Fill,k.amber,12.0,ui.FACE_MEDIUM)
+                        button(mut v,k,"file",k.t("Use recording","使用录制文件"),.New,.Normal)
+                    }
+                }
+                if d.section == .Position {
+                    if d.family == .L2C && d.read("preview") == "true" {
+                        label(mut v,k.t("CM diagnostics track one satellite. Turn off CM diagnostic mode to configure positioning.","CM 诊断只跟踪一颗卫星。请在输入页关闭“仅 CM 诊断”后配置定位参数。"),k.muted,12.0)
+                        return
+                    }
+                    week_view(mut v,k,d,true)
+                }
+                for field in d.fields {
+                    if field.section != d.section || !d.visible(field) { continue }
+                    if d.example == .Some(.Demo) && !(field.id is "parallel" | "parallel_tracking" | "chunk_ms" | "spectrum" | "grid_width" | "profile") {
+                        pair(mut v,k,k.t(field.en,field.zh),field.value)
+                    } else { edit_field(mut v,k,field,w-40.0,d) }
+                }
+            }
+        }
+        v.row("submit",ui.Box { w: fixed(w), h: fixed(50.0), gap: 10.0, align: .Center }) { mut v =>
+            let rate = std.num.parse_f64(d.read("rate")) ?? 0.0
+            if s.input.request.is_some() {
+                cell(mut v,"pending",k.t("Checking the recording…","正在检查录制文件…"),.Fill,k.accent,13.0)
+            } else if d.read("file").is_empty() {
+                let hint = if std.os.target() is .MacOs { k.t("Drop a recording or press ⌘O","拖入录制文件或按 ⌘O 选择") }
+                    else if std.os.target() is .Windows { k.t("Drop a recording or press Ctrl+O","拖入录制文件或按 Ctrl+O 选择") }
+                    else { k.t("Choose a recording with Ctrl+O","按 Ctrl+O 选择录制文件") }
+                cell(mut v,"details",hint,.Fill,k.muted,13.0)
+            } else if !d.warning.is_empty() || rate <= 0.0 {
+                cell(mut v,"warning",d.warning,.Fill,k.amber,12.0)
+            } else {
+                let time = fmt(d.samples.to_f64()/rate,3)
+                let signal = if d.family == .L2C && d.read("preview") == "true" { "GPS-L2CM" } else { d.family.id() }
+                cell(mut v,"summary","$signal    ·    ${fmt(rate/1e6,3)} Msps    ·    $time s",.Fill,k.accent,13.0)
+            }
+            let title = if s.active != 0 { k.t("Add to queue","加入队列") } else { k.t("Start analysis","开始分析") }
+            if s.input.request.is_some() { cell(mut v,"submit",title,fixed(138.0),k.faint,13.0,ui.FACE_MEDIUM,.Center) }
+            else { button(mut v,k,"submit",title,.Submit,.Primary,fixed(138.0),36.0,13.0) }
+        }
+    }
+}

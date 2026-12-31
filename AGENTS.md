@@ -1,10 +1,28 @@
 # GNSScope
 
-GNSScope is an offline Rust software receiver and Rune desktop workbench. Each run processes one GPS signal family (L1 C/A, L1C, L2C or L5) or BeiDou B1I. The workbench reads recorded samples, including supported single-channel LabSat 4 `.LS4` files with a matching INI. Live SDR input and joint positioning remain outside the implemented scope.
+GNSScope is an offline software receiver and desktop workbench. Each run processes one GPS signal family (L1 C/A, L1C, L2C or L5) or BeiDou B1I. The workbench reads recorded samples, including supported single-channel LabSat 4 `.LS4` files with a matching INI. Live SDR input and joint positioning remain outside the implemented scope.
+
+## Blood development branch
+
+`rewrite/blood` builds its receiver and desktop from [eight Blood packages](blood/workspace.blood). See [ADR-0007](docs/adr/0007-blood-workbench.md) for the sampling, worker and replay boundaries, the [build guide](blood/README.md) for platform dependencies and the [validation guide](docs/blood/validation.md) for public and recording-based checks. `blood/desktop/main.blood` starts both the CLI and the native workbench. The Rust and Rune workspace below supplies the regression reference and stable release.
+
+```sh
+mkdir -p target
+cd blood
+blood pkg fetch
+blood check --frozen --all-errors
+blood test --release --engine native --all-errors --frozen
+blood build gnsscope.main --release --opt 3 --frozen --all-errors -o ../target/gnsscope-blood
+cd ..
+python3 -B scripts/blood_examples_qa.py --binary target/gnsscope-blood
+python3 -B scripts/blood_qa.py --binary target/gnsscope-blood --plan all
+```
+
+Use `--ui DB` or `GNSSCOPE_BLOOD_LIBRARY` for a fresh Blood test library. Every completed run needs its adjacent `.run-<id>` folder. Import closed Rune copies read-only. Signal changes use the same recording and determinism gates as the reference, with `scripts/blood_qa.py --determinism all` for Blood. Regenerate the Blood CNAV-2 tables with `scripts/gen_cnav2_ldpc.py --blood` and the pinned source file.
 
 ## Project
 
-- **Workspace:** `gnsscope` (Rust 2024, Rune) is the only desktop binary and the default Cargo member. The two library crates are `gnss-core` and `gnss-data`.
+- **Cargo workspace:** `gnsscope` (Rust 2024, Rune) is the default Cargo member. The two library crates are `gnss-core` and `gnss-data`.
 - **Entry point:** `crates/gnsscope/src/main.rs`. Use the root lockfile. Desktop releases target `gnsscope` on every platform.
 - **Reference implementation:** GNSS-SDR under `reference/gnss-sdr/` when present.
 - **Current status:** [GitHub Issues](https://github.com/Sereinme/GNSScope/issues) tracks priorities, ownership and completion. See the [roadmap](docs/roadmap.md), [QA guide](docs/qa.md) and [0.8.9 validation](docs/validation/0.8.9/README.md). The receiver readiness audit records an earlier baseline.

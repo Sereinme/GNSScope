@@ -1,0 +1,72 @@
+namespace paper
+
+// Immutable vector outlines for the vocabulary of the axes and legends.
+// User-provided paths and notes belong in metadata, outside the glyph set.
+@derive(Copy)
+priv struct Point { x: f64 = 0.0, y: f64 = 0.0 }
+
+@derive(Copy)
+priv struct Op { tag: u8, end: Point = Point {}, control: Point = Point {} }
+priv struct Glyph { scalar: u32, advance: f64, ops: Vec<Op> = [] }
+priv struct Font { glyphs: Vec<Glyph> = [] }
+
+priv fn word(bytes: [u8], mut i: u64) -> u64 {
+    let n = bytes[i].to_u64()+256*bytes[i+1].to_u64()
+    i += 2
+    n
+}
+
+priv fn xy(bytes: [u8], mut i: u64) -> Point {
+    let x = word(bytes,mut i).to_f64()*0.25-1024.0
+    Point { x, y: word(bytes,mut i).to_f64()*0.25-1024.0 }
+}
+
+priv fn load_font() -> Font fails { receiver.Error } {
+    let payload = std.text.Builder.new()
+    for line in LETTERS { payload.push_str(line) }
+    let data = std.enc.base64_decode_vec(payload.finish(),.Standard) catch { _ => fail .Archive("Invalid lettering data") }
+    let bytes = std.compress.deflate.inflate_into_exact(data,LETTER_BYTES,1048576) catch { _ => fail .Archive("Invalid lettering size") }
+    let f = Font {}
+    let i = 0u64
+    let count = word(bytes,mut i)
+    for j in 0..count {
+        let scalar = word(bytes,mut i).to_u32()
+        let advance = word(bytes,mut i).to_f64()
+        let ops = word(bytes,mut i)
+        let glyph = Glyph { scalar, advance, ops: Vec.with_capacity<Op>(ops) }
+        for k in 0..ops {
+            let op = Op { tag: bytes[i] }; i += 1
+            if op.tag == 2 { op.control = xy(bytes,mut i) }
+            if op.tag != 3 { op.end = xy(bytes,mut i) }
+            glyph.ops.push(op)
+        }
+        f.glyphs.push(move glyph)
+    }
+    assert i == bytes.len()
+    move f
+}
+
+priv fn glyph_index(f: Font, c: u32) -> u64 {
+    if c >= 32 && c < 127 { return c.to_u64()-32 }
+    let a = 95u64; let b = f.glyphs.len()
+    while a < b {
+        let j = (a+b)/2
+        if f.glyphs[j].scalar < c { a = j+1 } else { b = j }
+    }
+    if a < f.glyphs.len() && f.glyphs[a].scalar == c { a } else { 31u64 }
+}
+
+priv fn measure(f: Font, text: str, size: f64) -> f64 {
+    let sum = 0.0f64
+    for c: u32 in text.chars() { sum += f.glyphs[glyph_index(f,c)].advance }
+    size*sum/1000.0
+}
+
+test "figure lettering retains bilingual titles and real digit advances" {
+    let .Ok(f) = try load_font() else { assert false; return }
+    assert measure(f,"01",20.0) == measure(f,"78",20.0) && measure(f,"00",20.0) > 16.0
+    for m in analysis.METRICS {
+        for c: u32 in m.title(true).chars() { assert f.glyphs[glyph_index(f,c)].scalar == c }
+    }
+    for c: u32 in Plot.Lock.title(true,.Some(.Blood)).chars() { assert f.glyphs[glyph_index(f,c)].scalar == c }
+}

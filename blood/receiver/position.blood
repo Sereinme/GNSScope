@@ -1,0 +1,217 @@
+namespace receiver
+
+pub struct Solver {
+    priv filter: navigation.Filter, priv anchor: Option<f64> = .None,
+    priv last: bool = false, priv prior: Option<navigation.Point> = .None,
+    priv anchor_week: Option<i64> = .None,
+}
+
+pub fn Solver.new(c: Config) -> Solver {
+    let seed: Option<navigation.Point> = .None
+    if c.approximate.len() == 3 {
+        seed = .Some(navigation.Geodetic { lat: c.approximate[0]*navigation.DEG, lon: c.approximate[1]*navigation.DEG, height: c.approximate[2] }.ecef())
+    }
+    Solver { filter: navigation.Filter.new(seed ?? navigation.Point {}), prior: seed }
+}
+
+priv fn epoch_week(e: navigation.Orbit, tow: f64) -> i64 {
+    // CNAV's week is valid at MT10 transmission. Its toe can already
+    // refer to next Sunday. RINEX instead supplies the week of toe.
+    let base = if e.rinex { e.toe } else { e.tow }
+    navigation.Time { week: e.week, tow: base }.add(navigation.wrap_week(tow-base)).week
+}
+
+priv fn solution_time(mut epoch: Epoch, c: Config, rx: f64, bias: f64) {
+    let tow = (rx-bias).rem_euclid(navigation.WEEK)
+    epoch.tow = .Some(tow)
+    let short: Option<i64> = .None
+    let full: Option<i64> = .None
+    for r in epoch.rows {
+        if !r.used { continue }
+        let .Some(e) = r.orbit else { continue }
+        let w = epoch_week(e,tow)
+        let rem = (w+1024)%1024
+        if (short.is_some() && short != .Some(rem)) || e.week_conflict { epoch.week_conflict = true; return }
+        short = .Some(rem)
+        if !e.truncated {
+            if full.is_some() && full != .Some(w) { epoch.week_conflict = true; return }
+            full = .Some(w)
+        }
+    }
+    if c.family == .L1Ca {
+        epoch.short_week = short
+        if c.reference() is .Some(ref_week) && short is .Some(n) {
+            let lifted = navigation.resolve_week(n,ref_week)
+            if full.is_some() && lifted != full { epoch.week_conflict = true; return }
+            full = lifted
+        }
+    }
+    if full is .Some(week) {
+        let system = navigation.Time { week, tow }
+        epoch.system = .Some(system)
+        epoch.gps = .Some(system.gps(c.family))
+    }
+}
+
+// Apply date evidence only after selecting a position. Disagreement
+// suppresses absolute timestamps without changing time of week, the WLS
+// inputs or subsequent tracking, velocity and clock estimates.
+pub fn Epoch.date_solution(mut e: Epoch, c: Config, assist: Assistance) {
+    let .Some(tow) = e.tow else { return }
+    let week: Option<i64> = .None
+    if e.gps is .Some(g) { week = .Some(g.week) }
+    // Once LNAV takes over from a fallback, the broadcast issue is still
+    // only ten bits wide. Recheck the chosen catalog against every issue
+    // instead of either losing UTC or carrying the last full week forward.
+    let records = if assist.dates.records.is_empty() { assist.fallback.records.view_of() } else { assist.dates.records.view_of() }
+    if c.automatic() && !records.is_empty() {
+        let matched = false
+        for r in e.rows {
+            if !r.used { continue }
+            let .Some(nav) = r.orbit else { continue }
+            let .Some(tx) = r.tx else { continue }
+            for candidate in records {
+                if !candidate.same_issue(nav,tx) { continue }
+                matched = true
+                let w = epoch_week(candidate,tow)
+                if candidate.week_conflict || e.short_week != .Some(w%1024) || (week.is_some() && week != .Some(w)) {
+                    e.week_conflict = true
+                }
+                week = .Some(w)
+            }
+        }
+        if matched && e.nav_global is .Some(nav) {
+            let saved = nav.clone()
+            saved.rinex_week_source = .Some(if assist.week_path.is_empty() { assist.path.clone() } else { assist.week_path.clone() })
+            e.nav_global = .Some(move saved)
+        }
+    }
+    if c.recording_time is .Some(stamp) {
+        if stamp.gps is .Some(start) && week is .Some(w) {
+            let elapsed = e.sample.to_f64()/c.rate.to_f64()
+            let actual = navigation.Time { week: w, tow }
+            if (actual.since(start)-elapsed).abs() >= navigation.WEEK*0.5 { e.week_conflict = true }
+        } else { e.week_conflict = true }
+    }
+    if e.week_conflict { e.system = .None; e.gps = .None }
+    else if week is .Some(w) { e.system = .Some(navigation.Time { week: w, tow }); e.gps = e.system }
+}
+
+// Anchor the file clock to the median absolute transmit epoch. A single
+// satellite with the wrong full week must not move an established clock.
+priv fn Solver.bootstrap(mut s: Solver, c: Config, e: Epoch, elapsed: f64) {
+    let times: Vec<navigation.Time> = []
+    for row in e.rows {
+        if row.status == .Available && row.orbit is .Some(o) && row.tx is .Some(tow) {
+            times.push(navigation.Time { week: epoch_week(o,tow), tow })
+        }
+    }
+    if times.is_empty() { s.anchor = .None; s.anchor_week = .None; return }
+    times.sort_by_key(|v| v.week*604800000000+(v.tow*1000000.0).round().to_i64())
+    let mid = times[times.len()/2]
+    let bds = c.family == .B1I
+    if s.anchor is .Some(start) && s.anchor_week is .Some(w) {
+        let offset = (w-mid.week).to_f64()*navigation.WEEK+start+elapsed-mid.tow
+        if (bds && offset >= 0.035 && offset < 0.165) || (!bds && offset >= 0.045 && offset < 0.105) { return }
+        let votes = 0u64
+        for t in times {
+            let delta = (t.week-mid.week).to_f64()*navigation.WEEK+t.tow-mid.tow
+            if delta.abs() < (if bds { 0.07f64 } else { 0.03f64 }) { votes += 1 }
+        }
+        if times.len() < 4 || votes <= times.len()/2 { return }
+    }
+    s.anchor = .Some(mid.tow+(if bds { 0.1f64 } else { 0.075f64 })-elapsed)
+    s.anchor_week = .Some(mid.week)
+}
+
+pub fn Solver.apply(mut s: Solver, c: Config, mut e: Epoch, iono: [Option<navigation.Iono>]) {
+    let elapsed = e.sample.to_f64()/c.rate.to_f64()
+    let obs: Vec<navigation.Observation> = []
+    let rx = 0.0f64
+    if c.component_bank() { s.bootstrap(c,e,elapsed) }
+    e.ranges = 0
+    for row in mut e.rows {
+        if row.status != .Available { continue }
+        let .Some(orbit) = row.orbit else { continue }
+        let .Some(t) = row.tx else { continue }
+        let .Some(reading) = row.reading() else { continue }
+        let tx = t
+        let sat = orbit.corrected(tx)
+        if s.anchor.is_none() {
+            let travel = if c.family == .L1Ca { 0.075f64 } else { orbit.sqrt_a*orbit.sqrt_a/navigation.C-sat.clock }
+            s.anchor = .Some(tx+travel-elapsed)
+        }
+        let local = (s.anchor ?? 0.0)+elapsed
+        rx = local.rem_euclid(navigation.WEEK)
+        if c.family != .L1Ca {
+            let week = epoch_week(orbit,rx)-(local/navigation.WEEK).floor().to_i64()
+            if s.anchor_week.is_none() { s.anchor_week = .Some(week) }
+            if s.anchor_week != .Some(week) { row.status = if c.component_bank() { .TimeMismatch } else { .WeekConflict }; continue }
+        }
+        let segment = if row.pilot is .Some(p) && row.source == .Some(p.key.part) { p.segment } else { row.data.segment }
+        let atmosphere: Option<navigation.Iono> = if c.ionosphere { iono[row.prn] } else { .None }
+        let item = navigation.observation(orbit,tx,rx,reading.cn0,row.doppler ?? reading.hz,segment,reading.phase,atmosphere)
+        if item is .Some(measurement) {
+            let o = measurement
+            if c.component_bank() { o.jitter = reading.jitter }
+            row.range = .Some(o.range)
+            row.satellite = .Some(o.sat)
+            if !orbit.truncated {
+                let tow = o.tx.rem_euclid(navigation.WEEK)
+                row.transmit = .Some(navigation.Time { week: epoch_week(orbit,tow), tow })
+            }
+            row.tx = .Some(tx)
+            e.ranges += 1
+            obs.push(o)
+        } else { row.status = .Quality }
+    }
+    if s.anchor is .Some(origin) { e.receiver_tow = .Some((origin+elapsed).rem_euclid(navigation.WEEK)) }
+    let cold = c.family == .L1Ca && !s.last && s.prior.is_none()
+    let min_sv = if cold { std.num.max(5u64,c.min_sv) } else { c.min_sv }
+    let samples_per_chip = c.rate.to_f64()/(if c.family == .B1I { 2046000.0f64 } else { 1023000.0f64 })
+    let spacing = if c.component_bank() { 2.0*(c.spacing*samples_per_chip).round().max(1.0)/samples_per_chip } else { c.spacing }
+    let model = navigation.Model { family: c.family, time: rx, min_sv, elevation: c.elevation,
+        raim: c.raim, max_residual: c.max_residual, max_velocity_residual: c.max_velocity_residual,
+        troposphere: c.troposphere, dll: c.dll, spacing }
+    let window = if c.hatch && !c.component_bank() { c.hatch_window } else { 0u64 }
+    if c.family == .L1Ca && (c.resolve_ms ?? false) && navigation.resolve_code_periods(model,obs,s.prior) is .Some((seed,adjusted)) {
+        for j in 0..obs.len() {
+            let .Some(i) = e.row(obs[j].prn) else { continue }
+            let shift = ((adjusted[j].range-obs[j].range)/(0.001*navigation.C)).round().to_i64()
+            if shift != 0 { e.rows[i].range_shift_ms = .Some(shift); e.rows[i].range = .Some(adjusted[j].range) }
+        }
+        obs = move adjusted; s.filter.seed = seed
+    }
+    let (candidates,diagnostics) = s.filter.epoch(model,obs,elapsed,c.interval_ms.to_f64()/1000.0,c.mean_doppler,window,c.kalman)
+    e.candidates = candidates
+    let .Some(fix) = candidates.choice() else {
+        if s.last { e.events.push(Event { kind: .Outage, sample: e.sample }) }
+        s.last = false
+        return
+    }
+    if !s.last { e.events.push(Event { kind: .Fix, sample: e.sample }) }
+    s.last = true
+    if c.family == .L1Ca && (c.resolve_ms ?? false) { s.prior = .Some(fix.ecef) }
+    for d in diagnostics {
+        let .Some(i) = e.row(d.prn) else { continue }
+        e.rows[i].used = true
+        e.rows[i].residual = .Some(d.residual)
+        e.rows[i].sigma = .Some(d.sigma)
+        e.rows[i].velocity_residual = d.rate_error
+        e.rows[i].az = .Some(d.az)
+        e.rows[i].el = .Some(d.el)
+        e.rows[i].ionosphere = .Some(d.ionosphere)
+        e.rows[i].troposphere = .Some(d.troposphere)
+    }
+    solution_time(mut e,c,rx,fix.bias)
+}
+
+test "broadcast week belongs to transmission, RINEX week belongs to toe" {
+    let e = navigation.Orbit { week: 2449, tow: 604776.0, toe: 0.0 }
+    assert epoch_week(e,604794.2) == 2449
+    assert epoch_week(e,6.2) == 2450
+    e.rinex = true
+    e.week = 2450
+    assert epoch_week(e,604794.2) == 2449
+    assert epoch_week(e,6.2) == 2450
+}

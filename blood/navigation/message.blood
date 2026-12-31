@@ -1,0 +1,81 @@
+namespace navigation
+
+// GPS LNAV and CNAV use one-based ICD bit numbers. CNAV-2 uses zero-based
+// subframe offsets. The B1I decoder removes the interleaved check bits.
+pub struct Bits { raw: Vec<u8> = [], base: u64 = 1, bds: bool = false }
+
+pub fn Bits.u(b: Bits, first: u64, width: u64) -> u64 {
+    let value = 0u64
+    let j = first-b.base
+    for _ in 0..width {
+        if b.bds && j == 26 { j = 30 }
+        if b.bds && j >= 30 && j%30 == 22 { j += 8 }
+        value = (value<<1) | b.raw[j].to_u64()
+        j += 1
+    }
+    value
+}
+
+pub fn signed(x: u64, width: u64, exponent: i64) -> f64 {
+    let half = 1u64 << (width-1)
+    ((x^half).to_f64()-half.to_f64())*exponent.to_f64().exp2()
+}
+
+pub fn Bits.s(b: Bits, first: u64, width: u64, exp: i64) -> f64 { signed(b.u(first,width),width,exp) }
+pub fn Bits.join(b: Bits, first: u64, high: u64, last: u64, low: u64) -> u64 {
+    (b.u(first,high)<<low) | b.u(last,low)
+}
+
+// CRC-24Q on the decoded message, including its 24 transmitted check bits.
+pub fn crc24(bits: [u8]) -> u64 {
+    let crc = 0u64
+    for bit in bits {
+        crc = (crc<<1) ^ (bit.to_u64()<<24)
+        if (crc & 0x1000000) != 0 { crc ^= 0x1864cfb }
+    }
+    crc
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Anchor { index: u64, tow: f64 }
+
+@derive(Copy, Eq, std.Json)
+pub struct Message {
+    id: u64, page: u64 = 0, anchor: Anchor, corrected: u64 = 0,
+    inverted: bool = false, ura: Option<u64> = .None,
+    cnav2: Option<Cnav2Info> = .None,
+    week: Option<i64> = .None, healthy: Option<bool> = .None, l1_healthy: Option<bool> = .None,
+}
+
+// Each channel owns this cache for exactly one continuous tracking segment.
+// Coasting a verified clock cannot change a message's original health bits.
+pub struct Broadcast {
+    frames: u64 = 0, last: Option<Message> = .None, anchor: Option<Anchor> = .None,
+    orbit: Option<Orbit> = .None, iono: Option<Iono> = .None,
+    week: Option<i64> = .None, healthy: Option<bool> = .None, l1_healthy: Option<bool> = .None,
+    bias_data: Option<f64> = .None, bias_pilot: Option<f64> = .None,
+    qualified_clock: bool = false, rejected: u64 = 0,
+    ura: Option<u64> = .None, bad_time: bool = false,
+}
+
+pub fn Broadcast.accept(mut b: Broadcast, m: Message, step: f64) {
+    if b.anchor is .Some(old) {
+        let drift = wrap_week(m.anchor.tow-old.tow-(m.anchor.index-old.index).to_f64()*step)
+        if drift.abs() > 0.00001 { b.orbit = .None; b.qualified_clock = false; b.rejected += 1 }
+    }
+    b.last = .Some(m)
+    b.frames += 1
+    b.anchor = .Some(m.anchor)
+    if m.week.is_some() { b.week = m.week }
+    if m.healthy.is_some() { b.healthy = m.healthy }
+    if m.l1_healthy.is_some() { b.l1_healthy = m.l1_healthy }
+    if m.ura.is_some() { b.ura = m.ura }
+}
+
+pub fn Broadcast.transmit(b: Broadcast, index: u64, step: f64, delta: f64, max_age: f64) -> Option<f64> {
+    let .Some(a) = b.anchor else { return .None }
+    if index < a.index { return .None }
+    let age = (index-a.index).to_f64()*step+delta
+    if age > max_age || age < -step { return .None }
+    .Some((a.tow+age).rem_euclid(WEEK))
+}

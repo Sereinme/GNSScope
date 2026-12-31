@@ -1,0 +1,213 @@
+namespace analysis
+
+pub fn local(zh: bool, en: str, cn: str) -> str { if zh { cn.clone() } else { en.clone() } }
+
+pub fn Metric.title(m: Metric, zh: bool) -> str {
+    match m {
+        .Locked => local(zh,"Locked satellites","锁定卫星数"), .Cn0 => local(zh,"Carrier to noise · dB-Hz","载噪比 · dB-Hz"),
+        .Residual => local(zh,"Range residual · m","伪距残差 · m"), .Height => local(zh,"Ellipsoidal height · m","椭球高 · m"),
+        .Speed => local(zh,"Speed · m/s","速度 · m/s"), .Pdop => "PDOP",
+        .East => local(zh,"East difference · m","东向差值 · m"), .North => local(zh,"North difference · m","北向差值 · m"),
+        .Up => local(zh,"Up difference · m","天向差值 · m"), .Path => local(zh,"Trajectory · east / north · m","平面轨迹 · 东 / 北 · m"),
+    }
+}
+
+pub fn Metric.axis(m: Metric, clock: Clock, zh: bool) -> str {
+    if m == .Path { return local(zh,"East · m","东向 · m") }
+    if clock == .Gps { local(zh,"Seconds from common GPS start","距 GPS 公共起点 · s") } else { local(zh,"File elapsed time · s","文件相对时间 · s") }
+}
+
+pub fn Recipe.basis(r: Recipe, results: Results, zh: bool) -> str {
+    if results.independent {
+        if r.reference.fixed.is_some() { return local(zh,"Error against static reference","相对静态真值的误差") }
+        return local(zh,"Error against moving reference","相对动态真值的误差")
+    }
+    if !results.paired { return local(zh,"L5 · independent file origins, no position pairing","L5 · 各自文件起点，不配对位置") }
+    let id = r.selection.base
+    local(zh,"Difference from run #$id","相对任务 #$id 的差值")
+}
+
+pub fn decimal(n: f64, precision: u64 = 3) -> str { std.text.fmt_f64_fixed(n,precision) }
+
+pub fn Window.caption(w: Window) -> str {
+    if w.gps_start is .Some(a) && w.gps_end is .Some(b) { return "GPS ${a.week}:${decimal(a.tow,6)} – ${b.week}:${decimal(b.tow,6)}" }
+    "${decimal(w.start)} – ${decimal(w.end)} s"
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Bounds { lo: f64, hi: f64 }
+
+pub fn Bounds.span(b: Bounds) -> f64 { b.hi-b.lo }
+pub fn Bounds.valid(b: Bounds) -> bool { b.span().is_finite() && b.hi > b.lo }
+pub fn Bounds.fraction(b: Bounds, v: f64) -> f64 { (v-b.lo)/b.span() }
+pub fn Bounds.at(b: Bounds, f: f64) -> f64 { b.lo+b.span()*f }
+pub fn Bounds.digits(b: Bounds) -> u64 {
+    if b.span() > 50.0 { 0 } else if b.span() > 4.0 { 1 } else if b.span() > 0.4 { 2 } else if b.span() > 0.04 { 3 } else { 5 }
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Style {
+    width: u64 = 2400, height: u64 = 1500, mono: bool = false, grid: bool = true, stroke: f64 = 1.8,
+    horizontal: Option<Bounds> = .None, vertical: Option<Bounds> = .None,
+}
+
+pub fn Style.valid(s: Style) -> bool {
+    if s.horizontal is .Some(b) && !b.valid() { return false }
+    if s.vertical is .Some(b) && !b.valid() { return false }
+    s.width >= 640 && s.width <= 8192 && s.height >= 400 && s.height <= 8192 && s.width*s.height <= 33554432 &&
+        s.stroke >= 0.5 && s.stroke <= 6.0
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Area { x: Bounds, y: Bounds }
+
+pub fn Area.equal(mut a: Area, aspect: f64) {
+    if a.x.span() < a.y.span()*aspect {
+        let mid = a.x.at(0.5); let half = a.y.span()*aspect*0.5
+        a.x = Bounds { lo: mid-half, hi: mid+half }
+    } else {
+        let mid = a.y.at(0.5); let half = a.x.span()*0.5/aspect
+        a.y = Bounds { lo: mid-half, hi: mid+half }
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Coverage { observed: u64 = 0, missing: u64 = 0, segments: u64 = 0, plotted: u64 = 0 }
+
+@derive(Copy, Eq, std.Json)
+pub struct Vertex { point: AxisPoint, start: bool, index: u64 }
+
+pub struct Line { id: i64, counts: Coverage = Coverage {}, vertices: Vec<Vertex> = [] }
+pub struct Figure { area: Area, metric: Metric, lines: Vec<Line> = [] }
+
+// Only display geometry crosses the worker boundary. Retain the measured
+// points on the worker for exact CSV, interval and publication exports.
+pub struct Preview { recipe: Recipe, results: Results, figures: Vec<Figure> = [], attempts: Vec<u64> = [] }
+
+pub fn Report.preview(r: Report, cancel: std.sync.Atomic<bool>) -> Preview fails { receiver.Error } {
+    let preview = Preview { recipe: r.recipe.clone(), results: r.results.clone() }
+    for m in METRICS {
+        if cancel.load(.Acquire) { fail .Cancelled }
+        let fig = r.figure(m,Style { width: 1600 },1.0,cancel)?
+        if m == .Height {
+            for line in fig.lines { preview.attempts.push(line.counts.observed+line.counts.missing) }
+        }
+        preview.figures.push(move fig)
+    }
+    move preview
+}
+
+pub fn Datum.starts(d: Datum, m: Metric, previous: Option<Datum>) -> bool {
+    if d.split || (d.split_pvt && !(m is .Locked | .Cn0)) { return true }
+    let .Some(prev) = previous else { return true }
+    prev.point(m).is_none() || (m is .Cn0 | .Residual && prev.segment != d.segment)
+}
+
+priv fn expanded(lo: f64, hi: f64, unit: f64) -> Bounds {
+    if !lo.is_finite() || !hi.is_finite() { return Bounds { lo: 0.0, hi: 1.0 } }
+    let pad = if lo == hi { unit } else { 0.06*(hi-lo) }
+    Bounds { lo: lo-pad, hi: hi+pad }
+}
+
+priv fn Report.area(r: Report, metric: Metric, style: Style, aspect: f64, cancel: std.sync.Atomic<bool>) -> Area fails { receiver.Error } {
+    let w = r.results.window
+    let xmin = std.f64.INFINITY; let xmax = -std.f64.INFINITY
+    let ymin = std.f64.INFINITY; let ymax = -std.f64.INFINITY
+    for series in r.series {
+        for i in 0..series.len() {
+            if (i&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
+            let d = series[i]
+            let .Some(p) = d.point(metric) else { continue }
+            if metric != .Path && style.horizontal is .Some(x) && (p.x < x.lo || p.x > x.hi) { continue }
+            xmin = xmin.min(p.x); xmax = xmax.max(p.x); ymin = ymin.min(p.y); ymax = ymax.max(p.y)
+        }
+    }
+    let x = if metric == .Path { expanded(xmin,xmax,0.05) } else if w.start < w.end { Bounds { lo: w.start, hi: w.end } } else { expanded(w.start,w.end,0.5) }
+    let y = expanded(ymin,ymax,if metric == .Locked { 1.0 } else { 0.05 })
+    let a = Area { x: style.horizontal ?? x, y: style.vertical ?? y }
+    if metric == .Path { a.equal(aspect.max(0.001)) }
+    a
+}
+
+// A bucket occupies one output column. Sort extrema by acquisition order,
+// including for trajectories whose east coordinate can reverse direction.
+priv struct Bucket { column: i64, first: Vertex, last: Vertex, low: Vertex, high: Vertex }
+
+priv fn Bucket.emit(b: Bucket, mut line: Line) {
+    let left = if b.low.index < b.high.index { b.low } else { b.high }
+    let right = if b.low.index < b.high.index { b.high } else { b.low }
+    let previous: Option<u64> = .None
+    for v in [b.first,left,right,b.last] {
+        if previous == .Some(v.index) { continue }
+        line.vertices.push(v); previous = .Some(v.index)
+    }
+}
+
+pub fn reduce_line(data: [Datum], id: i64, metric: Metric, area: Area, columns: u64, cancel: std.sync.Atomic<bool>) -> Line fails { receiver.Error } {
+    let line = Line { id }
+    let previous: Option<Datum> = .None
+    let pending: Option<Bucket> = .None
+    for j in 0..data.len() {
+        if (j&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
+        let d = data[j]
+        if !d.due(metric) { continue }
+        let begin = d.starts(metric,previous)
+        previous = .Some(d)
+        let .Some(point) = d.point(metric) else { line.counts.missing += 1; continue }
+        let vertex = Vertex { point, start: begin, index: j }
+        if begin { line.counts.segments += 1 }
+        line.counts.observed += 1
+        let col = (area.x.fraction(point.x)*columns.to_f64()).floor().clamp(-1.0,columns.to_f64()+1.0).to_i64()
+        if pending is .Some(bucket) {
+            let b = bucket
+            if !begin && col == b.column {
+                if point.y < b.low.point.y { b.low = vertex }
+                if point.y > b.high.point.y { b.high = vertex }
+                b.last = vertex; pending = .Some(b); continue
+            }
+            b.emit(mut line)
+        }
+        pending = .Some(Bucket { column: col, first: vertex, last: vertex, low: vertex, high: vertex })
+    }
+    if pending is .Some(b) { b.emit(mut line) }
+    line.counts.plotted = line.vertices.len()
+    move line
+}
+
+pub fn Report.figure(r: Report, metric: Metric, style: Style, aspect: f64, cancel: std.sync.Atomic<bool>) -> Figure fails { receiver.Error } {
+    let area = r.area(metric,style,aspect,cancel)?
+    let result = Figure { area, metric }
+    for i in 0..r.series.len() {
+        result.lines.push(reduce_line(r.series[i],r.results.rows[i].run.id,metric,area,style.width,cancel)?)
+    }
+    move result
+}
+
+test "figure reduction preserves extrema and breaks within one output column" {
+    let data: Vec<Datum> = []
+    for n in [9i64,8,15,2,6,6,-1,8,9,8] {
+        let d = Datum { sample: data.len(), elapsed: 1.0, axis: 1.0, segment: if data.len() == 9 { 2 } else { 1 } }
+        if n >= 0 { d.cn0 = .Some(n.to_f64()) }
+        data.push(d)
+    }
+    let a = Area { x: Bounds { lo: 0.0, hi: 2.0 }, y: Bounds { lo: 0.0, hi: 16.0 } }
+    let line = reduce_line(data,1,.Cn0,a,3,std.sync.Atomic.new(false))?
+    assert (try reduce_line(data,1,.Cn0,a,3,std.sync.Atomic.new(true))) is .Err(.Cancelled)
+    assert line.counts == Coverage { observed: 9, missing: 1, plotted: 7, segments: 3 }
+    assert line.vertices[1].index == 2 && line.vertices[2].index == 3 && line.vertices[3].index == 5
+    assert line.vertices[4].start && line.vertices[6].start
+    a.equal(2.0); assert a.x.span() == 2.0*a.y.span()
+}
+
+test "tracking-only snapshots do not create gaps or repeated positions" {
+    let a = Area { x: Bounds { lo: 0.0, hi: 4.0 }, y: Bounds { lo: 0.0, hi: 10.0 } }
+    let rows: Vec<Datum> = []
+    for j in 0..5u64 {
+        let d = Datum { sample: j, axis: j.to_f64(), elapsed: j.to_f64(), pvt_due: j != 1 }
+        if j != 1 && j != 3 { d.height = .Some(5.0) }
+        rows.push(d)
+    }
+    let line = reduce_line(rows,1,.Height,a,100,std.sync.Atomic.new(false))?
+    assert line.counts == Coverage { observed: 3, missing: 1, plotted: 3, segments: 2 }
+    assert reduce_line(rows,1,.Locked,a,100,std.sync.Atomic.new(false))?.counts.observed == 5
+}

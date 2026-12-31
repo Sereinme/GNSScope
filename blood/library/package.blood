@@ -1,0 +1,10 @@
+Package {
+    name: "library"
+    caps: [.Clock, .Fs, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "receiver", caps: [.Fs, .Scheduler] }
+        Dep { name: "radio" }
+        Dep { name: "navigation" }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}

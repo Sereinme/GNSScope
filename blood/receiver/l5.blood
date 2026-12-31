@@ -1,0 +1,117 @@
+namespace receiver
+
+pub struct Fifth {
+    data: radio.Replica, phase: u64, misses: u64 = 0, partial: u64 = 0,
+    origin: f64 = 0.0, soft: f64 = 0.0, reading: Option<Reading> = .None,
+}
+
+pub fn Fifth.new(peak: radio.Peak, c: Config) -> Fifth {
+    Fifth { data: radio.Replica.new(radio.Key { part: .I5, prn: peak.key.prn },c.rate), phase: peak.secondary ?? 0 }
+}
+
+// A native Q5 loop can correct up to one 30.69 MHz tick per update
+// before applying its gain. Keep that physical delay on the file clock.
+priv fn q5_delay(chip: f64, tap: u64, early: f64, late: f64, quant: f64) -> f64 {
+    let slope = chip-tap.to_f64()
+    let limit = chip/3.0
+    (slope*(late-early)/(late+early).max(1.0)+quant/20.0).clamp(-limit,limit)
+}
+
+test "Q5 unaided delay corrections retain their chip range at twice the nominal rate" {
+    for sign in [-1.0f64,1.0] {
+        let e = 2.0-sign; let l = 2.0+sign
+        let native = q5_delay(3.0,1,e,l,sign*2.0)
+        let double = q5_delay(6.0,2,e,l,sign*4.0)
+        assert native == sign && double == 2.0*native
+        let drift = 0.02*61380000.0*481.0/radio.Family.L5.rf()
+        assert 0.32*double.abs() > drift && 0.32*native.abs() < drift
+    }
+    assert q5_delay(3.0,2,11.0,9.0,2.0) == 0.0
+}
+
+// Integrate a complete NH20 cycle. Each carrier and code NCO refers to the
+// leading edge of the next primary. The data clock advances through weak
+// symbols as erasures and never bridges a discarded tracking segment.
+pub fn Loop.step_q5(mut l: Loop, mut ch: Channel, c: Config, buf: [radio.Adc], base: u64, capture: bool) -> u64 {
+    let .Some(f) = l.fifth.take() else { return 0 }
+    let n = l.replica.n
+    let rate = c.rate.to_f64()
+    let freq = (l.hz+c.intermediate)/rate
+    let drift = if c.aiding { l.hz/c.family.rf() } else { 0.0f64 }
+    let period = n.to_f64()*(1.0-drift)
+    let tap = std.num.max(1u64,(l.replica.chip*c.spacing).round().to_u64())
+    let end = (l.next+19.0*period).round().to_u64()+n
+    if end > base+buf.len() { l.fifth = .Some(move f); return 0 }
+    if !capture || !c.profile { l.profile.clear() }
+    let data: [radio.IQ; 20] = [radio.IQ {}; 20]
+    let prompts: [radio.IQ; 20] = [radio.IQ {}; 20]
+    let q = radio.Arms {}
+    let quant = 0.0f64
+    let mag = 0.0f64
+    for j in 0..20u64 {
+        let origin = l.next+j.to_f64()*period
+        let at = origin.round().to_u64()
+        quant += at.to_f64()-origin
+        let phase = l.phase.fract()+(at.to_f64()-l.next)*freq
+        let span = buf[at-base..at-base+n]
+        let (a,i) = l.replica.dual(f.data,span,phase,freq,tap,c.intermediate == 0.0)
+        let nh = (f.phase+j)%20
+        let sign = radio.NH20[nh].to_f64()
+        prompts[j] = a.prompt
+        data[j] = i.scale(radio.NH10[nh%10].to_f64())
+        q.early = q.early.add(a.early.scale(sign))
+        q.prompt = q.prompt.add(a.prompt.scale(sign))
+        q.late = q.late.add(a.late.scale(sign))
+        q.energy += a.energy
+        mag += a.prompt.norm()
+        if j == 9 { q.first = q.prompt; q.half_energy = q.energy }
+        if j == 0 && capture && c.profile { l.profile = l.replica.profile(radio.expand(span),phase,freq,0,c.profile_radius,c.profile_step) }
+    }
+    let power = q.power()
+    let lock = q.prompt.norm()/mag.max(1.0)
+    let (cn0,_) = l.private_quality.observe(c,q.prompt,power,0.02)
+    f.misses = (f.misses<<1)&31
+    if !phase_wins(prompts,f.phase,q.prompt.power()) { f.misses |= 1 }
+    let good = power >= c.min_power && lock >= c.min_lock && cn0 >= c.tracking_cn0
+    if good { l.bad = 0 } else { l.bad += 1 }
+    if q.energy <= 0.0 || l.bad >= c.loss || f.misses.popcount() >= 3 {
+        l.state = .Lost
+        l.fifth = .Some(move f)
+        return end
+    }
+    l.state = if good { .Locked } else { .Weak }
+    let early = q.early.norm()
+    let late = q.late.norm()
+    let error = q5_delay(l.replica.chip,tap,early,late,quant)
+    let split = q.split(0.02)
+    if good {
+        l.hz += c.pll*split
+        l.hz_sum += l.hz
+        l.hz_count += 1
+    }
+    let reading = Reading { origin: l.next, end, cn0, hz: l.hz, phase: l.phase-c.intermediate*l.next/rate,
+        lock, power, error: error/l.replica.chip, pll: q.prompt.angle()/radio.TAU,
+        code: l.next.rem_euclid(n.to_f64())/l.replica.chip, secondary: .Some(f.phase),
+        early: q.early, prompt: q.prompt, late: q.late }
+    l.reading = .Some(reading)
+    for j in 0..20u64 {
+        let h = (f.phase+j)%10
+        if h == 0 { f.origin = l.next+j.to_f64()*period; f.partial = 0; f.soft = 0.0 }
+        if h != f.partial { continue }
+        if good { f.soft += data[j].mul(q.prompt.conj()).q/q.energy.max(1.0) }
+        f.partial += 1
+        if f.partial != 10 { continue }
+        let symbol_end = (l.next+j.to_f64()*period).round().to_u64()+n
+        ch.symbol(c,f.origin,symbol_end,l.count+j+1,f.soft)
+        f.reading = .Some(Reading { origin: f.origin, end: symbol_end, power: f.soft*f.soft,
+            prompt: radio.IQ { i: f.soft }, early: radio.IQ {}, late: radio.IQ {}, secondary: .Some(0), ..reading })
+        f.partial = 0
+        f.soft = 0.0
+    }
+    let advance = 20.0*period+(if good { c.dll*error } else { 0.0f64 })
+    l.phase += advance*freq
+    l.next += advance
+    l.count += 20
+    l.fifth = .Some(move f)
+    end
+}

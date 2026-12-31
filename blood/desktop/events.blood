@@ -1,0 +1,395 @@
+namespace gnsscope
+
+priv struct EventPage { total: u64 = 0, page: u64 = 0, rows: Vec<Logged> = [] }
+
+pub fn Location.accepts(l: Location, ev: Logged) -> bool {
+    let p = l.active()
+    if l.incident is .Some(i) && (ev.incident == .Other || (i != .Other && ev.incident != i)) { return false }
+    (l.event_kind.is_none() || l.event_kind == .Some(ev.kind)) && (!p.event_prn || p.prn == 0 || ev.prn == p.prn)
+}
+
+// A busy epoch can span several pages. Prefer the explicitly chosen row,
+// then the active satellite and a loss, without changing the replay cursor.
+pub fn Location.focus_event(l: Location, log: EventIndex) -> Option<EventRow> {
+    let start = log.lower(EventRow { epoch: l.epoch, slot: 0 })
+    let best: Option<EventRow> = .None
+    let rank = 0u64
+    let prn = l.active().prn
+    for i in start..log.entries.len() {
+        let ev = log.entries[i]
+        if ev.row.epoch != l.epoch { break }
+        if !l.accepts(ev) { continue }
+        if l.event_slot == .Some(ev.row.slot) { return .Some(ev.row) }
+        let score = if ev.prn == prn && prn != 0 { 4u64 } else { 1u64 }
+        if ev.kind is .Loss | .Rejected | .Outage { score += 2 }
+        else if ev.incident == .Restored { score += 1 }
+        if score > rank { best = .Some(ev.row); rank = score }
+    }
+    best
+}
+
+// The default page follows the cursor. Explicit page changes leave both
+// panes fixed. Only the visible page needs rows or any formatted strings.
+priv fn Location.page_of_events(l: Location, log: EventIndex, size: u64) -> EventPage {
+    let result = EventPage {}
+    let before = 0u64
+    let first = log.lower(l.focus_event(log) ?? EventRow { epoch: l.epoch, slot: 0 })
+    let all = l.event_kind.is_none() && l.incident.is_none() && !l.active().event_prn
+    if all { before = first; result.total = log.entries.len() }
+    else {
+        for i in 0..log.entries.len() {
+            if !l.accepts(log.entries[i]) { continue }
+            if i < first { before += 1 }
+            result.total += 1
+        }
+    }
+    if result.total == 0 { return move result }
+    result.page = std.num.min(l.event_page ?? (before/size),(result.total-1)/size)
+    let skip = result.page*size
+    let start = if all { skip } else { 0u64 }
+    for i in start..log.entries.len() {
+        let ev = log.entries[i]
+        if !all && !l.accepts(ev) { continue }
+        if !all && skip > 0 { skip -= 1; continue }
+        result.rows.push(ev)
+        if result.rows.len() == size { break }
+    }
+    move result
+}
+
+pub fn Location.neighbour(l: Location, log: EventIndex, forward: bool) -> Option<EventRow> {
+    let n = log.entries.len()
+    if l.epoch >= log.epochs || n == 0 { return .None }
+    let cursor = EventRow { epoch: l.epoch, slot: l.event_slot ?? (if forward { std.u64.MAX } else { 0u64 }) }
+    if l.log && l.focus_event(log) is .Some(focus) { cursor = focus }
+    let i = log.lower(cursor)
+    if forward && i < n && log.entries[i].row == cursor { i += 1 }
+    for _ in 0..n {
+        i = if forward { i%n } else { (i+n-1)%n }
+        if l.accepts(log.entries[i]) { return .Some(log.entries[i].row) }
+        if forward { i += 1 }
+    }
+    .None
+}
+
+priv fn destination(event: Logged, previous: Page) -> Page {
+    if event.incident != .Other { return .Tracking }
+    match event.kind {
+        .Search | .Acquired => .Acquisition,
+        .Loss | .Rejected | .Weak | .Locked | .Recovered => .Tracking,
+        .Message | .Orbit => .Navigation,
+        .Fix | .Outage => .Position,
+        .Excluded => .Observations,
+        .Note => previous,
+    }
+}
+
+pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool, target: Option<u64> = .None) needs { std.sys.Fs } fails { receiver.Error } {
+    if row.epoch >= a.length() { return }
+    let .Some(event) = a.events.get(row) else { return }
+    let prn = event.prn
+    // One history item covers time, event, satellite and page together.
+    a.jump(row.epoch)?
+    if target is .Some(side) && side < 2 && (side == 0 || a.location.split) { a.location.side = side }
+    a.location.event_slot = .Some(row.slot)
+    a.sync_loss()?
+    a.location.event_page = .None
+    a.hover = .None
+    let p = a.location.active()
+    if prn > 0 && prn < 64 {
+        if p.prn != prn { p.clear_grid() }
+        p.prn = prn
+        if prn < 64 { p.hidden &= std.u64.MAX^(1u64<<prn) }
+    }
+    if open {
+        let page = destination(event,p.page)
+        if (page == .Signal) != (p.page == .Signal) { p.clear_marks() }
+        if page != p.page { p.reset_columns(page) }
+        if page == .Acquisition { p.scan = 0; p.clear_grid() }
+        if page == .Tracking && prn > 0 && p.prn == prn { p.single = true; p.metric = a.tracking_metric() }
+        p.page = page
+        a.location.log = false
+    }
+    a.location.panes.set(a.location.side,p)
+    a.scan_cache()?
+}
+
+priv fn event_ink(k: Ink, kind: receiver.Kind) -> ui.Color {
+    match kind {
+        .Loss | .Outage => k.red, .Weak | .Rejected | .Excluded => k.amber,
+        .Locked | .Recovered | .Fix => k.ok, .Message | .Orbit => k.sky, _ => k.muted,
+    }
+}
+
+pub fn events_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32) {
+    let a = s.analysis
+    let l = a.location
+    let p = l.active()
+    let prn = focused(a.current,p)
+    let extra = (if !k.zh && width < 770.0 { 32.0f32 } else { 0.0f32 }) + (if l.split { 27.0f32 } else { 0.0f32 })
+    let size = ((v.height()-349.0-extra)/29.0).clamp(1.0,64.0).to_u64()
+    let focus = l.focus_event(a.events)
+    let page = l.page_of_events(a.events,size)
+    let first = page.page*size
+    let count = page.rows.len()
+    let filters: [Option<receiver.Kind>; 14] = [.None,.Some(.Locked),.Some(.Weak),.Some(.Loss),.Some(.Recovered),
+        .Some(.Rejected),.Some(.Search),.Some(.Acquired),.Some(.Message),.Some(.Orbit),.Some(.Fix),.Some(.Outage),
+        .Some(.Excluded),.Some(.Note)]
+    let compact = width < 720.0
+    let f = run.config.family
+    let rate = s.rate()
+    v.col("log",ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.row("heading",ui.Box { h: fixed(29.0), gap: 5.0, align: .Center }) { mut v =>
+            label(mut v,if compact { k.t("Events","事件") } else { k.t("Event log","事件日志") },k.text,14.0,ui.FACE_SEMIBOLD)
+            if prn != 0 {
+                let tag = f.sv(prn)
+                button(mut v,k,"selected",k.t("$tag only","仅 $tag"),.EventSatellite,if p.event_prn { .Primary } else { .Normal },.Hug,26.0)
+            }
+            if l.incident.is_some() {
+                button(mut v,k,"categories",k.t("All types","全部类型"),.EventFilter(.None),.Normal,.Hug,26.0)
+            } else {
+                button(mut v,k,"lock-log",k.t("Lock history","锁定历史"),.Evidence(.Other),.Normal,.Hug,26.0)
+            }
+            v.space()
+            if count > 0 {
+                label(mut v,"${first+1}–${first+count} / ${page.total}",k.muted,11.5)
+                if page.total > size {
+                    let prev = std.num.max(1u64,page.page)-1
+                    let next = std.num.min((page.total-1)/size,page.page+1)
+                    button(mut v,k,"earlier","‹",.EventPage(.Some(prev)),.Normal,fixed(26.0),25.0,15.0)
+                    v.describe_label(k.t("Previous page","上一页"))
+                    button(mut v,k,"follow",k.t("Cursor","当前时刻"),.EventPage(.None),chosen(l.event_page.is_none()),.Hug,25.0)
+                    button(mut v,k,"later","›",.EventPage(.Some(next)),.Normal,fixed(26.0),25.0,15.0)
+                    v.describe_label(k.t("Next page","下一页"))
+                }
+            }
+        }
+        for row in 0..2u64 {
+            v.row_ix(row,ui.Box { h: fixed(25.0), gap: 2.0, align: .Center }) { mut v =>
+                if l.incident is .Some(current) {
+                    let classes: [Incident; 11] = [.Other,.Confirmed,.Trial,.Unconfirmed,.Restored,.Healthy,.Searching,.Detected,.UnknownAttempt,.Started,.Unverified]
+                    for i in row*6..std.num.min(row*6+6,classes.len()) {
+                        let kind = classes[i]
+                        button(mut v,k,"class-$i",short_incident(k,kind),.Evidence(kind),chosen(current == kind),.Fill,25.0,if compact { 10.5 } else { 12.0 })
+                        v.describe_label(class_name(k,kind))
+                    }
+                } else {
+                    for i in row*7..row*7+7 {
+                        let kind = filters[i]
+                        let label = if kind is .Some(t) { event_name(k,t) } else { k.t("All","全部") }
+                        button(mut v,k,"filter-$i",label,.EventFilter(kind),chosen(l.event_kind == kind),.Fill,25.0,if compact { 10.5 } else { 12.0 })
+                    }
+                }
+            }
+        }
+        line(mut v,k,"list-rule")
+        let filter = "${show_val(l.event_kind)}-${show_val(l.incident)}"
+        v.scroll("rows-$filter-${p.event_prn}-$first",ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+            for j in 0..count {
+                let logged = page.rows[j]
+                let row = logged.row
+                let .Some(events) = a.file.marks[row.epoch].stamps else { continue }
+                let ev = events[row.slot]
+                let sat = if ev.prn != 0 { f.sv(ev.prn) } else if ev.kind == .Note { "—" } else { "PVT" }
+                let time = fmt(ev.sample.to_f64()/rate,4)
+                let selected = focus == .Some(row)
+                let bg = if selected { k.active } else if j%2 == 0 { k.panel } else { k.base }
+                let style = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(k.hover), radius: 4.0 })
+                v.row_ix(j,ui.Box { h: fixed(28.0), style, align: .Center, gap: 8.0, pad: ui.Insets.xy(7.0,0.0) }) { mut v =>
+                    cell(mut v,"time","$time s",fixed(101.0),k.text)
+                    cell(mut v,"sv",sat,fixed(38.0),k.series(ev.prn))
+                    let title = incident_name(k,logged)
+                    let color = if logged.incident is .Trial | .Unconfirmed | .Unverified | .UnknownAttempt { k.amber } else { event_ink(k,logged.kind) }
+                    cell(mut v,"kind",title,fixed(if compact { 130.0 } else { 167.0 }),color,12.0,ui.FACE_MEDIUM)
+                    let part = if f == .L1C && logged.prn != 0 { if logged.pilot { "L1CP" } else { "L1CD" } } else { "" }
+                    cell(mut v,"detail",ev.detail ?? part,.Fill,k.muted,11.5)
+                    if !compact { cell(mut v,"sample","${ev.sample}",fixed(108.0),k.faint,11.0,ui.FACE_REGULAR,.Right) }
+                    let dest = if ev.kind is .Loss | .Rejected { k.t("Review","复查") } else { page_name(k,destination(logged,p.page)) }
+                    cell(mut v,"open","$dest  ›",fixed(92.0),k.accent,11.5,ui.FACE_MEDIUM,.Right)
+                }
+                v.on_click(.Review(row))
+                v.describe_click_label("$sat · $time s · ${incident_name(k,logged)}")
+                if ev.detail is .Some(detail) { hint(mut v,detail) }
+                context_trigger(mut v,l.side,.Event(row))
+            }
+            if count == 0 { label(mut v,k.t("No matching events","无匹配事件"),k.muted,13.0) }
+        }
+    }
+}
+
+pub fn incident_name(k: Ink, ev: Logged) -> str {
+    if ev.incident == .Other { event_name(k,ev.kind) } else { class_name(k,ev.incident) }
+}
+
+priv fn short_incident(k: Ink, i: Incident) -> str {
+    if k.zh { return class_name(k,i) }
+    match i {
+        .Other => "All", .Confirmed => "Lost lock", .Trial => "Trial failed", .Unconfirmed => "Loss unclear",
+        .Restored => "Restored", .Healthy => "Locked", .Searching => "Searching", .Detected => "Peak",
+        .UnknownAttempt => "No peak data", .Started => "Trial start", .Unverified => "Lock unclear",
+    }
+}
+
+pub fn class_name(k: Ink, i: Incident) -> str {
+    match i {
+        .Confirmed => k.t("Confirmed loss","确认失锁"),
+        .Trial => k.t("Trial failed","试跟踪失败"),
+        .Unconfirmed => k.t("Loss unconfirmed","失锁证据不足"),
+        .Searching => k.t("Reacquisition search","重捕搜索"),
+        .Detected => k.t("Reacquisition peak","重捕候选"),
+        .UnknownAttempt => k.t("Reacq. unconfirmed","重捕证据不足"),
+        .Unverified => k.t("Lock unconfirmed","锁定未确认"),
+        .Restored => k.t("Lock restored","恢复锁定"),
+        .Healthy => k.t("Lock confirmed","确认锁定"),
+        .Started => k.t("Trial tracking","试跟踪"),
+        .Other => k.t("All lock events","全部"),
+    }
+}
+
+pub fn loss_context(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, w: f32, separate: bool) {
+    let rate = run.config.rate.to_f64()
+    let l = a.location
+    let .Some(slot) = l.event_slot else { return }
+    if slot >= a.current.events.len() { return }
+    let ev = a.current.events[slot]
+    let .Some(key) = ev.key else { return }
+    if !(ev.kind is .Loss | .Rejected) { return }
+    let .Some(item) = a.events.get(EventRow { epoch: l.epoch, slot }) else { return }
+    let prn = key.prn
+    let .Some(evidence) = a.loss else { return }
+    if evidence.row != item.row { return }
+    let visible: Option<u64> = .None
+    for i in 0..2u64 {
+        let pane = l.panes.at(i)
+        if (separate || i == l.side) && pane.page == .Tracking && pane.prn == prn && (visible.is_none() || i == l.side) { visible = .Some(i) }
+    }
+    let .Some(side) = visible else { return }
+    let ms = fmt(ev.sample.to_f64()/rate,3)
+    let pad = ui.Insets.xy(14.0,4.0)
+    v.row("loss",ui.Box { h: fixed(35.0), gap: 6.0, pad, align: .Center }) { mut v =>
+        let sv = key.part.family().sv(prn)
+        let title = incident_name(k,item)
+        if evidence.previous is .Some(row) {
+            button(mut v,k,"previous","‹",.ReviewAt(side,row),.Normal,fixed(27.0),25.0,16.0)
+            v.describe_label(k.t("Previous $sv event of this type","$sv 上一次同类事件"))
+        }
+        label(mut v,"$sv  ·  $title  ·  $ms s",if item.incident == .Confirmed { k.red } else { k.amber },13.0,ui.FACE_SEMIBOLD)
+        if evidence.next is .Some(row) {
+            button(mut v,k,"next","›",.ReviewAt(side,row),.Normal,fixed(27.0),25.0,16.0)
+            v.describe_label(k.t("Next $sv event of this type","$sv 下一次同类事件"))
+        }
+        if w >= 680.0 { label(mut v,"${library.component(key.part)}  ·  ${ev.sample}",k.faint,11.5) }
+        if w >= 720.0 && ev.detail is .Some(line) {
+            cell(mut v,"raw",line,.Fill,k.muted,11.5)
+            v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }
+            hint(mut v,line)
+        }
+        else { v.space() }
+        if !l.split && !run.config.preview { button(mut v,k,"compare-sv",k.t("Compare satellite…","对照另一颗卫星…"),.CompareSatellite,.Normal,.Hug,26.0) }
+    }
+    if evidence.prior is .Some(previous) { previous.raw_readings(mut v,k,evidence.sample,rate,w,metric_name(k,.Lock,a.cm)) }
+    v.row("adjacent",ui.Box { h: fixed(35.0), gap: 8.0, pad, align: .Center }) { mut v =>
+        let compact = w < 680.0
+        let merged = item.before.is_some() && item.before == .Some(l.epoch-std.num.min(1u64,l.epoch))
+        if !merged && evidence.prior is .Some(previous) {
+            let time = fmt(previous.sample.to_f64()/rate,3)
+            let name = if compact { k.t("Prior","上帧") } else { k.t("Prior epoch","上一历元") }
+            button(mut v,k,"prior","$name  $time s",.Seek(previous.epoch),.Normal,.Fill,26.0,11.5)
+        }
+        for after in [false,true] {
+            if after && item.attempt is .Some(index) {
+                let search = a.events.entries[index]
+                let time = fmt(search.sample.to_f64()/rate,3)
+                let name = if compact { k.t("Try","重捕") } else { k.t("Attempt","重捕尝试") }
+                button(mut v,k,"attempt","$name  $time s",.ReviewAt(side,search.row),.Normal,.Fill,26.0,11.5)
+            }
+            let name = if after { k.t("Next lock","下次锁定") } else if compact { k.t("Last lock","上次锁定") }
+                else if merged { k.t("Prior epoch · locked","上一历元 · 已锁定") } else { k.t("Previous lock","上次锁定") }
+            let point = if after { item.after } else { item.before }
+            if point is .Some(at) {
+                let time = fmt(a.file.marks[at].sample.to_f64()/rate,3)
+                button(mut v,k,"lock-$after","$name  $time s",.Seek(at),.Normal,.Fill,26.0,11.5)
+            } else if after && evidence.through is .Some(until) {
+                let time = fmt(a.file.marks[until].sample.to_f64()/rate,3)
+                let status = if compact { k.t("No lock to $time s","至 $time s 未锁定") } else { k.t("No lock through $time s","观测至 $time s，未锁定") }
+                cell(mut v,"observed",status,.Fill,k.muted,11.5,ui.FACE_MEDIUM,.Center)
+            } else if after || evidence.prior.is_none() { cell(mut v,"no-lock-$after","$name  —",.Fill,k.faint,11.5,ui.FACE_MEDIUM,.Center) }
+        }
+    }
+}
+
+test "chronological event pages keep equal-sample rows and wrap through the selected satellite only" {
+    let marks: Vec<library.Mark> = []
+    for i in 0..101u64 {
+        let m = library.mark(receiver.Epoch { sample: i+1, total: 101 })
+        m.stamps = .Some([library.Stamp { sample: i+1, kind: .Loss, prn: 16 },
+            library.Stamp { sample: i+1, kind: .Loss, prn: 31 },library.Stamp { sample: i+1, kind: .Search, prn: 16 }])
+        marks.push(move m)
+    }
+    let log = EventIndex {}; log.extend(marks)
+    let l = Location { epoch: 75, event_slot: .Some(0) }
+    let list = l.page_of_events(log,64)
+    assert list.total == 303 && list.page == 3 && list.rows.len() == 64
+    assert list.rows[33].row == EventRow { epoch: 75, slot: 0 }
+    assert l.neighbour(log,true) == .Some(EventRow { epoch: 75, slot: 1 })
+    assert l.neighbour(log,false) == .Some(EventRow { epoch: 74, slot: 2 })
+    l.panes.left = Pane { prn: 16, event_prn: true }
+    l.event_kind = .Some(.Loss); l.event_page = .Some(std.u64.MAX)
+    let last = l.page_of_events(log,64)
+    assert last.total == 101 && last.page == 1 && last.rows.len() == 37
+    assert last.rows[36].row == EventRow { epoch: 100, slot: 0 }
+    l.epoch = 100
+    assert l.neighbour(log,true) == .Some(EventRow { epoch: 0, slot: 0 })
+    l.epoch = 0
+    assert l.neighbour(log,false) == .Some(last.rows[36].row)
+    l.event_kind = .Some(.Locked)
+    assert l.neighbour(log,true).is_none() && l.page_of_events(log,64).total == 0
+    assert l.neighbour(EventIndex {},false).is_none()
+}
+
+test "implicit selection fits the relevant loss in a short page and preserves an explicit selection" {
+    let m = library.mark(receiver.Epoch { sample: 100, total: 100 })
+    let events: Vec<library.Stamp> = []
+    for prn in 1..26u64 { events.push(library.Stamp { sample: 100, prn, kind: .Weak }) }
+    events.push(library.Stamp { sample: 100, prn: 13, kind: .Loss })
+    m.stamps = .Some(move events)
+    let log = EventIndex {}; let marks = [move m]; log.extend(marks)
+    let l = Location { log: true }
+    l.panes.left.prn = 13
+    assert l.focus_event(log) == .Some(EventRow { epoch: 0, slot: 25 })
+    assert l.page_of_events(log,4).page == 6
+    assert l.neighbour(log,true) == .Some(EventRow { epoch: 0, slot: 0 })
+    l.event_slot = .Some(5)
+    assert l.page_of_events(log,4).page == 1
+    l.incident = .Some(.Unconfirmed)
+    assert l.focus_event(log) == .Some(EventRow { epoch: 0, slot: 25 }) && l.page_of_events(log,4).total == 1
+    l.incident = .Some(.Confirmed)
+    assert l.focus_event(log).is_none() && l.page_of_events(log,4).total == 0
+}
+
+test "a loss is bounded by actual same-component locks, never a search, weak observation or another loss" {
+    let trace = library.Trace { prn: 16, part: .Ca, segment: 1, weak: false, cn0: 34.0, hz: 0.0, dll: 0.0,
+        pll: 0.0, code: 0.0, lock: 0.9, range: .None, residual: .None, sigma: .None }
+    let marks: Vec<library.Mark> = []
+    for sample in [5100u64,5200,5500,6300,6400] {
+        let m = library.mark(receiver.Epoch { sample, total: 6400 })
+        // Exercise the trace-only fallback with no satellite snapshot column.
+        m.activity = .None; marks.push(move m)
+    }
+    marks[0].traces = .Some([trace]); marks[1].stamps = .Some([library.Stamp { sample: 5200, kind: .Loss, prn: 16 }])
+    marks[2].stamps = .Some([library.Stamp { sample: 5500, kind: .Recovered, prn: 16, detail: .Some("REACQ G16 searching") }])
+    marks[2].traces = .Some([library.Trace { part: .Cp, ..trace }]); marks[3].traces = .Some([library.Trace { weak: true, ..trace }])
+    let log = EventIndex {}; log.extend(marks[0..4])
+    assert log.entries[0].before == .Some(0) && log.entries[0].after.is_none()
+    assert log.entries[0].incident == .Confirmed && log.entries[0].attempt == .Some(1)
+    assert log.entries[1].kind == .Search && log.entries[1].incident == .Searching
+    marks[4].traces = .Some([library.Trace { segment: 2, ..trace }])
+    log.extend(marks[4..]); assert log.entries[0].after == .Some(4)
+    let whole = EventIndex {}; whole.extend(marks); assert whole.entries == log.entries
+    assert whole.locks(3).data == Interrupt { pending: 1u64<<16 }
+    assert whole.locks(4).data == Interrupt { restored: 1u64<<16 }
+    marks[3].stamps = .Some([library.Stamp { sample: 6300, kind: .Loss, prn: 16 }])
+    let second = EventIndex {}; second.extend(marks)
+    assert second.entries[0].after.is_none() && second.entries[2].after == .Some(4)
+    assert second.locks(3).data == Interrupt {} && second.locks(4).data == Interrupt {}
+}

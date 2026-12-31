@@ -1,0 +1,479 @@
+namespace gnsscope
+
+@derive(Copy, Eq, std.Json)
+pub enum Page { Overview, Signal, Acquisition, Tracking, Navigation, Observations, Position, Compare }
+
+pub const PAGES: [Page; 8] = [.Overview,.Signal,.Acquisition,.Tracking,.Navigation,.Observations,.Position,.Compare]
+pub const SIGNALS: [radio.Family; 5] = [.L1Ca,.L1C,.L2C,.L5,.B1I]
+
+@derive(Copy, Eq, std.Json)
+pub enum Chart { Time, Power, Grid, Strength, Frequency, Range, Phase, Error, Path, Position, Velocity, Clock, Residual, Lock, Code, Sigma, Rms, Pdop, Waterfall, Profile }
+
+@derive(Copy, Eq, std.Json)
+pub struct Pane {
+    page: Page = .Overview, prn: u64 = 0, single: bool = false, hidden: u64 = 0,
+    metric: Chart = .Strength, surface: bool = false, event_prn: bool = false,
+    scan: u64 = 0, frequency_zoom: u64 = 1, frequency_bin: u64 = 512,
+    matrix: Option<u64> = .None, bin: Option<u64> = .None,
+    a: Option<u64> = .None, b: Option<u64> = .None,
+    @std.Json(omit_empty) anchor_bins: Option<u64> = .None,
+    waterfall: bool = false, hold: bool = false, history: u64 = 0, contrast: u64 = 0,
+    @std.Json(omit_empty) peak_from: Option<u64> = .None,
+    @std.Json(omit_empty) window: Option<PlotWindow> = .None,
+    @std.Json(omit_empty) vertical: Option<Vertical> = .None,
+    @std.Json(omit_empty) table: Option<SatelliteTable> = .None,
+    @std.Json(omit_empty) profile: Option<ProfileView> = .None,
+    @std.Json(omit_empty) grid_view: Option<GridView> = .None,
+    @std.Json(omit_empty) grid_epoch: Option<u64> = .None,
+    @std.Json(omit_empty) levels: Option<LevelMode> = .None,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Panes { left: Pane = Pane {}, right: Pane = Pane { page: .Tracking } }
+
+pub fn Panes.at(p: Panes, side: u64) -> Pane { if side == 0 { p.left } else { p.right } }
+pub fn Panes.set(mut p: Panes, side: u64, pane: Pane) { if side == 0 { p.left = pane } else { p.right = pane } }
+
+@derive(Copy, Eq, std.Json)
+pub struct Location {
+    epoch: u64 = 0, panes: Panes = Panes {},
+    side: u64 = 0, split: bool = false, zoom: u64 = 1, log: bool = false,
+    reference: Option<u64> = .None, pin: Option<u64> = .None,
+    @std.Json(omit_empty) pin_prn: Option<u64> = .None,
+    @std.Json(omit_empty) event_kind: Option<receiver.Kind> = .None,
+    @std.Json(omit_empty) incident: Option<Incident> = .None,
+    @std.Json(omit_empty) event_slot: Option<u64> = .None,
+    @std.Json(omit_empty) event_page: Option<u64> = .None,
+    @std.Json(omit_empty) timeline: Option<RailMetric> = .None,
+}
+
+pub fn Location.active(l: Location) -> Pane { l.panes.at(l.side) }
+
+@derive(Eq, std.Json)
+pub struct Checkpoint { id: i64, location: Location }
+
+@derive(Eq, std.Json)
+pub struct Layout {
+    title: str, panes: Panes, split: bool, runs: bool, inspector: bool,
+    @std.Json(omit_empty) focus: Option<bool> = .None,
+    @std.Json(omit_empty) widths: Option<Widths> = .None,
+    @std.Json(omit_empty) side: Option<u64> = .None,
+    @std.Json(omit_empty) source: Option<i64> = .None,
+}
+
+@derive(Eq, std.Json)
+pub struct Preferences {
+    zh: bool = true, dark: bool = true, classic: bool = false, accent: u64 = 0,
+    @std.Json(omit_empty) system_theme: Option<bool> = .None,
+    reduced: bool = false, resume: bool = true, left: bool = true, right: bool = true,
+    @std.Json(omit_empty) hide_events: Option<bool> = .None,
+    left_width: f32 = 232.0, right_width: f32 = 260.0,
+    last: i64 = 0, checkpoints: Vec<Checkpoint> = [], info: Vec<library.RecordInfo> = [],
+    @std.Json(omit_empty) projects: Option<Projects> = .None,
+    presets: Vec<library.Preset> = [], layouts: Vec<Layout> = [],
+}
+
+pub fn Preferences.record(p: Preferences, id: i64) -> Option<u64> {
+    for i in 0..p.info.len() { if p.info[i].id == id { return .Some(i) } }
+    .None
+}
+
+// Validate persisted indices against the source run. A saved layout may be
+// applied to a shorter recording only after discarding run-local state.
+pub fn Pane.valid(p: Pane, last: u64 = std.u64.MAX) -> bool {
+    if p.prn > 63 || p.frequency_zoom == 0 || p.frequency_zoom > 1024 || p.frequency_bin >= 1024 || p.history >= 4 || p.contrast >= 3 { return false }
+    if p.scan > last || (p.peak_from ?? 0) > last || (p.grid_epoch ?? 0) > last { return false }
+    if p.window is .Some(w) && (w.first >= w.end || w.end-1 > last) { return false }
+    if p.page == .Signal {
+        let n = p.anchor_bins ?? 1024
+        if n == 0 || n > 1024 || (p.a ?? 0) >= n || (p.b ?? 0) >= n { return false }
+    } else if p.anchor_bins.is_some() || (p.a ?? 0) > last || (p.b ?? 0) > last { return false }
+    if p.vertical is .Some(y) && (!y.bounds.valid() || y.metric is .Profile | .Grid | .Waterfall | .Time | .Power | .Path) { return false }
+    if p.table is .Some(t) && !t.valid(p.page) { return false }
+    if p.grid_view is .Some(g) && (g.zoom == 0 || g.zoom > 256 || g.left >= 65536 || g.bottom >= 65536 ||
+        !(g.yaw >= 0.0 && g.yaw <= 360.0 && g.tilt >= 8.0 && g.tilt <= 82.0)) { return false }
+    if (p.bin ?? 0) >= 65536u64*65536 { return false }
+    if p.profile is .Some(state) {
+        if state.selected is .Some(key) && (!key.valid() || key.part == .I5) { return false }
+        if state.data is .Some(d) && (!d.key.valid() || is_pilot(d.key) || d.key.part == .I5 || !d.chip.is_finite()) { return false }
+        if state.pilot is .Some(d) && (!d.key.valid() || !is_pilot(d.key) || !d.chip.is_finite()) { return false }
+    }
+    true
+}
+
+pub fn Preferences.location_for(p: Preferences, id: i64) -> Option<Location> {
+    for item in p.checkpoints { if item.id == id { return .Some(item.location) } }
+    .None
+}
+
+pub fn restore_location(saved: Option<Location>, last: u64) -> Location {
+    let end = Location { epoch: last }
+    let .Some(l) = saved else { return end }
+    if l.epoch > last || l.side > 1 || l.zoom == 0 || l.zoom > 4096 || (!l.split && l.side > 0) ||
+        (l.pin ?? 0) > last || (l.reference ?? 0) > last || (l.pin_prn ?? 0) > 63 ||
+        !l.panes.left.valid(last) || !l.panes.right.valid(last) {
+        return end
+    }
+    if l.pin.is_none() { l.pin_prn = .None }
+    l
+}
+
+// An old checkpoint may have been taken before the last records were
+// flushed. Drop only stale selections whose bounds require the actual index.
+pub fn Location.check_index(mut l: Location, marks: [library.Mark]) {
+    if l.epoch >= marks.len() { return }
+    if l.event_slot is .Some(slot) && slot >= marks[l.epoch].events { l.event_slot = .None; l.event_page = .None }
+    for side in 0..2u64 {
+        let p = l.panes.at(side)
+        if p.grid_epoch is .Some(j) && (j >= marks.len() || (p.matrix ?? 0) >= (marks[j].scans ?? 0)) {
+            p.clear_grid(); l.panes.set(side,p)
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Panel { Closed, Commands, Export, Figure, Record, Presets, Manage, Settings, ConfirmCancel, ClearDraft, Library, Projects, Config, Compare, Controls, Axis, Notes, History, Examples, Exit, Delete, Context, Calendar }
+
+@derive(Copy, Eq)
+pub enum Filter { All, Complete, Active, Failed, Hidden }
+
+@derive(Copy)
+pub struct Hover {
+    kind: Chart, side: u64, x: f32, y: f32, rail: f32 = 0.0,
+    note_width: f32 = 0.0, timeline: bool = false,
+    point: Option<PathPoint> = .None,
+    delay: Option<DelayCursor> = .None,
+    prompt: Option<PromptPick> = .None,
+    level_prn: u64 = 0,
+}
+
+pub struct ScanCache { epoch: Option<u64> = .None, peaks: Vec<radio.Peak> = [] }
+
+pub struct Analysis {
+    file: library.Replay = library.Replay { id: 0, folder: "", phase: .Queued },
+    cm: Option<library.CmSource> = .None,
+    scenario: Option<library.Run> = .None,
+    current: receiver.Epoch = receiver.Epoch { sample: 0, total: 0 },
+    pinned: Option<receiver.Epoch> = .None,
+    location: Location = Location {}, back: Vec<Location> = [], ahead: Vec<Location> = [],
+    hover: Option<Hover> = .None, grid_drag: Option<GridDrag> = .None,
+    scrub: Option<Scrub> = .None,
+    armed: Option<Armed> = .None,
+    box_side: Option<u64> = .None, brush: Option<Brush> = .None, expanded: bool = false,
+    playing: bool = false, follow: bool = false, speed: u64 = 1,
+    played_ns: u64 = 0, play_sample: u64 = 0,
+    scans: Vec<ScanCache> = [],
+    spectra: analysis.Spectra = analysis.Spectra {},
+    spectrum_error: str = "",
+    channels: Vec<ChannelHistory> = [], next_channel: u64 = 0,
+    levels: LevelHistory = LevelHistory {},
+    aligned: analysis.ElapsedIndex = analysis.ElapsedIndex {},
+    changes_open: bool = false,
+    events: EventIndex = EventIndex {},
+    loss: Option<LossEvidence> = .None,
+}
+
+pub fn Analysis.length(a: Analysis) -> u64 { a.file.marks.len() }
+pub fn Analysis.last(a: Analysis) -> u64 { std.num.max(a.length(),1u64)-1 }
+pub fn Analysis.range(a: Analysis) -> (u64,u64) {
+    let n = a.length()
+    if a.scrub is .Some(d) && d.end <= n { return (d.first,d.end) }
+    let size = std.num.min(n,std.num.max(2u64,n/a.location.zoom))
+    let lo = std.num.min(n-size,a.location.epoch-std.num.min(a.location.epoch,size/2))
+    (lo,lo+size)
+}
+
+pub fn Analysis.remember(mut a: Analysis) {
+    if a.length() == 0 { return }
+    if a.back.len() == 64 { let _ = a.back.remove(0) ?? Location {} }
+    if a.back.is_empty() || a.back[a.back.len()-1] != a.location { a.back.push(a.location) }
+    a.ahead.clear()
+}
+
+pub fn Analysis.scan_cache(mut a: Analysis) needs { std.sys.Fs } fails { receiver.Error } {
+    if a.length() == 0 { return }
+    let l = a.location
+    if l.panes.left.page != .Acquisition && (!l.split || l.panes.right.page != .Acquisition) { return }
+    while a.scans.len() < 2 { a.scans.push(ScanCache {}) }
+    for side in 0..2u64 {
+        let p = l.panes.at(side)
+        if p.page != .Acquisition || (side == 1 && !l.split) { continue }
+        let pos = l.epoch+1
+        let skip = p.scan
+        let at: Option<u64> = .None
+        while pos > 0 {
+            pos -= 1
+            if (a.file.marks[pos].scans ?? 0) == 0 { continue }
+            at = .Some(pos)
+            if skip == 0 { break }
+            skip -= 1
+        }
+        p.scan -= skip
+        if a.scans[side].epoch == at { a.location.panes.set(side,p); continue }
+        let next = ScanCache { epoch: at }
+        if at is .Some(j) { let e = a.file.load(j)?; next.peaks = move e.peaks }
+        a.scans[side] = move next
+        if p.grid_epoch != at { p.clear_grid() }
+        if a.grid_drag is .Some(d) && d.side == side { a.grid_drag = .None }
+        a.location.panes.set(side,p)
+    }
+}
+
+pub fn Analysis.seek(mut a: Analysis, index: u64) needs { std.sys.Fs } fails { receiver.Error } {
+    if a.length() == 0 { return }
+    let at = std.num.min(index,a.last())
+    if a.current.total == 0 || a.current.sample != a.file.marks[at].sample {
+        let e = a.file.load(at)?
+        a.spectrum_error = ""
+        a.current = move e
+    }
+    let moved = a.location.epoch != at
+    if moved { a.location.event_slot = .None; a.location.event_page = .None }
+    a.location.epoch = at
+    for side in 0..2u64 {
+        let pane = a.location.panes.at(side)
+        if (pane.peak_from ?? 0) > at { pane.peak_from = .Some(at) }
+        if pane.window is .Some(w) {
+            if w.first >= w.end || w.end > a.length() { pane.window = .None }
+            else if moved && (at < w.first || at >= w.end) {
+                let size = w.end-w.first
+                let first = std.num.min(a.length()-size,at-std.num.min(at,size/2))
+                pane.window = .Some(PlotWindow { first, end: first+size })
+            }
+        }
+        a.location.panes.set(side,pane)
+    }
+    if a.location.pin is .Some(p) && p < a.length() {
+        if a.pinned is .Some(old) && old.sample == a.file.marks[p].sample { () }
+        else { a.pinned = .Some(a.file.load(p)?) }
+        // Earlier workspaces saved just the epoch. Resolve the satellite once
+        // from that snapshot, before further navigation can change the pane.
+        if a.location.pin_prn.is_none() && a.pinned is .Some(e) {
+            a.location.pin_prn = .Some(focused(e,a.location.active()))
+        }
+    } else { a.pinned = .None; a.location.pin_prn = .None }
+    a.sync_loss()?
+    a.scan_cache()?
+}
+
+pub fn Analysis.jump(mut a: Analysis, at: u64) needs { std.sys.Fs } fails { receiver.Error } {
+    a.remember()
+    a.follow = false; a.playing = false
+    a.seek(at)?
+}
+
+pub fn Analysis.history(mut a: Analysis, forward: bool) needs { std.sys.Fs } fails { receiver.Error } {
+    if forward {
+        let target = a.ahead.pop() catch { _ => return }
+        a.back.push(a.location); a.location = target
+    } else {
+        let target = a.back.pop() catch { _ => return }
+        a.ahead.push(a.location); a.location = target
+    }
+    a.playing = false; a.follow = false; a.hover = .None
+    a.seek(a.location.epoch)?
+}
+
+pub struct Desk {
+    store: library.Store, runs: Vec<library.Run> = [], prefs: Preferences = Preferences {},
+    active: i64 = 0, selected: i64 = 0, paused: bool = false, stopping: bool = false,
+    auto_start: bool = true, draft: Draft, editing: bool = true, drafts: Vec<Draft> = [],
+    analysis: Analysis = Analysis {}, saved: Draft = Draft {},
+    input: Inspection = Inspection {}, dragging: bool = false, preset_token: u64 = 0,
+    change: Option<SavedChange> = .None,
+    menu: Option<ContextMenu> = .None,
+    hint: Hint = Hint {},
+    key_steps: Vec<KeyStep> = [],
+    calendar: Calendar = Calendar {},
+    panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
+    settings_page: SettingsPage = .General, settings_size: ui.Size = ui.Size.new(744.0,488.0),
+    theme_due: u64 = 0, theme_unknown: bool = false,
+    folds: [Option<bool>; 7] = [.None; 7],
+    resizing: Option<Resize> = .None,
+    info: str = "", error: str = "", query: str = "", filter: Filter = .All, favorites: bool = false,
+    organizer: Organizer = Organizer {},
+    command: str = "", command_row: u64 = 0, entry: str = "", group: str = "", notes: NoteEditor = NoteEditor {}, target: i64 = 0,
+    controls: ControlPicker = ControlPicker {},
+    saving: bool = false, deleting: i64 = 0, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
+    experiment: Experiment = Experiment {}, study: Option<analysis.Preview> = .None, studying: bool = false,
+    baseline: RunPin = RunPin {},
+    figure: FigureForm = FigureForm {}, figure_style: Option<paper.Preset> = .None,
+    catalog: Catalog = Catalog {}, pending: Option<library.Run> = .None, browsing: bool = false,
+    heatmaps: [Texture; 2] = [Texture {}; 2],
+    plots: PlotCache = PlotCache {},
+    opening: Opening = Opening {},
+    waterfalls: [WaterImage; 2] = [WaterImage {}; 2], reading_replay: bool = false, channel_first: bool = false,
+}
+
+pub fn Desk.index(s: Desk, id: i64) -> Option<u64> {
+    if id <= 0 { return .None }
+    for i in 0..s.runs.len() { if s.runs[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Desk.rate(s: Desk) -> f64 {
+    if s.analysis.scenario is .Some(r) { return r.config.rate.to_f64() }
+    if s.index(s.selected) is .Some(i) { s.runs[i].config.rate.to_f64().max(1.0) } else { 1.0 }
+}
+
+pub fn Desk.title(s: Desk, run: library.Run) -> str {
+    if s.prefs.record(run.id) is .Some(j) && !s.prefs.info[j].title.is_empty() { return s.prefs.info[j].title.clone() }
+    if run.config.example is .Some(example) { return example_name(example,s.prefs.zh) }
+    std.path.file_name_in(std.path.host_flavor(),run.config.file) ?? run.config.file.clone()
+}
+
+pub fn Desk.matches(s: Desk, r: library.Run) -> bool {
+    let x = s.prefs.record(r.id)
+    let hidden = if x is .Some(i) { s.prefs.info[i].hidden } else { false }
+    if (s.filter == .Hidden) != hidden { return false }
+    if s.favorites && (x.is_none() || !s.prefs.info[x ?? 0].starred) { return false }
+    if s.filter == .Active && !(r.phase is .Running | .Queued) { return false }
+    if s.filter == .Complete && r.phase != .Complete { return false }
+    if s.filter == .Failed && !(r.phase is .Interrupted | .Failed | .Cancelled) { return false }
+    if s.organizer.scope is .Some(scope) && s.prefs.project_for(r) != scope { return false }
+    if s.query.trim().is_empty() { return true }
+    let q = std.text.ascii_lower_str(s.query.trim())
+    if q.starts_with("#") { return q == "#${r.id}" }
+    let date = std.time.format_rfc3339(std.time.Timestamp { ns: r.started })
+    if std.text.ascii_lower_str("${s.title(r)} ${r.config.signal_id()} ${r.config.file} $date").contains(q) { return true }
+    if std.text.ascii_lower_str(s.prefs.project_for(r)).contains(q) { return true }
+    if x is .Some(i) {
+        if s.prefs.info[i].memo is .Some(text) && std.text.ascii_lower_str(text).contains(q) { return true }
+        for n in s.prefs.info[i].notes { if std.text.ascii_lower_str(n.text).contains(q) { return true } }
+    }
+    false
+}
+
+pub fn Desk.checkpoint(mut s: Desk) {
+    if s.selected <= 0 || s.analysis.file.id != s.selected || s.analysis.length() == 0 { return }
+    let id = s.selected
+    s.prefs.last = id
+    s.prefs.checkpoints.retain(|x| x.id != id)
+    s.prefs.checkpoints.push(Checkpoint { id, location: s.analysis.location })
+}
+
+pub fn Desk.persist(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.unattended { return }
+    s.checkpoint()
+    s.store.put("workbench.v1",std.json.encode(s.prefs))?
+}
+
+pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.Error } {
+    if id == library.PREVIEW && s.selected == id { s.show_example(); return }
+    let .Some(i) = s.index(id) else { fail .Invalid("Unknown run #$id") }
+    if s.input.launch.is_some() { s.input.clear() }
+    if id == s.selected && s.opening.error.is_empty() && (s.analysis.file.phase == s.runs[i].phase || s.opening.wanted != 0) {
+        // An explicit choice takes priority over automatic startup recovery.
+        s.opening.fallback.clear()
+        s.editing = false; s.panel = .Closed; return
+    }
+    let r = s.runs[i]
+    let next = Analysis { cm: r.cm_source() }
+    next.file = library.Replay { id, folder: s.store.folder(id), phase: r.phase }
+    let request: Option<std.Box<IndexRead>> = .None
+    if r.phase == .Complete || r.summary.epochs > 0 || (r.phase == .Interrupted && r.summary.history.is_none() && (std.sys.Fs.exists("${next.file.folder}/index") ?? false)) {
+        let read = IndexRead.new(s,r)
+        if s.opening.background { request = .Some(std.Box.new(move read)) }
+        else { next = read.read(std.sync.Atomic.new(false))? }
+    }
+    next.follow = r.phase == .Running
+    let saved = Draft.new(r.config)
+    s.checkpoint()
+    s.opening.clear()
+    if request.is_some() {
+        s.opening.serial += 1; s.opening.wanted = s.opening.serial
+        s.opening.request = move request
+    }
+    s.saved = move saved
+    s.analysis = move next; s.selected = id; s.editing = false; s.panel = .Closed
+    s.extend_pairs()
+    s.error = ""; s.info = ""
+}
+
+pub fn Desk.new(store: library.Store, unattended: bool, background: bool = false) -> Desk needs { std.sys.Fs } fails { receiver.Error } {
+    let s = Desk { store: store.clone(), runs: store.runs()?, draft: Draft.new(desktop_defaults(.L1Ca)), unattended }
+    s.opening.background = background
+    if store.get("workbench.v1")? is .Some(json) {
+        s.prefs = std.json.decode<Preferences>(json) catch { _ => fail .Archive("Invalid workbench preferences") }
+        s.prefs.left_width = s.prefs.left_width.clamp(196.0,360.0)
+        s.prefs.right_width = s.prefs.right_width.clamp(220.0,400.0)
+    }
+    if store.get("experiments.v1")? is .Some(saved) { s.restore_experiment(saved) }
+    if store.get("figures.v1")? is .Some(raw) && (try std.json.decode<paper.Preset>(raw)) is .Ok(p) && p.style.valid() {
+        s.figure_style = .Some(move p)
+    }
+    if s.prefs.resume {
+        let ids: Vec<i64> = []
+        if s.prefs.last > 0 { ids.push(s.prefs.last) }
+        for r in s.runs { if r.phase == .Complete && r.id != s.prefs.last { ids.push(r.id) } }
+        for i in 0..ids.len() {
+            s.select(ids[i]) catch { e => { s.error = library.explain(e); continue } }
+            if s.opening.wanted != 0 {
+                let j = ids.len()
+                while j > i+1 { j -= 1; s.opening.fallback.push(ids[j]) }
+            }
+            break
+        }
+    }
+    move s
+}
+
+test "checkpoint keeps two independent panes and rejects invalid cursors and zoom" {
+    let l = Location { epoch: 4, pin: .Some(3), reference: .Some(8), side: 1, split: true, zoom: 2 }
+    l.panes.left.prn = 19; l.panes.right.prn = 7
+    let p = Preferences { checkpoints: [Checkpoint { id: 7, location: l }] }
+    assert restore_location(p.location_for(7),12) == l
+    assert restore_location(p.location_for(7),6) == Location { epoch: 6 }
+    assert restore_location(p.location_for(3),9) == Location { epoch: 9 }
+    p.checkpoints[0].location.panes.right.frequency_zoom = 0
+    assert restore_location(p.location_for(7),12) == Location { epoch: 12 }
+}
+
+test "saved time, spectrum, grid and delay cursors have distinct domains" {
+    let key = radio.Key { prn: 3, part: .Cp }
+    let profile = ProfileView { selected: .Some(key), pilot: .Some(DelayCursor { key, chip: -0.25 }), raw: .Some(true), plot: .Some(.Prompt) }
+    let track = Pane { page: .Tracking, prn: 3, profile: .Some(profile), metric: .Profile,
+        window: .Some(PlotWindow { first: 4, end: 10 }), table: .Some(SatelliteTable { key: .Dll, offset: 54.0 }) }
+    let signal = Pane { page: .Signal, anchor_bins: .Some(512), a: .Some(511), b: .Some(0) }
+    let l = Location { epoch: 4, side: 1, split: true, panes: Panes { left: track, right: signal } }
+    let prefs = Preferences { checkpoints: [Checkpoint { id: 2, location: l }] }
+    assert restore_location(prefs.location_for(2),9) == l && restore_location(prefs.location_for(2),8) == Location { epoch: 8 }
+    let other = track.for_run()
+    assert other.valid(0) && other.channel_plot() == .Prompt && !other.raw_channels() && other.window.is_none()
+    assert !Pane { a: .Some(512), ..signal }.valid(9) && !Pane { page: .Overview, ..signal }.valid(9)
+    assert !Pane { window: .Some(PlotWindow { first: 8, end: 8 }) }.valid(9) && !Pane { peak_from: .Some(10) }.valid(9)
+    assert !Pane { vertical: .Some(Vertical { metric: .Strength, bounds: analysis.Bounds { lo: 1.0, hi: 1.0 } }) }.valid()
+    assert !Pane { table: .Some(SatelliteTable { offset: -1.0 }) }.valid() && !Pane { page: .Navigation, ..track }.valid()
+    assert !Pane { grid_view: .Some(GridView { zoom: 0 }) }.valid() && !Pane { grid_view: .Some(GridView { tilt: 90.0 }) }.valid()
+    assert !Pane { profile: .Some(ProfileView { data: profile.pilot }) }.valid()
+    assert !Pane { profile: .Some(ProfileView { pilot: .Some(DelayCursor { key, chip: std.f64.NAN }) }) }.valid()
+    assert !Pane { profile: .Some(ProfileView { selected: .Some(radio.Key { part: .Ca, prn: 33 }) }) }.valid()
+    let mark = library.mark(receiver.Epoch { sample: 1, total: 1 })
+    mark.events = 2; mark.scans = .Some(1)
+    let location = Location { event_slot: .Some(1), panes: Panes { left: Pane { matrix: .Some(0), grid_epoch: .Some(0) } } }
+    let marks = [mark]
+    let good = location; location.check_index(marks); assert location == good
+    location.event_slot = .Some(2); location.panes.left.matrix = .Some(1); location.check_index(marks)
+    assert location == Location {}
+}
+
+test "uneven sample times survive zoom, timeline preview and segment breaks" {
+    let pane = Pane { frequency_zoom: 4 }
+    assert pane.cursor(256) == 128 && pane.cursor(1024) == 512
+    assert bins(pane,256) == (96u64,160u64)
+    let a = Analysis {}
+    for sample in [10u64,20,30,32] { a.file.marks.push(library.mark(receiver.Epoch { sample, total: 32 })) }
+    assert a.index_at(0.5) == 1
+    assert a.index_at(0.97) == 3
+    a.location.epoch = 3; a.location.zoom = 2
+    assert a.range() == (2u64,4u64)
+    assert a.index_at(0.5) == 2
+    assert a.index_at(0.51) == 3
+    a.hover = .Some(Hover { kind: .Grid, side: 0, x: 0.0, y: 0.1 })
+    assert a.preview(0) == 3
+    a.hover = .Some(Hover { kind: .Strength, side: 0, x: 0.0, y: 0.1 })
+    assert a.preview(0) == 2 && a.preview(1) == 3 && a.location.epoch == 3
+    let t = library.Trace { prn: 28, part: .Q5, segment: 2, weak: true, cn0: 33.3, hz: 0.0, dll: 0.0,
+        pll: 0.0, code: 0.0, lock: 0.5, range: .None, residual: .None, sigma: .None }
+    assert measure(t,.Strength) == .Some(33.3) && measure(t,.Frequency).is_none()
+}

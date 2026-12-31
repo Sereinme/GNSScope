@@ -1,0 +1,92 @@
+namespace history
+
+pub fn cm_state(label: str) -> receiver.State fails { receiver.Error } {
+    match label {
+        "PullIn" => .Trial, "Locked" => .Locked, "Weak" => .Weak, "Lost" => .Lost, "Searching" => .Search,
+        _ => fail .Archive("Unexpected CM diagnostic state"),
+    }
+}
+
+// Rune keeps two independent rolling windows. Subtract the retained events
+// from the lifetime counters to recover the state at the first visible event.
+// A trial ends with exactly one Locked or TrialFailed. Only a confirmed arc
+// can have a Lost event, and its next successful lock is a recovery.
+@derive(Copy, Eq)
+priv struct CmCounts {
+    peaks: u64 = 0, retries: u64 = 0, locks: u64 = 0, failures: u64 = 0, losses: u64 = 0,
+}
+
+priv fn CmCounts.valid(c: CmCounts) -> bool {
+    let ended = c.locks+c.failures
+    if c.peaks < ended || c.peaks > ended+1 || c.retries > c.peaks || c.losses > c.locks || c.locks > c.losses+1 { return false }
+    if c.locks == 0 { return c.retries == 0 }
+    if c.retries >= c.peaks || (c.losses == 0 && c.retries != 0) || c.retries < c.locks-1 { return false }
+    if c.locks > c.losses { return c.peaks == ended }
+    c.peaks == ended || c.retries >= c.locks
+}
+
+priv fn CmCounts.take(mut c: CmCounts, label: str) -> receiver.Kind fails { receiver.Error } {
+    let active = c.locks > c.losses
+    let trial = c.peaks > c.locks+c.failures
+    if !active && !trial && label == (if c.losses > 0 { "Reacquired" } else { "Acquired" }) {
+        c.peaks += 1
+        if c.losses > 0 { c.retries += 1 }
+        return .Acquired
+    }
+    if trial && label == "Locked" { c.locks += 1; return if c.losses > 0 { .Recovered } else { .Locked } }
+    if trial && label == "TrialFailed" { c.failures += 1; return .Rejected }
+    if active && label == "Lost" { c.losses += 1; return .Loss }
+    fail .Archive("Invalid CM event sequence")
+}
+
+pub fn Snapshot.cm_header(mut s: Snapshot, v: std.json.Cursor) fails { receiver.Error, std.json.Bad } {
+    s.preview_count = v.field("epoch_count")?.as_u64()?
+    s.preview_event_count = v.field("event_count")?.as_u64()?
+    s.preview_locked = v.field("locked_epochs")?.as_u64()?
+    s.preview_state = cm_state(v.field("state")?.as_str()?)?
+    let totals = CmCounts { peaks: v.field("candidates")?.as_u64()?, retries: v.field("reacquisition_candidates")?.as_u64()?,
+        failures: v.field("trial_failures")?.as_u64()?, losses: v.field("losses")?.as_u64()?, locks: v.field("reacquisitions")?.as_u64()? }
+    for n in [totals.peaks,totals.retries,totals.failures,totals.losses,totals.locks] {
+        if n > 0xffffffff { fail .Archive("CM counter out of range") }
+    }
+    if s.preview_locked != 0 { totals.locks += 1 }
+    if s.extent == 0 || s.item.config.rate != 10230000 || s.preview_count > s.extent || s.preview_locked > s.preview_count ||
+        totals.locks > s.preview_locked || totals.peaks > s.preview_count || (totals.peaks == 0 && s.preview_count != 0) ||
+        totals.peaks+totals.failures+totals.losses+totals.locks != s.preview_event_count || !totals.valid() {
+        fail .Archive("Invalid CM diagnostic counts")
+    }
+    let events = v.field("events")?
+    let key = radio.Key { part: .Cm, prn: s.item.config.prns[0] }
+    let prefix = totals
+    let last = 0u64
+    let last_end = 0u64
+    while events.next_elem()? is .Some(evt) {
+        let label = evt.field("kind")?.as_str()?
+        match label {
+            "Acquired" if prefix.peaks > 0 => prefix.peaks -= 1,
+            "Reacquired" if prefix.peaks > 0 && prefix.retries > 0 => { prefix.peaks -= 1; prefix.retries -= 1 },
+            "Locked" if prefix.locks > 0 => prefix.locks -= 1,
+            "Lost" if prefix.losses > 0 => prefix.losses -= 1,
+            "TrialFailed" if prefix.failures > 0 => prefix.failures -= 1,
+            _ => fail .Archive("Inconsistent CM event counters"),
+        }
+        let sample = evt.field("sample")?.as_u64()?
+        let decision = evt.field("decision_sample_exclusive")?.as_u64()?
+        let delay = evt.field("delay_samples")?.as_u64()?
+        let ratio = evt.field("ratio")?.as_f64()?
+        let hz = evt.field("doppler_hz")?.as_f64()?
+        if sample >= decision || decision > s.extent || sample%204600 != delay || ratio < 0.0 || !ratio.is_finite() || !hz.is_finite() ||
+            s.preview_events.len() >= 4096 || (!s.preview_events.is_empty() && (sample <= last || decision < last_end)) {
+            fail .Archive("Invalid CM event")
+        }
+        last = sample; last_end = decision
+        s.preview_events.push(receiver.Event { kind: .Note, key: .Some(key), segment: 0, sample, frequency: .Some(hz),
+            decision: .Some(decision), delay: .Some(delay), ratio: .Some(ratio), detail: .Some(label.clone()) })
+    }
+    if s.preview_events.len() != std.num.min(4096u64,s.preview_event_count) || !prefix.valid() { fail .Archive("Missing CM events") }
+    for evt in mut s.preview_events {
+        evt.segment = prefix.losses
+        evt.kind = prefix.take(evt.detail ?? "")?
+    }
+    if prefix != totals { fail .Archive("CM counts differ from the retained events") }
+}

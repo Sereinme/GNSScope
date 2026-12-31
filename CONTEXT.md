@@ -2,6 +2,8 @@
 
 本文档是 GNSScope 项目的一体语言（ubiquitous language）。所有代码、文档、Issue 必须使用这里定义的术语，不得使用同义词。
 
+`rewrite/blood` 沿用这些领域术语。下文涉及 Rust、Rune 和 Cargo 的实现细节描述稳定版对照程序。[Blood 工作台](docs/adr/0007-blood-workbench.md)使用 `radio.Key` 标识信号分量和 PRN，按独立卫星数决定定位资格。它使用独立的 `blood-runs.sqlite3` 和逐任务归档，接收机与桌面共用一份历元定义。
+
 ---
 
 ## 信号处理流程
@@ -9,10 +11,10 @@
 - **IQ 文件**（IQ file）的交错采样顺序为 `I0, Q0, I1, Q1, …`，每对 I/Q 对应一个采样时刻。GPS L1 C/A 支持有符号 `Int8` 和小端有符号 `Int16`。CTTC 回归使用 GNSS-SDR 的 `2013_04_04_GNSS_SIGNAL_at_CTTC_SPAIN`（100 秒 GPS L1 C/A，4 Msps，零中频，16 位交错采样）。
 - **LabSat 4 原生录制**（LabSat 4 native recording）指单通道、有符号 8 位 I/Q 的 `.LS4` 文件及同目录下唯一的同名 INI。读取时逐个反转 8 字节块内的字节顺序，还原按时间排列的四对 I/Q。导出的 `.dat` 已按采样顺序排列。两种文件均按复样本计数，见[成对输入验证](docs/validation/0.8.4/labsat4.md)。
 - **单路实采样**（I only）按 `I0, I1, …` 存储，每个标量对应一个采样时刻。五种信号的定位模式均支持与交错 I/Q 相同的有符号 Int8 和小端 Int16 LE。接收机以原采样率将 `(I, 0)` 送入混频器。非零中频下，采样信号频带与镜像分开时可用。零中频或中频绝对值等于采样率的一半时，多普勒正负存在镜像歧义。GPS L1C 和北斗 B1I 要求中频与零频和奈奎斯特频率均相隔至少 2.046 MHz 加多普勒搜索半宽。L2C CM 单星预览仍要求交错 `Int8` I/Q。
-- **采样率**（sample rate, fs）是每秒的采样时刻数。工作台按整数 kSps 输入，并用 Msps 显示。
+- **采样率**（sample rate, fs）是每秒的采样时刻数。Rune 工作台按整数 kSps 输入，Blood 工作台按 Hz 输入，数值需能被 1,000 整除。
 - **中频**（intermediate frequency, IF）：ADC 采样后的残余载波频率，零中频时为 0 Hz。
 - **环路带宽**（loop bandwidth）：跟踪环路（DLL/PLL）的噪声带宽，单位 Hz。
-- **捕获**（acquisition）：在频率-码相位二维搜索空间中检测 GPS L1 C/A 信号的存在，输出粗略的多普勒频率和码相位。采用**并行码相位搜索**（Parallel Code Phase Search, PCPS）——通过 FFT 将本地 PRN 码与输入信号的循环互相关一次性完成，逐多普勒频点扫描。FFT 使用 **RustFFT** 库。
+- **捕获**（acquisition）：在频率-码相位二维搜索空间中检测信号，输出粗略的多普勒频率和码相位。采用**并行码相位搜索**（Parallel Code Phase Search, PCPS），通过 FFT 计算本地 PRN 码与输入信号的循环互相关，逐多普勒频点扫描。稳定版使用 **RustFFT**，Blood 版使用 `radio` 包中的双精度 FFT。
 - **跟踪**（tracking）：对捕获到的信号进行精密跟踪，持续输出解扩后的符号、载噪比（C/N₀）和码相位/载波相位。当前生产实现采用**二阶 DLL + 二阶 Costas PLL**（两象限反正切鉴别器）。
 - **DLL**（Delay Lock Loop）：码跟踪环，采用非相干早减迟归一化鉴别器（`dll_nc_e_minus_l_normalized`），E/L 间距可配。
 - **PLL**（Phase Lock Loop）：载波相位跟踪环，默认 Costas PLL，对导航电文 180° 相位翻转免疫。
@@ -74,5 +76,5 @@
 - **L5 健康检查策略**（L5 health policy）在一次运行中固定。默认 `strict` 要求 L5 健康。`research` 允许使用标为不健康的 L5。`l1_reference` 要求同一条 MT10 指示 L1 健康，无需 L1 文件。后两者均标记 `research_only=true`。三种策略都等待本次连续跟踪段的 MT10，失锁后重新判定。旧记录按严格模式读取。
 - **合格伪距**（qualified pseudorange）要求通过所选健康检查，并满足跟踪质量、时标、星历、钟差和 Q5 信号间校正要求。`range_status` 区分 `no_lock`、`awaiting_mt10`、`unhealthy_mt10`（严格模式拒绝）、`unhealthy_l1_mt10`（L1 参考模式拒绝）、`missing_or_stale_cei`、`quality_or_time` 和 `available`。只有 `available` 表示存在合格伪距。至少四颗独立卫星有合格伪距才可尝试定位，实际入解另看 `used`。
 - **读取 chunk**（read chunk）：IQ 文件每次进入有界流式流水线的可配置批次。接收机把读取批次继续切分为 1 ms GPS L1 C/A 跟踪步；捕获可以跨多个跟踪步进行非相干累积，跟踪环仍每 1 ms 更新一次。
-- **GUI**：`gnsscope` 是唯一的桌面应用，使用 Rune 构建。工作台提供文件选择、参数配置、任务队列、诊断图表、历史重放和 CSV 导出。运行记录和界面偏好保存在 `rune-runs.sqlite3`。
-- **线程模型**：接收机在独立工作线程处理信号，按约 100 ms 的间隔通过 Rune 的 `handle.update` 提交进度和新增快照，任务结束时提交最终状态。捕获按 PRN 并行，活跃通道使用 **Rayon** 并行跟踪。各通道结果按 PRN 顺序合并，PVT 历元按时间顺序串行推进。
+- **GUI** 的稳定版程序 `gnsscope` 使用 Rune 构建。工作台提供文件选择、参数配置、任务队列、诊断图表、历史重放和 CSV 导出。Rune 运行记录和界面偏好保存在 `rune-runs.sqlite3`。
+- **线程模型**：接收机在独立工作线程处理信号。稳定版使用 **Rayon**，按约 100 ms 的间隔通过 Rune 的 `handle.update` 提交进度和新增快照。Blood 版使用任务池并行捕获和跟踪，通过有界通道交付新增历元的索引及任务终态。两版均按 PRN 顺序合并通道结果，PVT 历元按时间顺序串行推进。

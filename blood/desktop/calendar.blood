@@ -1,0 +1,141 @@
+namespace gnsscope
+
+// Browse civil dates without granting a recording any time information until
+// the user chooses a day. GPS weeks start on Sunday. The last selectable UTC
+// midnight is still in week 65535 even after the accumulated leap seconds.
+priv const FIRST_DAY: i64 = navigation.EPOCH/86400
+priv const LAST_DAY: i64 = FIRST_DAY+65536*7-1
+
+@derive(Copy, Eq)
+pub struct Calendar { day: i64 = FIRST_DAY, origin: ui.Id = ui.Id.none() }
+
+@derive(Copy, Eq)
+pub enum CalendarAction { Open(ui.Id), Month(i64), Use(i64) }
+
+priv fn allowed_day(day: i64) -> i64 { std.num.max(FIRST_DAY,std.num.min(LAST_DAY,day)) }
+
+priv fn dated_day(value: str) -> Option<i64> {
+    if value.len() != 10 { return .None }
+    let date = std.time.parse_date(value) catch { _ => return .None }
+    if std.time.format_date(date) != value { return .None }
+    .Some(allowed_day(std.time.days_from_civil(date)))
+}
+
+pub fn Calendar.start(d: Draft, today: i64, origin: ui.Id) -> Calendar {
+    let picker = Calendar { day: allowed_day(today), origin }
+    if dated_day(d.read("recording_date").trim()) is .Some(day) { picker.day = day }
+    else if d.detected is .Some(info) && info.gps is .Some(t) {
+        let value = t.utc()
+        if value.len() >= 10 && dated_day(value[..10]) is .Some(day) { picker.day = day }
+    }
+    picker
+}
+
+pub fn Calendar.shifted(p: Calendar, months: i64) -> i64 {
+    let date = std.time.civil_from_days(p.day)
+    let next = std.time.add_months(date,std.num.max(-12i64,std.num.min(12i64,months)))
+    allowed_day(std.time.days_from_civil(next))
+}
+
+// Day zero of a row is a Sunday. Keep the same IDs for the calendar and
+// programmatic keyboard focus, including the partial rows at the GPS limits.
+priv fn sunday(day: i64) -> i64 { day-(day+4)%7 }
+
+pub fn Calendar.day_id(p: Calendar, root: ui.Id) -> ui.Id {
+    let date = std.time.civil_from_days(p.day)
+    let start = p.day-date.day.to_i64()+1
+    root.child("days").index(((p.day-sunday(start))/7).to_u64()).child("day-${p.day}")
+}
+
+pub fn Desk.calendar_action(mut s: Desk, action: CalendarAction) needs { std.sys.Clock } {
+    if !s.editing || s.draft.family != .L1Ca || s.draft.example.is_some() || s.draft.mode != .Date || s.draft.section != .Position {
+        if s.panel == .Calendar { s.panel = .Closed }
+        return
+    }
+    match action {
+        .Open(origin) => {
+            if s.panel != .Closed { return }
+            s.calendar = Calendar.start(s.draft,std.sys.Clock.wall().ns/86400000000000,origin)
+            s.panel = .Calendar
+        },
+        .Month(n) => if s.panel == .Calendar { s.calendar.day = s.calendar.shifted(n) },
+        .Use(day) => {
+            if s.panel != .Calendar || day < FIRST_DAY || day > LAST_DAY { return }
+            let date = std.time.civil_from_days(day)
+            let view = std.time.civil_from_days(s.calendar.day)
+            if date.month != view.month || date.year != view.year { return }
+            let value = std.time.format_date(date)
+            if navigation.from_date(value).is_none() { return }
+            s.draft.edit("recording_date",value); s.draft.check(); s.panel = .Closed
+        },
+    }
+}
+
+priv fn calendar_step(mut v: ui.View<Msg>, k: Ink, p: Calendar, delta: i64, title: str, hint_text: str) {
+    let id = "month-$delta"
+    let here = std.time.civil_from_days(p.day)
+    let next = std.time.civil_from_days(p.shifted(delta))
+    if here.month == next.month && here.year == next.year {
+        cell(mut v,id,title,fixed(38.0),k.faint,16.0,ui.FACE_MEDIUM,.Center)
+    } else {
+        button(mut v,k,id,title,.Calendar(.Month(delta)),.Normal,fixed(38.0),29.0,16.0)
+        v.describe_label(hint_text); hint(mut v,hint_text)
+    }
+}
+
+pub fn calendar_view(mut v: ui.View<Msg>, k: Ink, p: Calendar) {
+    let date = std.time.civil_from_days(p.day)
+    let first = p.day-date.day.to_i64()+1
+    let end = first+std.time.days_in_month(date.year,date.month).to_i64()
+    let start = sunday(first)
+    let month = std.time.format_date(date)
+    v.row("month",ui.Box { gap: 5.0, h: fixed(31.0), align: .Center }) { mut v =>
+        calendar_step(mut v,k,p,-12,"«",k.t("Previous year","上一年"))
+        calendar_step(mut v,k,p,-1,"‹",k.t("Previous month","上个月"))
+        cell(mut v,"caption",month[..7],.Fill,k.text,16.0,ui.FACE_SEMIBOLD,.Center)
+        calendar_step(mut v,k,p,1,"›",k.t("Next month","下个月"))
+        calendar_step(mut v,k,p,12,"»",k.t("Next year","下一年"))
+    }
+    v.row("header",ui.Box { gap: 3.0, h: fixed(23.0), align: .Center }) { mut v =>
+        cell(mut v,"week",k.t("GPS wk","GPS 周"),fixed(57.0),k.accent,11.5,ui.FACE_MEDIUM,.Center)
+        for (en,zh) in [("Sun","日"),("Mon","一"),("Tue","二"),("Wed","三"),("Thu","四"),("Fri","五"),("Sat","六")] {
+            cell(mut v,en,k.t(en,zh),.Fill,k.muted,12.0,ui.FACE_MEDIUM,.Center)
+        }
+    }
+    v.col("days",ui.Box { gap: 3.0 }) { mut v =>
+        let group = v.scope_id()
+        for week in 0..((end-start+6)/7).to_u64() {
+            let at = start+week.to_i64()*7
+            v.row_ix(week,ui.Box { gap: 3.0, h: fixed(29.0), align: .Center }) { mut v =>
+                let text = if navigation.from_unix(at*86400) is .Some(t) { "${t.week}" } else { "—" }
+                cell(mut v,"week",text,fixed(57.0),k.accent,12.0,ui.FACE_MEDIUM,.Center)
+                for slot in 0..7i64 {
+                    let day = at+slot
+                    let id = "day-$day"
+                    if day < first || day >= end || day < FIRST_DAY || day > LAST_DAY { cell(mut v,id,"",.Fill,k.faint); continue }
+                    let active = day == p.day
+                    button(mut v,k,id,"${day-first+1}",.Calendar(.Use(day)),chosen(active),.Fill,28.0,13.0)
+                    option_keys(mut v,active,.Calendar(.Use(day)),.Main,group,7)
+                    v.describe_label("${std.time.format_date(std.time.civil_from_days(day))}  ·  ${k.t("GPS week","GPS 周")} $text")
+                }
+            }
+        }
+    }
+    label(mut v,k.t("Choose an approximate recording date. Esc keeps your entry.","选择大致录制日期。按 Esc 保留原有输入。"),k.muted,12.0)
+}
+
+test "Recording dates stay within GPS week boundaries and clamp to the end of shorter months" {
+    let d = Draft.new(desktop_defaults(.L1Ca)); d.mode = .Date
+    let picker = Calendar.start(d,-50,ui.Id.none())
+    assert picker.day == FIRST_DAY && picker.shifted(-12) == FIRST_DAY
+    assert std.time.format_date(std.time.civil_from_days(picker.day)) == "1980-01-06"
+    assert sunday(FIRST_DAY+6) == FIRST_DAY && sunday(FIRST_DAY+7) == FIRST_DAY+7
+    assert navigation.from_unix(LAST_DAY*86400) is .Some(t) && t.week == 65535
+    assert navigation.from_unix((LAST_DAY+1)*86400).is_none()
+    picker.day = LAST_DAY; assert picker.shifted(1) == LAST_DAY
+    d.edit("recording_date","2024-01-31")
+    picker = Calendar.start(d,0,ui.Id.none()); picker.day = picker.shifted(1)
+    assert dated_day("2024-02-29") == .Some(picker.day) && dated_day("2025-02-28") == .Some(picker.shifted(12))
+    assert d.read("recording_date") == "2024-01-31" && dated_day("2026-02-29").is_none()
+    assert dated_day("2026-07-01") is .Some(day) && (sunday(day)-FIRST_DAY)/7 == 2425
+}

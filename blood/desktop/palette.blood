@@ -1,0 +1,351 @@
+namespace gnsscope
+
+// Build a result from the displayed replay. Looking up a command must never
+// change the timeline, read the IQ file or turn a weak sample into a lock.
+pub struct Choice { title: str, hint: str, action: Msg }
+pub struct Palette { query: str, zh: bool, rows: Vec<Choice> = [], note: str = "" }
+
+priv fn Palette.offer(mut p: Palette, en: str, cn: str, hint: str, move action: Msg, aliases: str = "") {
+    if !p.query.is_empty() {
+        let words = std.text.ascii_lower_str("$en $cn $hint $aliases")
+        for word in p.query.split(" ") { if !word.is_empty() && !words.contains(word) { return } }
+    }
+    let row = Choice { title: tr(p.zh,en,cn), hint: hint.clone(), action: move action }
+    if !p.query.is_empty() && (p.query == std.text.ascii_lower_str(en) || p.query == std.text.ascii_lower_str(cn)) {
+        p.rows.insert(0,move row) catch { _ => return }
+    } else { p.rows.push(move row) }
+}
+
+priv fn Palette.jump(mut p: Palette, title: str, hint: str, move action: Msg) {
+    p.rows.push(Choice { title: title.clone(), hint: hint.clone(), action: move action })
+}
+
+priv fn tracking_metric(term: str, cm: Option<library.CmSource> = .None) -> Option<Chart> {
+    match term {
+        "c/n0" | "c/n₀" | "cn0" | "cn₀" | "载噪比" => .Some(.Strength),
+        "doppler" | "hz" | "多普勒" => .Some(.Frequency),
+        "dll" | "dll error" | "dll 误差" => .Some(.Error),
+        // A Rune snapshot stores PLL lock but may have no phase error.
+        "pll" | "lock" | "pll lock" | "锁定度" => .Some(.Lock),
+        "coherence" | "相干度" => if cm == .Some(.Rune) { .Some(.Lock) } else { .None },
+        "squared coherence" | "相干度平方" => if cm == .Some(.Blood) { .Some(.Lock) } else { .None },
+        "phase" | "pll error" | "pll 误差" | "相位误差" => .Some(.Phase),
+        "code" | "code phase" | "码相位" => .Some(.Code),
+        "range" | "pseudorange" | "伪距" => .Some(.Range),
+        "residual" | "残差" => .Some(.Residual), "sigma" | "σρ" => .Some(.Sigma), _ => .None,
+    }
+}
+
+priv fn valid_reading(mark: library.Mark, prn: u64, metric: Option<Chart>) -> bool {
+    let .Some(t) = mark.trace(prn) else { return false }
+    if t.weak { return false }
+    let .Some(m) = metric else { return true }
+    if measure(t,m) is .Some(x) { x.is_finite() } else { false }
+}
+
+// Index spacing varies across event snapshots and the short final epoch.
+// Compare absolute sample distances, with the earlier record winning ties.
+pub fn nearest_reading(marks: [library.Mark], at: u64, prn: u64, metric: Option<Chart>) -> Option<u64> {
+    if at >= marks.len() || prn == 0 || prn > 63 { return .None }
+    let lo = at+1; let hi = at+1; let origin = marks[at].sample
+    while lo > 0 || hi < marks.len() {
+        let j = hi
+        if lo > 0 && (hi == marks.len() || origin-marks[lo-1].sample <= marks[hi].sample-origin) {
+            lo -= 1; j = lo
+        } else { hi += 1 }
+        if valid_reading(marks[j],prn,metric) { return .Some(j) }
+    }
+    .None
+}
+
+priv fn Palette.tracking(mut p: Palette, s: Desk, f: radio.Family) {
+    let words = p.query.split(" ")
+    let id = words[0]
+    let prn = parse_prn(id,f) ?? 0
+    if prn == 0 {
+        p.note = if f == .B1I { s.t("Use a BeiDou satellite from C01 to C63.","请输入 C01 至 C63 的北斗卫星号。") }
+            else { s.t("Use a GPS satellite from G01 to G32.","请输入 G01 至 G32 的 GPS 卫星号。") }
+        return
+    }
+    let sv = f.sv(prn)
+    let term = p.query[id.len()..].trim()
+    let a = s.analysis
+    let metric = tracking_metric(term,a.cm)
+    if !term.is_empty() && metric.is_none() {
+        if a.cm.is_some() {
+            let lock = metric_name(colors(s.prefs),.Lock,a.cm)
+            p.note = s.t("Try $sv Doppler, phase, code or $lock.","可输入 $sv 多普勒、相位误差、码相位或${lock}。")
+        } else { p.note = s.t("Try $sv C/N0, Doppler, PLL, DLL, range or residual.","可输入 $sv C/N0、多普勒、PLL、DLL、伪距或残差。") }
+        return
+    }
+    let .Some(at) = nearest_reading(a.file.marks,a.location.epoch,prn,metric) else {
+        p.note = s.t("No confirmed tracking data for this selection · $sv","没有匹配的已锁定跟踪数据 · $sv"); return
+    }
+    let stamp = a.file.marks[at]
+    let title = if metric is .Some(m) && stamp.trace(prn) is .Some(t) {
+        let name = metric_name(colors(s.prefs),m,a.cm)
+        "$sv   $name    ${opt(measure(t,m),decimals(m))} ${units(m)}"
+    } else { "${s.t("Tracking","跟踪")}   $sv" }
+    p.jump(title,"${fmt(stamp.sample.to_f64()/s.rate(),3)} s",.Reading(at,prn,metric))
+}
+
+priv fn Palette.time(mut p: Palette, s: Desk) {
+    let raw = p.query.strip_suffix("s") ?? p.query.clone()
+    let seconds = std.num.parse_f64(raw.trim()) ?? std.f64.NAN
+    if !seconds.is_finite() || seconds < 0.0 { p.note = s.t("Enter nonnegative seconds, e.g. 6.4 s.","请填写非负秒数，例如 6.4 s。"); return }
+    let last = s.analysis.file.marks[s.analysis.last()].sample
+    if seconds > last.to_f64()/s.rate() { p.note = "${s.t("Beyond the last published epoch","已超出最后一个发布历元")} · ${fmt(last.to_f64()/s.rate(),3)} s"; return }
+    let at = s.analysis.file.nearest((seconds*s.rate()).round().to_u64())
+    let elapsed = s.analysis.file.marks[at].sample.to_f64()/s.rate()
+    p.jump("${s.t("Go to","跳转到")}  ${fmt(elapsed,3)} s","${s.t("Epoch","历元")} #${at+1}",.Seek(at))
+}
+
+priv fn Palette.event(mut p: Palette, s: Desk, kind: Option<Incident>) {
+    let filter = s.analysis.location
+    let pane = filter.active(); pane.event_prn = false; filter.panes.set(filter.side,pane)
+    filter.event_kind = if kind.is_none() { .Some(.Loss) } else { .None }; filter.incident = kind
+    let .Some(row) = filter.neighbour(s.analysis.events,true) else { p.note = s.t("No matching event in this run.","该任务没有匹配的事件。"); return }
+    let .Some(ev) = s.analysis.events.get(row) else { return }
+    let title = if kind is .Some(i) { class_name(colors(s.prefs),i) } else { s.t("Recorded LOSS","失锁记录") }
+    let name = if ev.prn > 0 { s.display_family().sv(ev.prn) } else { "" }
+    p.jump("$title   $name","${fmt(ev.sample.to_f64()/s.rate(),3)} s",.LogMatch(row,kind))
+}
+
+priv fn Palette.direct(mut p: Palette, s: Desk) -> bool {
+    let q = p.query
+    let b: [u8] = q
+    if b.is_empty() { return false }
+    if q.starts_with("#") {
+        let id = std.num.parse_i64(q[1..].trim()) ?? 0
+        if s.index(id) is .Some(i) { p.jump(s.title(s.runs[i]),"#$id",.Select(id)) }
+        else { p.note = s.t("Enter a run number from the library.","请输入任务库中的任务编号。") }
+        return true
+    }
+    let sv = b.len() > 1 && (q.starts_with("g") || q.starts_with("c")) && b[1] >= 48 && b[1] <= 57
+    let time = (b[0] >= 48 && b[0] <= 57) || b[0] == 46 || b[0] == 43 || b[0] == 45
+    let loss = q is "loss" | "失锁"
+    let kind: Option<Incident> = match q {
+        "confirmed" | "confirmed loss" | "confirmed-loss" | "confirmed loss of lock" | "确认失锁" => .Some(.Confirmed),
+        "restored" | "lock restored" | "lock-restored" | "恢复锁定" => .Some(.Restored),
+        "trial" | "trial failed" | "试跟踪失败" => .Some(.Trial),
+        "reacq" | "reacquisition search" | "重捕" | "重捕搜索" => .Some(.Searching),
+        "peak" | "reacquisition peak" | "重捕候选" => .Some(.Detected), _ => .None,
+    }
+    if !sv && !time && !loss && kind.is_none() { return false }
+    if s.analysis.length() == 0 { p.note = s.t("Open a replay first.","请先打开回放任务。"); return true }
+    if sv { p.tracking(s,s.display_family()) }
+    else if time { p.time(s) } else { p.event(s,kind) }
+    true
+}
+
+pub fn Desk.palette(s: Desk) -> Palette {
+    let p = Palette { query: std.text.ascii_lower_str(s.command.trim()).replace("\t"," "), zh: s.prefs.zh }
+    if p.direct(s) { return move p }
+    let mod = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
+    p.offer("New analysis","新建分析","${mod}N",.New)
+    p.offer("Open recording…","打开录制文件…","${mod}O",.Pick("file"),"iq file labsat")
+    p.offer("Runs and projects","任务与项目","${mod}F",.Show(.Library),"history search 任务库 历史 搜索 运行记录")
+    p.offer("Manage projects","管理项目","",.Show(.Projects),"recording group rename organize 新建项目 录制归组 重命名")
+    p.offer("Show simulated receiver example","显示仿真接收机示例","",.Preview,"preview demo simulation 演示 模拟 预览")
+    p.offer("Built-in examples","内置示例","",.Show(.Examples),"demo 演示 模拟 仿真")
+    p.offer("Import Rune history","导入 Rune 历史任务","",.Show(.History),"browse 浏览")
+    p.offer("Presets and layouts","预设与布局","",.Show(.Presets),"save workspace restore rename update 保存工作区布局 工作区预设 恢复个人布局 参数配置 改名 更新")
+    p.offer("Settings","设置","${mod},",.Settings,"preferences theme language 主题 外观 语言")
+    p.offer("About GNSScope Blood","关于 GNSScope Blood","",.Preferences(.Open(.About)),"updates version build 更新 版本 构建")
+    if s.analysis.length() > 0 {
+        let side = s.analysis.location.side
+        let cn = colors(Preferences { zh: true })
+        for j in 0..PAGES.len() {
+            let page = PAGES[j]
+            let aliases = match page { .Observations => "观测量 range pseudorange 伪距", .Overview => "总览", .Compare => "候选解 candidates", _ => "" }
+            p.offer(library.name(page),page_name(cn,page),"$mod${j+1}",.Page(side,page),aliases)
+        }
+        if !s.runs.is_empty() { p.offer("Experiment comparison","实验对照","",.Show(.Compare),"study run comparison 实验对比 任务对比") }
+        p.offer("Split analysis","分屏分析","$mod\\",.Split,"双视图 窗格")
+        p.offer("Focus layout","专注布局","",.Focus)
+        p.offer("Event log","事件日志","",.OpenLog,"events 事件表")
+        p.offer("PDOP","PDOP","",.ShowPdop,"position dilution 定位精度因子")
+        for metric in [RailMetric.Locked,.Power,.Pdop,.Strength] {
+            let en = metric.caption(colors(Preferences { zh: false }))
+            let zh = metric.caption(cn)
+            p.offer("Timeline · $en","时间轴 · $zh","",.Timeline(metric))
+        }
+        if s.analysis.file.archived() { p.offer("Annotations","注释","",.Show(.Notes),"notes 标注") }
+        if s.selected == library.PREVIEW { p.offer("Save demo","保存演示","",.Example(.Demo),"export annotations 导出 注释") }
+        p.offer("Inspector","检查器","${mod}I",.Show(.Config),"configuration 配置")
+        if s.analysis.file.archived() && !s.saving {
+            p.offer("Export data","导出数据","",.Show(.Export),"csv jsonl")
+            p.offer("Export observations to CSV","导出观测量为 CSV","${mod}E",.Export(.Observations))
+            p.offer("Export figure…","导出图表…","",.Show(.Figure),"plot paper png svg pdf 研究制图 科研绘图")
+        }
+        for j in 0..s.prefs.layouts.len() {
+            let name = s.prefs.layouts[j].title
+            p.offer("Restore layout · $name","恢复布局 · $name","",.LoadLayout(j))
+        }
+    }
+    if p.rows.is_empty() { p.note = s.t("No matching command.","没有匹配的命令。") }
+    move p
+}
+
+pub fn Desk.palette_key(mut s: Desk, delta: i64) {
+    let n = s.palette().rows.len().to_i64()
+    if n == 0 { s.command_row = 0; return }
+    s.command_row = ((s.command_row.to_i64()+delta+n)%n).to_u64()
+}
+
+// Resolve once before dispatch, including commands handled by the background
+// export worker. Enter and mouse clicks use the same filtered ordering.
+pub fn Desk.resolve_palette(mut s: Desk, move msg: Msg) -> Msg {
+    let index = match msg { .Execute => s.command_row, .Invoke(i) => i, _ => return move msg }
+    if s.panel != .Commands { return .Pulse }
+    let p = s.palette()
+    let row = p.rows.remove(index) catch { _ => return .Pulse }
+    s.panel = .Closed; s.command = ""; s.command_row = 0
+    if row.action is .Seek(_) | .Split | .Focus | .Show(.Config) | .Show(.Notes) | .Show(.Compare) | .Show(.Figure) | .LoadLayout(_) | .Timeline(_) {
+        s.editing = false
+    }
+    move row.action
+}
+
+pub fn Analysis.open_reading(mut a: Analysis, at: u64, prn: u64, metric: Option<Chart>) needs { std.sys.Fs } fails { receiver.Error } {
+    if at >= a.length() || !valid_reading(a.file.marks[at],prn,metric) { fail .Invalid("Tracking sample unavailable") }
+    a.jump(at)?
+    let p = a.location.active()
+    let m = metric ?? a.tracking_metric()
+    let page: Page = if m is .Range | .Residual | .Sigma { .Observations } else { .Tracking }
+    if p.page == .Signal { p.clear_marks() }
+    if p.page != page { p.reset_columns(page) }
+    if p.prn != prn { p.clear_grid() }
+    p.prn = prn; p.metric = m; p.page = page; p.single = false; p.hidden &= std.u64.MAX^(1u64<<prn)
+    a.location.panes.set(a.location.side,p); a.location.log = false; a.location.event_slot = .None
+    a.location.event_page = .None; a.hover = .None; a.loss = .None
+}
+
+pub fn Analysis.match_event(mut a: Analysis, row: EventRow, kind: Option<Incident>) needs { std.sys.Fs } fails { receiver.Error } {
+    a.review(row,false)?
+    let p = a.location.active(); p.event_prn = false
+    a.location.panes.set(a.location.side,p); a.location.log = true
+    a.location.event_kind = if kind.is_none() { .Some(.Loss) } else { .None }; a.location.incident = kind
+}
+
+pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, mut s: Desk) {
+    let next = s.panel
+    let root = ui.Id.root().child("root")
+    if s.menu is .Some(m) {
+        if next == .Context {
+            cmds.focus(root.child("context").child("menu").child("choice-${m.selected}"))
+            return
+        }
+        if before == .Context && next == .Closed { cmds.focus(m.origin) }
+        s.menu = .None
+    }
+    if before == next { return }
+    let dialog = root.child("modal").child("dialog")
+    if next == .Calendar { cmds.focus(s.calendar.day_id(dialog)) }
+    else if before == .Calendar && next == .Closed { cmds.focus(s.calendar.origin) }
+    else if next == .Commands { cmds.focus(dialog.child("command")) }
+    else if next == .Manage {
+        if s.change is .Some(c) && c.action == .Rename { cmds.focus(dialog.child("rename")) }
+        else { cmds.focus(dialog.child("options").child("cancel")) }
+    }
+    else if next == .Presets { cmds.focus(dialog.child("contents").child("title")) }
+    else if next == .Axis { cmds.focus(dialog.child("bounds").child("low").child("min")) }
+    else if next == .Notes { cmds.focus(dialog.child("note")) }
+    else if next == .Library {
+        let dock = dialog.child("picker").child("library")
+        cmds.focus(if s.runs.is_empty() { dock.child("create").child("new") } else { dock.child("query") })
+    }
+    else if next == .Projects {
+        let projects = dialog.child("projects")
+        cmds.focus(if s.organizer.choosing { projects.child("back") } else { projects.child("edit").child("name") })
+    }
+    else if next == .Record {
+        let form = dialog.child("contents")
+        cmds.focus(if before == .Projects { form.child("assignment").child("project") } else { form.child("title").child("name") })
+    }
+    else if next == .Delete { cmds.focus(dialog.child("contents").child("delete-actions").child("keep")) }
+    else if next is .Exit | .ConfirmCancel | .ClearDraft { cmds.focus(dialog.child("contents").child("choice").child("back")) }
+    else if before == .Commands && next == .Closed { cmds.focus(root.child("workspace").child("bar").child("commands")) }
+}
+
+pub fn command_list(mut v: ui.View<Msg>, s: Desk, k: Ink, height: f32) {
+    let spec = field_style(mut v,k)
+    let prompt = k.t("Search commands, G16 DLL, 6.4 s, #ID, loss…","搜索命令，或输入 G16 DLL、6.4 s、#编号、失锁…")
+    v.field("command",prompt,s.command,spec) { move value => .Command(move value) }
+    v.on_key(.Enter,ui.Mods {},.Execute)
+    v.on_key(.Up,ui.Mods {},.CommandStep(-1)); v.on_key(.Down,ui.Mods {},.CommandStep(1))
+    let p = s.palette(); let n = p.rows.len()
+    let rows = ((height-if s.error.is_empty() { 163.0f32 } else { 199.0f32 })/35.0).max(1.0).to_u64()
+    let selected = if n == 0 { 0u64 } else { s.command_row%n }
+    let first = std.num.min(std.num.max(n,rows)-rows,selected-std.num.min(selected,rows/2))
+    v.col("matches",ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+        if !p.note.is_empty() { label(mut v,p.note,k.muted,13.0); v.describe_live_polite() }
+        for j in first..std.num.min(first+rows,n) {
+            let row = p.rows[j]
+            let on = selected == j
+            let style = v.style(ui.Style { bg: .Some(if on { k.active } else { ui.Color.clear() }), hover_bg: .Some(k.hover),
+                pressed_bg: .Some(k.active), radius: 6.0, clip_children: true })
+            v.row_ix(j,ui.Box { style, h: fixed(32.0), pad: ui.Insets.xy(10.0,0.0), gap: 9.0, align: .Center }) { mut v =>
+                cell(mut v,"title",row.title,.Fill,if on { k.accent } else { k.text },13.0,ui.FACE_MEDIUM)
+                if !row.hint.is_empty() { label(mut v,row.hint,if on { k.accent } else { k.muted },12.0) }
+            }
+            v.on_click(.Invoke(j)); v.describe_click_label("${row.title} ${row.hint}")
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
+        if e.kind is .Wheel { dy, .. } && dy != 0.0 && n > 0 {
+            if (dy > 0.0 && selected+1 >= n) || (dy < 0.0 && selected == 0) { return .Take }
+            return .Send(.CommandStep(if dy > 0.0 { 1 } else { -1 }))
+        }
+        .Pass
+    }
+    v.row("navigation",ui.Box { h: fixed(18.0), align: .Center }) { mut v =>
+        label(mut v,k.t("↑ ↓  Select       ↵  Run       Esc  Close","↑ ↓  选择       ↵  执行       Esc  关闭"),k.muted,11.5)
+        v.space()
+        if n > 0 { label(mut v,"${selected+1} / $n",k.faint,11.5) }
+    }
+}
+
+test "navigation uses sample distance and field availability across weak locks and gaps" {
+    let t = library.Trace { prn: 16, segment: 1, part: .Ca, weak: false, cn0: 40.0, hz: -15.0, dll: 0.1,
+        pll: -0.02, code: 12.0, lock: 0.91, range: .None, residual: .None, sigma: .None }
+    let marks: Vec<library.Mark> = []
+    for sample in [80u64,119,120,122,160,161] { marks.push(library.mark(receiver.Epoch { sample, total: 161 })) }
+    marks[0].traces = .Some([t])
+    marks[1].traces = .Some([library.Trace { weak: true, ..t }])
+    marks[2].traces = .Some([library.Trace { prn: 7, ..t }])
+    marks[3].traces = .Some([library.Trace { reported: .Some(receiver.Reported { dll: false, pll: false }), ..t }])
+    marks[4].traces = .Some([library.Trace { range: .Some(2e7), ..t }])
+    assert nearest_reading(marks,2,16,.Some(.Strength)) == .Some(3)
+    assert nearest_reading(marks,2,16,.Some(.Error)) == .Some(0)
+    assert nearest_reading(marks,2,16,tracking_metric("pll")) == .Some(3)
+    assert nearest_reading(marks,2,16,tracking_metric("pll error")) == .Some(0)
+    assert nearest_reading(marks,2,16,tracking_metric("相位误差")) == .Some(0)
+    for term in ["coherence","相干度"] {
+        assert tracking_metric(term,.Some(.Rune)) == .Some(.Lock) && tracking_metric(term,.Some(.Blood)).is_none()
+    }
+    for term in ["squared coherence","相干度平方"] {
+        assert tracking_metric(term,.Some(.Blood)) == .Some(.Lock) && tracking_metric(term,.Some(.Rune)).is_none()
+    }
+    assert nearest_reading(marks,2,16,.Some(.Range)) == .Some(4)
+    assert nearest_reading(marks,5,16,.None) == .Some(4)
+    assert nearest_reading(marks,0,16,.Some(.Residual)).is_none() && nearest_reading(marks,5,17,.None).is_none()
+}
+
+test "both command languages filter the same actions without an open library" {
+    let s = Desk { store: library.Store { path: "" }, draft: Draft {} }
+    for zh in [true,false] {
+        s.prefs.zh = zh
+        for word in ["Settings","  设置  ","LANGUAGE"] {
+            s.command = word.clone(); let p = s.palette(); assert p.rows.len() == 1 && p.rows[0].action is .Settings
+        }
+        for word in ["About", "版本", "UPDATES"] {
+            s.command = word.clone(); let p = s.palette(); assert p.rows.len() == 1 && p.rows[0].action is .Preferences(.Open(.About))
+        }
+        for word in ["g16","G16 DLL","#9","4.5 s","loss","无法匹配"] {
+            s.command = word.clone(); let p = s.palette(); assert p.rows.is_empty() && !p.note.is_empty()
+        }
+        s.command = ""; s.palette_key(-1); assert s.command_row+1 == s.palette().rows.len()
+        s.palette_key(1); assert s.command_row == 0
+    }
+}

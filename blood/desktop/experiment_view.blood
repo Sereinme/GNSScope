@@ -1,0 +1,169 @@
+namespace gnsscope
+
+pub fn experiment_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    let spec = field_style(mut v,k)
+    let e = s.experiment
+    let p = e.selection
+    let gps = p.clock == .Gps
+    let fifth = s.has_family(.L5)
+    v.row("choose",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        label(mut v,"${p.ids.len()} / 8    ${k.t("Completed runs","已完成任务")}",k.accent,13.0,ui.FACE_MEDIUM)
+        v.space()
+        button(mut v,k,"reset",k.t("Reset","重置"),.Experiment(.Reset))
+        if s.saving { button(mut v,k,"stop",k.t("Cancel operation","取消操作"),.StopExport,.Normal) }
+        else { button(mut v,k,"apply",k.t("Calculate","开始对比"),.Calculate,.Primary,fixed(106.0)) }
+    }
+    label(mut v,k.t("Choose 2–8 runs or one run with an independent reference.","选择 2–8 个任务，或为单个任务指定独立真值。"),k.muted,12.0)
+    let n = 0u64
+    for r in s.runs {
+        if !r.archived() { continue }
+        n += 1
+        let id = r.id
+        let selected = p.find(id)
+        let name = s.title(r)
+        v.row("run-$id",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            let tag = if selected.is_some() { "✓  #$id" } else { "#${id}" }
+            button(mut v,k,"select","$tag   ${r.config.signal_id()}   $name",.Experiment(.Toggle(id)),if selected.is_some() { .Selected } else { .Normal },.Fill,31.0)
+            if selected is .Some(j) {
+                button(mut v,k,"base",k.t("Baseline","基线"),.Experiment(.Baseline(id)),chosen(p.base == id),fixed(79.0))
+                let source = match p.origins[j] { .Unknown => k.t("Unknown","来源未知"), .Recorded => k.t("Recorded","实录"), .Synthetic => k.t("Synthetic","仿真") }
+                if r.simulated() { cell(mut v,"source",k.t("Simulated","仿真"),fixed(86.0),k.amber,12.0) }
+                else { button(mut v,k,"source",source,.Experiment(.Origin(id)),.Normal,fixed(86.0)) }
+            }
+        }
+    }
+    if n == 0 { label(mut v,k.t("No completed runs with replay data.","暂无包含回放数据的已完成任务。"),k.muted,12.0); return }
+    line(mut v,k,"time-rule")
+    v.row("time",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        if fifth { label(mut v,k.t("Elapsed · s","文件相对时间 · s"),k.accent,12.0) }
+        else { button(mut v,k,"basis",if gps { "GPS" } else { k.t("Elapsed · s","相对时间 · s") },.Experiment(.Time),.Normal,fixed(110.0)) }
+        v.field("start",if gps { k.t("Start week:s","起始周:秒") } else { k.t("Start · s","起始 · s") },p.start,spec) { move text => .Experiment(.Start(move text)) }
+        v.field("end",if gps { k.t("End week:s","结束周:秒") } else { k.t("End · s","结束 · s") },p.end,spec) { move text => .Experiment(.End(move text)) }
+    }
+    if fifth { label(mut v,k.t("L5 uses each file’s own start. Static reference only.","L5 按各自文件起点对齐，仅支持静态真值。"),k.amber,12.0) }
+    v.row("prn",ui.Box { gap: 9.0, align: .Center }) { mut v =>
+        v.field("prn",k.t("PRN · blank for all satellites","PRN · 留空选择全部卫星"),e.prn,spec) { move text => .Experiment(.Prn(move text)) }
+        if s.has_family(.L2C) {
+            let mode = match p.locks { .Data => "CM", .Pilot => "CL", .Both => "CM + CL" }
+            button(mut v,k,"locks","L2C · $mode",.Experiment(.Locks),.Normal)
+        }
+    }
+    line(mut v,k,"truth-rule")
+    v.row("truth",ui.Box { align: .Center }) { mut v =>
+        label(mut v,k.t("Independent truth · WGS84 ECEF (m)","独立真值 · WGS84 ECEF（米）"),k.text,13.0,ui.FACE_MEDIUM)
+        v.space(); button(mut v,k,"clear",k.t("Clear","清除"),.Experiment(.Clear))
+    }
+    v.field("ecef",k.t("Static position · X, Y, Z","静态位置 · X, Y, Z"),e.fixed,spec) { move text => .Experiment(.Ecef(move text)) }
+    v.row("reference",ui.Box { gap: 6.0 }) { mut v =>
+        v.field("path",k.t("Reference CSV path","真值 CSV 路径"),e.csv,spec) { move text => .Experiment(.Csv(move text)) }
+        button(mut v,k,"file",k.t("Browse…","浏览…"),.Experiment(.Browse),.Normal)
+    }
+    label(mut v,if fifth { "x_m, y_m, z_m" } else { "[gps_week, gps_sow,] x_m, y_m, z_m" },k.muted,12.0)
+    if !s.saving { button(mut v,k,"calculate",k.t("Calculate comparison","开始对比"),.Calculate,.Primary,.Fill,32.0) }
+}
+
+priv fn metric_title(k: Ink, m: analysis.Metric) -> str {
+    match m {
+        .Locked => k.t("Locked","锁定"), .Cn0 => "C/N₀", .Residual => k.t("Residual","残差"),
+        .Height => k.t("Height","高程"), .Speed => k.t("Speed","速度"), .Pdop => "PDOP",
+        .East => "Δ E", .North => "Δ N", .Up => "Δ U", .Path => k.t("Path","轨迹"),
+    }
+}
+
+priv fn study_plot(mut v: ui.View<Msg>, s: Desk, k: Ink, study: analysis.Preview, side: u64, w: f32) {
+    let fig = study.figures[s.experiment.metric]
+    let m = fig.metric
+    let settings = study.recipe.selection
+    let h = if w > 700.0 { 267.0f32 } else { 215.0f32 }
+    let a = fig.area
+    let inset = 78.0f32
+    if m == .Path { a.equal(((w-inset-3.0)/(h-29.0)).to_f64()) }
+    let ax = Axes { w, h, lo: a.y.lo, hi: a.y.hi, start: a.x.lo, end: a.x.hi, digits: a.y.digits(), x_digits: a.x.digits(), inset }
+    let title = m.title(k.zh)
+    let axis = m.axis(settings.clock,k.zh)
+    heading(mut v,k,title,axis)
+    v.col("chart",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+        ax.background(mut v,k)
+        let observed = 0u64
+        for i in 0..fig.lines.len() {
+            let plot = fig.lines[i]
+            let stroke = Polyline { color: k.series(i), width: if plot.id == settings.base { 2.0 } else { 1.5 } }
+            observed += plot.counts.observed
+            for vertex in plot.vertices {
+                if vertex.start { stroke.break_line() }
+                stroke.add(ax.x(vertex.point.x),ax.y(vertex.point.y))
+            }
+            stroke.finish(mut v)
+        }
+        if observed == 0 { text_at(mut v,k.t("No observations in this interval","当前区间没有观测"),inset,h*0.43,w-inset,k.muted,13.0,.Center) }
+        else if m != .Path && settings.find(s.selected).is_some() {
+            let mark = s.analysis.file.marks[s.analysis.preview(side)]
+            if settings.clock == .Elapsed { ax.marker(mut v,mark.sample.to_f64()/s.rate(),k.text) }
+            else if mark.gps is .Some(g) && study.results.window.gps_start is .Some(start) { ax.marker(mut v,g.since(start),k.text) }
+        }
+    }
+}
+
+pub fn experiment_view(mut v: ui.View<Msg>, s: Desk, k: Ink, study: analysis.Preview, side: u64, w: f32) {
+    let rows = study.results.rows
+    let basis = study.recipe.basis(study.results,k.zh)
+    let window = study.results.window.caption()
+    if w > 710.0 { heading(mut v,k,basis,window) }
+    else { label(mut v,basis,k.text,13.0,ui.FACE_MEDIUM); label(mut v,window,k.muted,11.5) }
+    let fig = study.figures[s.experiment.metric]
+    v.row("tools-study",ui.Box { gap: 5.0, align: .Center }) { mut v =>
+        button(mut v,k,"stats",k.t("Statistics","统计"),.Experiment(.Stats),chosen(s.experiment.stats))
+        v.space()
+        if !s.saving {
+            if w > 640.0 { label(mut v,k.t("Full report","完整报告"),k.muted,11.0) }
+            for ext in ["html","csv","json"] { button(mut v,k,ext,std.text.ascii_upper_str(ext),.Publish(ext.clone()),.Normal) }
+            button(mut v,k,"figure",k.t("Figure…","图表…"),.Show(.Figure),.Primary)
+        }
+    }
+    let columns = if w >= 710.0 { 10u64 } else { 5u64 }
+    v.col("metrics",ui.Box { gap: 3.0 }) { mut v =>
+        for j in 0..10/columns {
+            v.row_ix(j,ui.Box { gap: 3.0 }) { mut v =>
+                for i in j*columns..(j+1)*columns {
+                    let m = analysis.METRICS[i]
+                    button(mut v,k,library.name(m),metric_title(k,m),.Experiment(.Metric(i)),chosen(i == s.experiment.metric),.Fill,26.0,11.5)
+                }
+            }
+        }
+    }
+    study_plot(mut v,s,k,study,side,w)
+    v.row("labels",ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        cell(mut v,"run",k.t("Run · source","任务 · 文件"),.Fill,k.faint,11.0)
+        if w > 580.0 { table_value(mut v,"samples",k.t("Observed","观测"),82.0,k.faint,true) }
+        table_value(mut v,"fixes",k.t("Fixes","定位"),75.0,k.faint,true)
+        table_value(mut v,"paired",k.t("Paired","匹配"),64.0,k.faint,true)
+        table_value(mut v,"err","3D RMS · m",90.0,k.faint,true)
+    }
+    let labels = analysis.headers(k.zh)
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let id = row.run.id
+        let settings = row.run.settings
+        let color = k.series(i)
+        let title = "#${id}   ${settings.signal_id()}   ${settings.file}"
+        let due = study.attempts[i]
+        v.row_ix(i,ui.Box { h: fixed(22.0), gap: 6.0, align: .Center }) { mut v =>
+            cell(mut v,"name",title,.Fill,color,12.0,ui.FACE_MEDIUM)
+            if w > 580.0 { table_value(mut v,"observed","${fig.lines[i].counts.observed}",82.0,k.muted) }
+            table_value(mut v,"fixes",if due == 0 { "—" } else { "${row.stats.fixes} / $due" },75.0,k.text)
+            table_value(mut v,"paired",if study.results.independent || study.results.paired { "${row.matched}" } else { "—" },64.0,k.muted)
+            table_value(mut v,"rms",opt(row.stats.position_rms_m,4),90.0,k.text)
+        }
+        if row.rune is .Some(h) && h.version == 1 { label(mut v,k.t("L5 V01 has no payload checksums.","L5 V01 缺少载荷校验和。"),k.amber,12.0) }
+        if settings.family == .L5 {
+            let warning = if row.run.research_only { k.t("Offline research only","仅限离线研究") } else { k.t("Strict health policy","严格健康策略") }
+            label(mut v,"#${id}   ${library.policy(settings.policy)}    ·    $warning",if row.run.research_only { k.amber } else { k.muted },12.0)
+        }
+        if s.experiment.stats {
+            let entries = row.stats.cells()
+            v.col("table-$id",ui.Box { gap: 3.0 }) { mut v =>
+                for j in 0..entries.len() { pair(mut v,k,labels[j],entries[j]) }
+            }
+        }
+    }
+}

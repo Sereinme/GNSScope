@@ -1,0 +1,287 @@
+namespace receiver
+
+// Channels are the unit of parallel work. Events accumulate locally and
+// only become visible after all channels reach the same sample watermark.
+pub struct Channel {
+    key: radio.Key, due: u64 = 0, segment: u64 = 0, state: State = .Search,
+    batch: u64 = 0, batches: u64 = 1, confirmed: u64 = 0,
+    tracker: Option<Loop> = .None, acquired: bool = false, events: Vec<Event> = [],
+    broadcast: navigation.Broadcast = navigation.Broadcast {},
+    lnav: navigation.Lnav = navigation.Lnav.new(),
+    cnav: navigation.Cnav = navigation.Cnav.new(),
+    b1: Option<navigation.Beidou> = .None,
+    cnav2: Option<navigation.Cnav2> = .None,
+    trace: PilotTrace = PilotTrace {}, searches: u64 = 0, guided: u64 = 0,
+    symbols: Vec<Symbol> = [], frames: Vec<Frame> = [], origins: Vec<f64> = [],
+    priv provisional: Vec<Symbol> = [], priv last_cm: Option<Symbol> = .None, priv past_frames: u64 = 0,
+    symbol_count: u64 = 0, frame_origin: Option<f64> = .None,
+    decision: u64 = 0,
+}
+
+priv fn Channel.mark(mut ch: Channel, sample: u64, kind: Kind, frequency: Option<f64>) {
+    ch.events.push(Event { sample, kind, key: .Some(ch.key), segment: ch.segment, frequency })
+}
+
+// A CM diagnostic reports the code origin separately from the exclusive
+// decision edge. A search without a peak has only its input window.
+priv fn Channel.cm_event(mut ch: Channel, sample: u64, decision: u64, kind: Kind, hz: Option<f64>, ratio: Option<f64>) {
+    let delay: Option<u64> = if kind == .Search { .None } else { .Some(sample%204600) }
+    ch.events.push(Event { sample, kind, key: .Some(ch.key), segment: ch.segment, frequency: hz,
+        decision: .Some(decision), delay, ratio })
+}
+
+priv fn Channel.transition(mut ch: Channel, preview: bool, ready: u64, kind: Kind, t: Loop) {
+    if preview && t.reading is .Some(v) {
+        ch.cm_event(v.origin.round().to_u64(),ready,kind,.Some(v.hz),.Some(v.power))
+    } else { ch.mark(ready,kind,.Some(t.hz)) }
+}
+
+priv fn Channel.slot(ch: Channel, c: Config, earliest: u64) -> u64 {
+    if ch.batches <= 1 { return earliest }
+    let cold = c.cold_ms*(c.rate/1000)
+    let interval = if ch.acquired { c.retry_ms*(c.rate/1000) } else { cold }
+    let first = ch.batch*interval
+    let span = ch.batches*interval
+    let t = first+((std.num.max(earliest,first)-first+span-1)/span)*span
+    if t%cold == 0 && t/cold%ch.batches != ch.batch { t+ch.key.part.ms()*(c.rate/1000) } else { t }
+}
+
+pub fn Channel.seed(mut ch: Channel, c: Config, data: [radio.IQ], p: radio.Peak, decision: u64) {
+    // The search dwell may be shorter than the secondary verification
+    // window. Events are visible only at the end of the full decision.
+    assert decision >= p.sample+data.len()
+    ch.searches += 1
+    ch.due = ch.slot(c,p.sample+(if ch.acquired { c.retry_ms } else { c.cold_ms })*(c.rate/1000))
+    if c.q5_clock() && !ch.acquired { ch.due = p.sample+c.rate }
+    if ch.acquired {
+        ch.state = .Reacquiring
+        if c.preview { ch.cm_event(p.sample,decision,.Search,.None,.None) }
+        else { ch.mark(decision,.Search,.None) }
+    }
+    if !p.detected { return }
+    assert !data.is_empty() || ((p.key.part is .Cm | .Q5) && p.refined.is_some())
+    // A rejected candidate never established a continuous tracking arc.
+    ch.segment = if c.component_bank() || c.family == .L2C { ch.confirmed+1 } else { ch.segment+1 }
+    ch.tracker = .Some(Loop.new(p,c,data))
+    ch.broadcast = navigation.Broadcast {}
+    ch.lnav = navigation.Lnav.new()
+    ch.cnav = navigation.Cnav.new()
+    if c.family == .B1I { ch.b1 = .Some(navigation.Beidou.new()) }
+    if ch.key.part == .Cd { ch.cnav2 = .Some(navigation.Cnav2.new()) }
+    ch.origins.clear()
+    ch.provisional.clear()
+    ch.last_cm = .None
+    ch.symbol_count = 0
+    ch.frame_origin = .None
+    ch.state = .Trial
+    ch.decision = decision
+    if c.preview { ch.cm_event(p.sample+p.lag,decision,.Acquired,.Some(p.frequency),.Some(p.ratio)) }
+    else { ch.mark(decision,.Acquired,.Some(p.refined ?? p.frequency)) }
+}
+
+pub fn Channel.symbol(mut ch: Channel, c: Config, origin: f64, end: u64, index: u64, soft: f64) {
+    let key = radio.Key { part: c.family.data(ch.key.prn), prn: ch.key.prn }
+    ch.emit(c,Symbol { key, segment: ch.segment, origin, index, soft },end)
+}
+
+priv fn Channel.emit(mut ch: Channel, c: Config, s: Symbol, end: u64) {
+    let key = s.key
+    let previous = ch.broadcast.frames
+    let slot = ch.symbol_count%600
+    if ch.origins.len() == 600 { ch.origins[slot] = s.origin } else { ch.origins.push(s.origin) }
+    ch.symbol_count += 1
+    ch.symbols.push(s)
+    if s.cm.is_some() { ch.last_cm = .Some(s) }
+    ch.cnav.feed(mut ch.broadcast,key.prn,s.index,s.soft,c.family == .L5,c.policy)
+    if ch.broadcast.frames != previous && ch.broadcast.last is .Some(m) && ch.origins.len() == 600 {
+        let start = ch.origins[ch.symbol_count%600]
+        ch.frame_origin = .Some(start)
+        ch.frames.push(Frame { key, segment: ch.segment, origin: start, end, message: m, bits: bit_string(ch.cnav.raw) })
+    }
+}
+
+pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, deadline: u64, cancel: std.sync.Atomic<bool>, history: PilotTrace,
+    prefix: [radio.IQ] = [], adc: [radio.Adc] = []) {
+    let .Some(t) = ch.tracker.take() else { return }
+    let n = t.replica.n
+    let end = base+(if ch.key.part == .Q5 { adc.len() } else { sample_count(buf,prefix) })
+    while t.start()+n <= end {
+        if cancel.load(.Relaxed) { break }
+        let start = t.start()
+        assert start >= base
+        let at = start-base
+        let previous = ch.broadcast.frames
+        let known = ch.broadcast.orbit.is_some()
+        let soft = 0.0f64
+        let sample = start+n
+        if ch.key.part == .Q5 {
+            sample = t.step_q5(mut ch,c,adc,base,start+40*n+16 >= deadline)
+            if sample == 0 { break }
+        } else if ch.key.part == .Cm {
+            let sums = if prefix.is_empty() { prefix } else { prefix[at..at+n+1] }
+            let samples = if buf.is_empty() { buf } else { buf[at..at+n] }
+            soft = t.step_cm(c,samples,start+2*n+16 >= deadline,sums)
+        } else {
+            let pilot: Option<Pilot> = if ch.key.part == .Cd { history.at(sample,c) } else { .None }
+            soft = t.step(c,buf[at..at+n],start+2*n+16 >= deadline,pilot)
+            if ch.key.part == .Cp && t.reading is .Some(v) {
+                ch.trace.push(Pilot { end: sample, locked: t.state == .Locked, origin: v.origin, hz: v.hz, power: v.power })
+            }
+        }
+        if t.state != ch.state {
+            let ready = std.num.max(sample,ch.decision)
+            if t.state == .Locked {
+                let kind: Kind = if ch.acquired && ch.state == .Trial { .Recovered } else { .Locked }
+                ch.transition(c.preview,ready,kind,t)
+                if ch.state == .Trial { ch.confirmed += 1 }
+                ch.acquired = true
+                ch.guided = 0
+            } else if t.state == .Weak { ch.transition(c.preview,ready,.Weak,t) }
+            if t.state == .Lost {
+                ch.transition(c.preview,ready,if ch.state == .Trial { .Rejected } else { .Loss },t)
+                let retry = ready+c.retry_ms*(c.rate/1000)
+                ch.due = if c.component_bank() { ch.slot(c,ready) } else if ch.acquired { retry } else { std.num.max(ch.due,sample+std.num.min(c.retry_ms,c.cold_ms)*(c.rate/1000)) }
+                if c.cm_clock() {
+                    let stride = 160*(c.rate/1000)
+                    ch.due = (start/stride+1)*stride
+                }
+                if c.q5_clock() {
+                    ch.decision = ready
+                    ch.due = ready
+                }
+                ch.provisional.clear()
+                ch.last_cm = .None
+                ch.past_frames += ch.broadcast.frames
+                ch.frame_origin = .None
+                ch.state = .Lost
+                ch.broadcast = navigation.Broadcast {}
+                return
+            }
+            ch.state = t.state
+        }
+        if ch.key.part == .Ca && t.count > c.sync_start_ms && t.reading is .Some(v) {
+            ch.lnav.feed(mut ch.broadcast,ch.key.prn,t.count,soft,v.origin)
+            for bit in ch.lnav.pending {
+                ch.symbol_count += 1
+                ch.symbols.push(Symbol { key: ch.key, segment: ch.segment, origin: bit.origin, index: bit.end, soft: bit.soft })
+            }
+            ch.lnav.pending.clear()
+            if ch.broadcast.frames > previous && ch.broadcast.last is .Some(m) {
+                ch.frame_origin = .Some(ch.lnav.origin)
+                ch.frames.push(Frame { key: ch.key, segment: ch.segment, origin: ch.lnav.origin, end: sample, message: m, bits: bit_string(ch.lnav.raw) })
+            }
+        }
+        if ch.key.part == .Cm && !c.preview && t.reading is .Some(v) {
+            let cm = CmQuality { hz: v.hz, cn0: v.cn0, ratio: t.tdm.ratio, jitter: v.jitter, cl: t.tdm.carrier }
+            let symbol = Symbol { key: ch.key, origin: v.origin, index: t.count, segment: ch.segment, soft, cm: .Some(cm) }
+            if t.state == .Trial {
+                ch.provisional.push(symbol)
+            } else {
+                // Only confirmed segments contribute symbols. Replay the first
+                // observations in order once the confirmation window closes.
+                if !ch.provisional.is_empty() {
+                    let pending = std.mem.take(mut ch.provisional)
+                    for item in pending { ch.emit(c,item,sample) }
+                }
+                ch.emit(c,symbol,sample)
+            }
+        }
+        if c.family == .B1I && (t.state == .Locked || t.state == .Weak) && t.reading is .Some(v) && ch.b1.take() is .Some(d) {
+            d.feed(mut ch.broadcast,ch.key,t.count,v.origin,v.secondary,if t.state == .Weak { 0.0 } else { soft })
+            if ch.broadcast.frames != previous && ch.broadcast.last is .Some(m) {
+                ch.frame_origin = .Some(d.origin)
+                ch.frames.push(Frame { key: ch.key, segment: ch.segment, origin: d.origin, end: sample, message: m, bits: bit_string(d.raw) })
+            }
+            ch.b1 = .Some(move d)
+        }
+        if ch.key.part == .Cd && (t.state == .Locked || t.state == .Weak) && t.reading is .Some(v) && ch.cnav2.take() is .Some(d) {
+            let measured = if t.state == .Locked || v.aided { soft } else { 0.0f64 }
+            ch.symbols.push(Symbol { key: ch.key, segment: ch.segment, origin: v.origin, index: t.count, soft: measured })
+            ch.symbol_count += 1
+            d.feed(mut ch.broadcast,ch.key.prn,t.count,v.origin,n.to_f64(),measured)
+            if ch.broadcast.frames > previous && ch.broadcast.last is .Some(m) {
+                ch.frame_origin = .Some(d.origin)
+                ch.frames.push(Frame { key: ch.key, segment: ch.segment, origin: d.origin, end: sample, message: m, bits: bit_string(d.raw) })
+            }
+            ch.cnav2 = .Some(move d)
+        }
+        if ch.broadcast.frames > previous {
+            let key = radio.Key { part: c.family.data(ch.key.prn), prn: ch.key.prn }
+            ch.events.push(Event { sample, kind: .Message, key: .Some(key), segment: ch.segment, message: ch.broadcast.last })
+        }
+        if !known && ch.broadcast.orbit.is_some() { ch.mark(sample,.Orbit,.None) }
+    }
+    ch.tracker = .Some(move t)
+}
+
+pub fn Channel.component(mut ch: Channel, c: Config, sample: u64) -> (Component,Option<f64>,Option<f64>) {
+    let part = Component { key: ch.key, state: ch.state, segment: ch.segment }
+    let .Some(t) = ch.tracker.take() else { return (move part,.None,.None) }
+    let doppler = t.doppler(c.mean_doppler)
+    let dt = (sample.to_f64()-t.next)/c.rate.to_f64()*(1.0+t.hz/c.family.rf())
+    let tx = ch.broadcast.transmit(t.count,ch.key.part.ms().to_f64()/1000.0,dt,60.0)
+    if c.component_bank() && t.reading is .Some(v) && v.edge is .Some(edge) {
+        let delta = (sample.to_f64()-edge)/c.rate.to_f64()*(1.0+doppler/c.family.rf())
+        tx = ch.broadcast.transmit(t.count-1,ch.key.part.ms().to_f64()/1000.0,delta,60.0)
+    }
+    part.reading = t.reading
+    // A short tail may close before another full integration. The profile
+    // belongs to the last reading, so publish them together on both ticks.
+    if !t.profile.is_empty() {
+        part.profile = t.profile.clone()
+        part.profile_step = c.profile_step
+    }
+    ch.tracker = .Some(move t)
+    (move part,tx,.Some(doppler))
+}
+
+pub fn Channel.observe(mut ch: Channel, c: Config, sample: u64, catalog: navigation.Catalog) -> Row {
+    let (component,tx,doppler) = ch.component(c,sample)
+    let b = ch.broadcast
+    let prn = ch.key.prn
+    let r = Row { prn, data: move component, doppler, frames: ch.past_frames+b.frames, message: b.last, health: b.healthy, cm: ch.last_cm,
+        symbols: ch.symbol_count, frame_origin: ch.frame_origin, week: b.week, l1_healthy: b.l1_healthy, orbit: b.orbit, tx, ura: b.ura }
+    if c.family == .L5 {
+        let data = Component { key: radio.Key { part: .I5, prn }, state: ch.state, segment: ch.segment }
+        if ch.tracker is .Some(t) && t.fifth is .Some(f) { data.reading = f.reading }
+        r.pilot = .Some(std.mem.replace(mut r.data,move data))
+    }
+    if c.family == .L2C && !c.preview && ch.tracker is .Some(t) {
+        let value = t.tdm.reading
+        r.pilot = .Some(Component { key: radio.Key { part: .Cl, prn }, segment: ch.segment, reading: value,
+            state: if value.is_some() { ch.state } else { .Search } })
+        if value is .Some(cl) && b.anchor is .Some(a) && cl.secondary != .Some((t.count+74-a.index)%75) { r.tx = .None }
+    }
+    if ch.state != .Locked { return move r }
+    if c.preview { r.status = .Preview; return move r }
+    if c.family == .L1C {
+        r.tx = .None
+        r.status = .AwaitingFrame
+        if ch.tracker is .Some(t) { r.periods = t.count }
+        return move r
+    }
+    if c.family == .B1I {
+        if b.bad_time { r.status = .TimeMismatch; return move r }
+        if !b.qualified_clock { r.status = .NoTime; return move r }
+        if b.healthy == .Some(false) { r.status = .Unhealthy; return move r }
+        if b.ura == .Some(15) { r.status = .NoAccuracy; return move r }
+    }
+    if c.family == .L5 {
+        if r.health.is_none() { r.status = .AwaitingMt10; return move r }
+        if !c.policy.permits(r.health,r.l1_healthy) {
+            r.status = if c.policy == .L1Reference { .UnhealthyL1Mt10 } else { .UnhealthyMt10 }
+            return move r
+        }
+    } else if r.health == .Some(false) { r.status = .Unhealthy; return move r }
+    let .Some(time) = r.tx else { r.status = .NoTime; return move r }
+    if r.orbit.is_none() && c.family == .L1Ca && !catalog.records.is_empty() { r.orbit = catalog.closest(prn,time,c.reference()) }
+    let .Some(orbit) = r.orbit else { r.status = .MissingOrbit; return move r }
+    if !b.qualified_clock { r.status = .Quality; return move r }
+    let modern = c.family == .L2C || c.family == .L5
+    let age = navigation.wrap_week(time-orbit.toe)
+    if age.abs() > 14400.0 || (c.family == .B1I && age.abs() > 7200.0) || (modern && (age < -5400.0 || age >= 5400.0)) { r.status = .Stale; return move r }
+    if r.reading() is .Some(v) && v.cn0 < c.min_cn0 { r.status = .Quality; return move r }
+    r.status = .Available
+    r.source = .Some(ch.key.part)
+    move r
+}

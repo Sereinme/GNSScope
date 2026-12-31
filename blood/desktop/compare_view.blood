@@ -1,0 +1,94 @@
+namespace gnsscope
+
+priv fn disposition(k: Ink, status: str) -> str {
+    if !k.zh { return status.clone() }
+    match status {
+        "Selected" => "已选用", "Available" => "可用", "Rejected" => "未通过", "Not converged" => "未收敛",
+        "Need 5 sats" => "需五星", "No valid start" => "初值无效", "Unavailable" => "不可用", _ => status.clone(),
+    }
+}
+
+priv fn candidate(mut v: ui.View<Msg>, k: Ink, c: navigation.Candidate, e: receiver.Epoch, width: f32) {
+    let choice = e.candidates
+    let fix = match c { .Raw => choice.raw, .Smoothed => choice.smoothed, .Kalman => choice.kalman }
+    let selected = choice.selected == .Some(c)
+    let bg = paint(mut v,if selected { k.active } else { k.panel })
+    let item = candidate_name(k,c)
+    let color = candidate_color(k,c)
+    let status = if e.recorded_pvt is .Some(x) { disposition(k,x.disposition(c)) } else { "" }
+    v.row(item,ui.Box { h: fixed(36.0), style: bg, pad: ui.Insets.xy(9.0,0.0), gap: 9.0, align: .Center }) { mut v =>
+        cell(mut v,"label",item,fixed(90.0),color,12.0,ui.FACE_SEMIBOLD)
+        let .Some(f) = fix else {
+            let note = if !status.is_empty() { status.clone() } else if e.pvt_due == .Some(false) { k.t("Tracking only","仅跟踪") } else { k.t("Unavailable","不可用") }
+            cell(mut v,"absent",note,.Fill,k.faint,12.0); return
+        }
+        table_value(mut v,"used","${f.count}",32.0,k.muted)
+        table_value(mut v,"rms",if f.fields().rms { fmt(f.rms,3) } else { "—" },65.0,k.text)
+        if width >= 610.0 {
+            table_value(mut v,"speed",opt(f.speed(),3),85.0,k.text)
+            table_value(mut v,"clock",if f.fields().bias { fmt(f.bias*1e6,4) } else { "—" },96.0,k.text)
+        }
+        let difference = if choice.raw is .Some(raw) { fmt(f.ecef.sub(raw.ecef).norm(),4) } else { "—" }
+        table_value(mut v,"delta",difference,0.0,k.text)
+        table_value(mut v,"selection",if selected { k.t("Selected","已选用") } else { status.clone() },66.0,if selected { k.accent } else { k.muted })
+    }
+}
+
+pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+    let a = s.analysis
+    let e = a.current
+    let rate = s.rate()
+    v.row("tools",ui.Box { h: fixed(30.0), gap: 9.0, align: .Center }) { mut v =>
+        let results = s.experiment.results && s.study.is_some()
+        if s.study.is_some() {
+            button(mut v,k,"solutions",k.t("Candidates","候选解"),.Experiment(.Results(false)),chosen(!results))
+            button(mut v,k,"study",k.t("Experiment","实验结果"),.Experiment(.Results(true)),chosen(results))
+        } else { label(mut v,k.t("Solution candidates","候选解"),k.text,15.0,ui.FACE_SEMIBOLD) }
+        if !results && w > 530.0 && run.id > 0 { label(mut v,"#${run.id}  ·  ${fmt(e.sample.to_f64()/rate,3)} s",k.muted,11.5) }
+        v.space()
+        if !s.runs.is_empty() { button(mut v,k,"compare",k.t("Compare runs…","任务对比…"),.Show(.Compare),.Normal) }
+    }
+    if s.studying { label(mut v,k.t("Checking the selected archives…","正在校验所选归档…"),k.accent,13.0) }
+    if s.experiment.results && s.study is .Some(study) { experiment_view(mut v,s,k,study,side,w); return }
+    if run.id > 0 { elapsed_view(mut v,s,k,run,side,w) }
+    v.col("candidates",ui.Box { gap: 3.0 }) { mut v =>
+        v.row("captions",ui.Box { h: fixed(27.0), gap: 9.0, pad: ui.Insets.xy(9.0,0.0), align: .Center }) { mut v =>
+            cell(mut v,"method",k.t("Method","解算方式"),fixed(90.0),k.faint,11.0)
+            table_value(mut v,"n","SV",32.0,k.faint,true)
+            table_value(mut v,"rms","RMS · m",65.0,k.faint,true)
+            if w >= 610.0 {
+                table_value(mut v,"speed",k.t("Speed · m/s","速度 · m/s"),85.0,k.faint,true)
+                table_value(mut v,"clock",k.t("Bias · µs","钟差 · µs"),96.0,k.faint,true)
+            }
+            table_value(mut v,"difference",k.t("Δ Raw · m","相对原始解 · m"),0.0,k.faint,true)
+            table_value(mut v,"status","PVT",66.0,k.faint,true)
+        }
+        for method in [navigation.Candidate.Raw,.Smoothed,.Kalman] { candidate(mut v,k,method,e,w) }
+    }
+    heading(mut v,k,k.t("Candidate paths","候选轨迹"),k.t("E / N · m from a common origin","统一原点下的东、北位移 · m"))
+    path_chart(mut v,k,a,w,221.0,true,side)
+    let (lo,hi) = a.plot_range(side)
+    heading(mut v,k,k.t("Interval coverage","区间覆盖"),"${fmt(a.file.marks[lo].sample.to_f64()/rate,3)} – ${fmt(a.file.marks[hi-1].sample.to_f64()/rate,3)} s")
+    for c in [navigation.Candidate.Raw,.Smoothed,.Kalman] {
+        let count = 0u64
+        let attempts = 0u64; let measured = 0u64
+        let paired = 0u64
+        let sum = 0.0f64
+        let square = 0.0f64
+        for j in lo..hi {
+            let m = a.file.marks[j]
+            if !(m.pvt_due ?? true) { continue }
+            attempts += 1
+            let .Some(solution) = m.solution(c) else { continue }
+            count += 1
+            if (solution.reported ?? navigation.FixFields {}).rms { measured += 1; sum += solution.rms }
+            if m.raw is .Some(raw) {
+                let delta = solution.xyz.sub(raw.xyz)
+                square += delta.dot(delta); paired += 1
+            }
+        }
+        let mean = if measured == 0 { "—" } else { "${fmt(sum/measured.to_f64(),3)} m" }
+        let delta = if paired == 0 { "—" } else { "${fmt((square/paired.to_f64()).sqrt(),3)} m" }
+        pair(mut v,k,candidate_name(k,c),"$count / $attempts     ·     RMS  $mean     ·     Δ Raw  $delta")
+    }
+}

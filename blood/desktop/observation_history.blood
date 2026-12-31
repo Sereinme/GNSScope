@@ -1,0 +1,148 @@
+namespace gnsscope
+
+priv const OBSERVED: [Chart; 3] = [.Strength,.Frequency,.Range]
+
+// Zero is an observation. A missing satellite list and a publication
+// between range epochs must remain gaps, even in the aggregate view.
+pub fn available_observations(m: library.Mark, metric: Chart) -> Option<f64> {
+    let .Some(q) = m.activity else { return .None }
+    if q.present == 0 || (metric == .Range && !q.range_snapshot) { return .None }
+    let bits = match metric {
+        .Strength => q.cn0, .Frequency => q.doppler, .Range => q.ranging, _ => return .None,
+    }
+    .Some((bits&q.locked&q.present).popcount().to_f64())
+}
+
+@derive(Copy, Eq)
+pub struct ObservationPoint {
+    value: f64, weak: bool = false, unaged: bool = false, segment: u64 = 0, part: Option<radio.Part> = .None,
+}
+
+pub fn observation_at(m: library.Mark, prn: u64, metric: Chart) -> Option<ObservationPoint> {
+    if prn == 0 {
+        let .Some(value) = available_observations(m,metric) else { return .None }
+        return .Some(ObservationPoint { value })
+    }
+    if prn > 63 { return .None }
+    if metric == .Range && m.activity is .Some(q) && !q.range_snapshot { return .None }
+    let .Some(t) = m.trace(prn) else { return .None }
+    let .Some(value) = measure(t,metric) else { return .None }
+    if !value.is_finite() { return .None }
+    .Some(ObservationPoint { value, weak: t.weak, segment: t.segment, part: .Some(t.part),
+        unaged: metric == .Range && m.pvt_due == .Some(false) && m.ranges == 0 })
+}
+
+priv fn observation_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64, metric: Chart, w: f32) {
+    let p = a.location.panes.at(side); let prn = p.prn
+    let (lo,hi) = a.plot_range(side)
+    let at = a.preview(side)
+    let sample = observation_at(a.file.marks[at],prn,metric)
+    let ink = if prn == 0 { k.accent } else { k.series(prn) }
+    let name = metric_name(k,metric)
+    let readout = if sample is .Some(x) {
+        let suffix = if x.weak { "*" } else if x.unaged { "†" } else { "" }
+        "${fmt(x.value,if prn == 0 { 0 } else { decimals(metric) })}$suffix"
+    } else { "—" }
+    let height = if w < 425.0 { 105.0f32 } else { 115.0f32 }
+    v.col(library.name(metric),ui.Box { w: fixed(w), gap: 4.0 }) { mut v =>
+        v.row("reading",ui.Box { align: .Center, gap: 5.0, h: fixed(19.0) }) { mut v =>
+            label(mut v,name,k.muted,12.0,ui.FACE_MEDIUM)
+            if prn != 0 { label(mut v,units(metric),k.faint,11.0) }
+            v.space()
+            let color = if sample is .Some(t) && (t.weak || t.unaged) { k.amber } else { ink }
+            label(mut v,readout,color,12.0,ui.FACE_SEMIBOLD)
+        }
+        let low = std.f64.INFINITY; let high = -std.f64.INFINITY
+        for i in lo..hi {
+            if observation_at(a.file.marks[i],prn,metric) is .Some(x) { low = low.min(x.value); high = high.max(x.value) }
+        }
+        if !low.is_finite() {
+            no_data(mut v,k,"empty",k.t("No samples in view","当前区间无采样"),height)
+            return
+        }
+        let ax = time_axes(a,side,rate,metric,w,height,low,high)
+        if prn == 0 {
+            // Integer tick labels for satellite counts, including 0 and 1.
+            ax.lo = 0.0; ax.hi = 2.0*(high*0.5).ceil().max(1.0); ax.digits = 0; ax.inset = 28.0
+        } else { ax.inset = 82.0 }
+        v.col("plot",ui.Box { w: fixed(w), h: fixed(height) }) { mut v =>
+            ax.background(mut v,k)
+            a.paint_cursor(mut v,k,side,ax,rate)
+            let line = Polyline { color: ink, width: 1.7 }
+            let last: Option<ObservationPoint> = .None
+            for i in lo..hi {
+                let m = a.file.marks[i]
+                // A tracking-only publication does not end a sequence of
+                // range epochs. A missing reading at a range epoch does.
+                if metric == .Range && m.activity is .Some(q) && !q.range_snapshot { continue }
+                let .Some(point) = observation_at(m,prn,metric) else { line.break_line(); last = .None; continue }
+                if last is .Some(prev) && (prev.segment != point.segment || prev.part != point.part) { line.break_line() }
+                line.reading(ax,ax.x(m.sample.to_f64()/rate),point.value)
+                last = .Some(point)
+            }
+            line.finish(mut v)
+            if at >= lo && at < hi && sample is .Some(x) && x.value >= ax.lo && x.value <= ax.hi {
+                let cursor = ax.x(a.file.marks[at].sample.to_f64()/rate)
+                bar(mut v,cursor-3.0,ax.y(x.value)-3.0,6.0,6.0,if x.weak || x.unaged { k.amber } else { ink },3.0)
+            }
+            if prn != 0 { a.draw_brush(mut v,k,ax,side,metric) }
+        }
+        if prn == 0 { pointer(mut v,.Time,side,ax.inset,22.0) }
+        else { graph_pointer(mut v,a,ax,side,metric) }
+        let unit = if prn == 0 { k.t("satellites","颗卫星") } else { units(metric) }
+        v.describe_label("$name   $readout $unit")
+    }
+}
+
+pub fn observation_history(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, w: f32) {
+    let p = a.location.panes.at(side); let f = run.config.family
+    let rate = run.config.rate.to_f64(); let prn = p.prn
+    let m = a.file.marks[a.preview(side)]
+    let stamp = "${fmt(m.sample.to_f64()/rate,3)} s"
+    let title = if prn == 0 { k.t("Observation availability","观测量可用性") } else { k.t("Observation history","观测量历史") }
+    let detail = if prn == 0 { k.t("Locked satellites","确认锁定卫星数") } else { f.sv(prn) }
+    if prn != 0 && observation_at(m,prn,.Strength) is .Some(x) && x.weak { detail.push(k.t("   * Weak tracking","   * 弱跟踪")) }
+    if prn != 0 && observation_at(m,prn,.Range) is .Some(x) && x.unaged { detail.push(k.t("   † Age unknown","   † 龄期未知")) }
+    v.col("history",ui.Box { w: fixed(w), gap: 7.0 }) { mut v =>
+        v.row("title",ui.Box { align: .Center, gap: 10.0, h: fixed(23.0) }) { mut v =>
+            label(mut v,title,k.text,13.5,ui.FACE_SEMIBOLD)
+            cell(mut v,"detail",detail,.Fill,if prn == 0 { k.muted } else { k.series(prn) },11.5,ui.FACE_MEDIUM)
+            label(mut v,stamp,if a.preview(side) == a.location.epoch { k.faint } else { k.amber },11.5)
+        }
+        if w >= 810.0 {
+            v.row("charts",ui.Box { gap: 16.0 }) { mut v =>
+                for metric in OBSERVED { observation_chart(mut v,k,a,side,rate,metric,(w-32.0)/3.0) }
+            }
+        } else {
+            v.col("charts",ui.Box { gap: 7.0 }) { mut v =>
+                for metric in OBSERVED { observation_chart(mut v,k,a,side,rate,metric,w) }
+            }
+        }
+    }
+}
+
+test "observation availability distinguishes missing rows, zero readings, weak C/N0 and stale ranges" {
+    let m = library.mark(receiver.Epoch { sample: 1, total: 2 })
+    for metric in OBSERVED { assert observation_at(m,0,metric).is_none() }
+    let g = 1u64<<4; let b = 1u64<<63; let mask = g|b
+    let q = library.Activity { present: mask }
+    m.activity = .Some(q)
+    for metric in OBSERVED { assert available_observations(m,metric) == .Some(0.0) }
+    q.locked = mask; q.cn0 = g; q.doppler = b; q.ranging = mask
+    m.activity = .Some(q)
+    assert available_observations(m,.Strength) == .Some(1.0) && available_observations(m,.Frequency) == .Some(1.0)
+    assert available_observations(m,.Range) == .Some(2.0)
+    let t = library.Trace { prn: 63, segment: 2, part: .D1, weak: false, cn0: 30.0, hz: 0.0, dll: 0.0, pll: 0.0,
+        code: 0.0, lock: 0.0, range: .Some(23400123.5), residual: .None, sigma: .None, reported: .Some(receiver.Reported { cn0: false }) }
+    m.traces = .Some([t]); m.pvt_due = .Some(false)
+    assert observation_at(m,63,.Strength).is_none() && observation_at(m,12,.Frequency).is_none()
+    assert observation_at(m,63,.Frequency) is .Some(hz) && hz.value == 0.0
+    assert observation_at(m,63,.Range) is .Some(d) && d.value == 23400123.5 && d.unaged
+    q.range_snapshot = false; m.activity = .Some(q)
+    assert available_observations(m,.Range).is_none() && observation_at(m,63,.Range).is_none()
+    q.locked = g; q.weak = b; m.activity = .Some(q)
+    m.traces = .Some([library.Trace { weak: true, reported: .None, ..t }])
+    assert observation_at(m,63,.Strength) is .Some(x) && x.weak && x.value == 30.0
+    assert available_observations(m,.Strength) == .Some(1.0) && available_observations(m,.Frequency) == .Some(0.0)
+    assert observation_at(m,63,.Frequency).is_none()
+}

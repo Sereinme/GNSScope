@@ -1,0 +1,242 @@
+namespace gnsscope
+
+// Keep a compact snapshot of the published prefix. Pinning a live run does
+// not let subsequent results change the comparison. No second file handle,
+// compressed records, spectra or navigation messages stay open here.
+@derive(Copy, Eq)
+pub struct InstantValues { values: [Option<f64>; 8] = [.None; 8] }
+
+pub struct RunPin {
+    id: i64 = 0, rate: u64 = 0, samples: Vec<u64> = [], rows: Vec<InstantValues> = [], settings: Draft = Draft {},
+}
+
+pub fn InstantValues.from_mark(m: library.Mark) -> InstantValues {
+    let v = InstantValues {}
+    if m.activity is .Some(q) && q.present != 0 { v.values[0] = .Some(m.locked.to_f64()) }
+    v.values[1] = strength(m,0)
+    if m.pvt_due != .Some(false) && m.activity is .Some(q) && q.present != 0 && q.range_snapshot {
+        v.values[2] = .Some(m.ranges.to_f64()); v.values[3] = .Some(m.used.to_f64())
+    }
+    if m.pvt_due != .Some(false) && m.xyz.is_some() {
+        v.values[4] = solution_value(m,.Position)
+        v.values[5] = m.speed; v.values[6] = m.pdop; v.values[7] = m.rms
+    }
+    v
+}
+
+pub fn InstantValues.delta(v: InstantValues, base: InstantValues, position: bool) -> InstantValues {
+    let out = InstantValues {}
+    for i in 0..8u64 {
+        if i == 4 && !position { continue }
+        if v.values[i] is .Some(x) && base.values[i] is .Some(y) && (x-y).is_finite() { out.values[i] = .Some(x-y) }
+    }
+    out
+}
+
+pub fn Desk.clear_run_pin(mut s: Desk) {
+    s.baseline = RunPin {}; s.analysis.aligned = analysis.ElapsedIndex {}; s.analysis.changes_open = false
+}
+
+pub fn Desk.extend_pairs(mut s: Desk) {
+    if s.baseline.id == 0 || s.analysis.file.id != s.selected { return }
+    let .Some(i) = s.index(s.selected) else { return }
+    s.analysis.aligned.extend(s.baseline.samples,s.baseline.rate,s.analysis.file.marks,s.runs[i].config.rate)
+}
+
+pub fn Desk.pin_run(mut s: Desk) fails { receiver.Error } {
+    let .Some(i) = s.index(s.selected) else { fail .Invalid("Choose a run") }
+    let r = s.runs[i]
+    if s.analysis.file.id != r.id || s.analysis.length() == 0 || r.config.rate == 0 || r.config.rate > 0xffffffff {
+        fail .Invalid(s.t("No snapshots to pin","没有可固定的快照"))
+    }
+    let n = s.analysis.length()
+    let pin = RunPin { id: r.id, rate: r.config.rate, settings: Draft.new(r.config),
+        samples: Vec.with_capacity<u64>(n), rows: Vec.with_capacity<InstantValues>(n) }
+    for m in s.analysis.file.marks {
+        pin.samples.push(m.sample); pin.rows.push(InstantValues.from_mark(m))
+    }
+    s.baseline = move pin; s.analysis.aligned = analysis.ElapsedIndex {}; s.analysis.changes_open = false
+    s.extend_pairs()
+}
+
+pub fn Desk.jump_matched(mut s: Desk, side: u64, forward: bool) needs { std.sys.Fs } fails { receiver.Error } {
+    let l = s.analysis.location
+    if side > 1 || (side == 1 && !l.split) || l.panes.at(side).page != .Compare || s.baseline.id == 0 { return }
+    let matches = s.analysis.aligned.at(l.epoch)
+    let target = if forward { matches.next } else { matches.previous }
+    if target is .Some(at) {
+        s.analysis.jump(at)?; s.analysis.location.side = side; s.analysis.hover = .None
+    }
+}
+
+priv fn pair_source(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, first: bool, count: u64) {
+    let tag = if first { "A" } else { "B" }
+    let color = if first { k.sky } else { k.text }
+    v.row(tag,ui.Box { h: fixed(19.0), gap: 7.0, align: .Center }) { mut v =>
+        label(mut v,"$tag   #${run.id}",color,12.0,ui.FACE_SEMIBOLD)
+        label(mut v,short_signal(run.config),k.muted,11.5)
+        if run.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
+        if run.config.family == .L5 {
+            let restricted = run.config.policy != .Strict
+            let policy = library.policy(run.config.policy)
+            label(mut v,if restricted { "$policy · ${k.t("Research only","仅限研究")}" } else { policy.clone() },if restricted { k.amber } else { k.muted },11.5)
+        }
+        if run.summary.history is .Some(h) && h.version == 1 { label(mut v,k.t("V01 · No CRC","V01 · 无校验和"),k.amber,11.0) }
+        cell(mut v,"source",s.title(run),.Fill,color,12.0)
+        v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }
+        hint(mut v,run.config.file)
+        label(mut v,"${fmt(run.config.rate.to_f64()/1e6,3)} MS/s  ·  $count",k.faint,11.0)
+    }
+}
+
+priv fn pair_jump(mut v: ui.View<Msg>, k: Ink, side: u64, forward: bool, target: Option<u64>) {
+    let id = if forward { "next" } else { "previous" }
+    let arrow = if forward { "›" } else { "‹" }
+    if target.is_none() { cell(mut v,id,arrow,fixed(28.0),k.faint,15.0,ui.FACE_REGULAR,.Center); return }
+    let name = if forward { k.t("Next matched snapshot","下一个匹配快照") } else { k.t("Previous matched snapshot","上一个匹配快照") }
+    button(mut v,k,id,arrow,.Matched(side,forward),.Normal,fixed(28.0),24.0,15.0)
+    v.describe_label(name); hint(mut v,name)
+}
+
+priv fn pair_table(mut v: ui.View<Msg>, k: Ink, a: InstantValues, b: InstantValues, position: bool, start: u64, end: u64, w: f32) {
+    let delta = b.delta(a,position)
+    let labels = [k.t("Locked satellites","锁定卫星数"),k.t("Mean C/N₀ · dB-Hz","平均 C/N₀ · dB-Hz"),
+        k.t("Qualified ranges","合格伪距"),k.t("Used in fix","参与定位"),k.t("Height · m","高程 · m"),
+        k.t("Speed · m/s","速度 · m/s"),"PDOP",k.t("Residual RMS · m","残差 RMS · m")]
+    let col = ((w-160.0)/3.0).clamp(78.0,119.0)
+    v.col("part-$start",ui.Box { w: fixed(w), gap: 1.0 }) { mut v =>
+        v.row("head",ui.Box { h: fixed(21.0), gap: 6.0, align: .Center }) { mut v =>
+            cell(mut v,"metric",k.t("Metric","指标"),.Fill,k.faint,11.5)
+            table_value(mut v,"a","A",col,k.sky,true); table_value(mut v,"b","B",col,k.text,true)
+            table_value(mut v,"diff","B − A",col,k.accent,true)
+        }
+        let row = 0u64
+        for i in start..end {
+            if i == 4 && !position { continue }
+            let digits = if i == 0 || i == 2 || i == 3 { 0u64 } else { 3u64 }
+            let bg = paint(mut v,if row%2 == 0 { k.field } else { ui.Color.clear() }); row += 1
+            v.row_ix(i,ui.Box { h: fixed(23.0), gap: 6.0, align: .Center, style: bg }) { mut v =>
+                cell(mut v,"metric",labels[i],.Fill,k.muted,11.5)
+                table_value(mut v,"a",opt(a.values[i],digits),col,k.sky)
+                table_value(mut v,"b",opt(b.values[i],digits),col,k.text)
+                let value = opt(delta.values[i],digits)
+                let positive = delta.values[i] is .Some(d) && d > 0.0
+                table_value(mut v,"diff",if positive { "+$value" } else { value.clone() },col,k.accent)
+            }
+        }
+    }
+}
+
+priv fn changes(a: Draft, b: Draft) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0..b.fields.len() {
+        let item = b.fields[i]
+        if i >= a.fields.len() || a.fields[i].id != item.id { continue }
+        if item.kind == .Switch && (a.fields[i].value == "true") == (item.value == "true") { continue }
+        if a.fields[i].value != item.value && (a.visible(a.fields[i]) || b.visible(item)) { ids.push(i) }
+    }
+    move ids
+}
+
+priv fn pair_field(mut v: ui.View<Msg>, k: Ink, key: str, field: Field) {
+    let raw = field.value
+    let text = if field.kind == .Switch { if raw == "true" { k.t("On","开启") } else { k.t("Off","关闭") } }
+        else if field.kind == .Path { std.path.file_name_in(std.path.host_flavor(),raw) ?? raw.clone() }
+        else { raw.clone() }
+    cell(mut v,key,if text.is_empty() { "—" } else { text.clone() },.Fill,if key == "a" { k.sky } else { k.text },11.5,ui.FACE_REGULAR,.Right)
+    if !raw.is_empty() { v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }; hint(mut v,raw) }
+}
+
+priv fn pair_settings(mut v: ui.View<Msg>, k: Ink, s: Desk, w: f32) {
+    let a = s.baseline.settings; let b = s.saved
+    let changed = changes(a,b)
+    if changed.is_empty() { label(mut v,k.t("Same displayed settings","所示参数相同"),k.muted,11.5); return }
+    let arrow = if s.analysis.changes_open { "▾" } else { "▸" }
+    let label = k.t("Input and receiver changes","输入和接收机参数差异")
+    button(mut v,k,"changes","$arrow  $label   ${changed.len()}",.ChangedSettings,.Quiet,.Hug,24.0,11.5)
+    if !s.analysis.changes_open { return }
+    for i in changed {
+        let field = b.fields[i]
+        v.row_ix(i,ui.Box { gap: 6.0, align: .Center, h: fixed(19.0) }) { mut v =>
+            let name = b.field_title(k,field)
+            cell(mut v,"name",name,fixed((w*0.42).min(252.0)),k.muted,11.5)
+            v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }; hint(mut v,name)
+            pair_field(mut v,k,"a",a.fields[i]); pair_field(mut v,k,"b",field)
+        }
+    }
+}
+
+pub fn elapsed_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+    let pin = s.baseline
+    let source = s.index(pin.id)
+    v.col("elapsed",ui.Box { gap: 4.0 }) { mut v =>
+        v.row("tools",ui.Box { h: fixed(28.0), gap: 6.0, align: .Center }) { mut v =>
+            cell(mut v,"title",k.t("File time comparison","按文件时间对照"),.Fill,k.text,13.5,ui.FACE_SEMIBOLD)
+            let title = if source.is_some() { k.t("Replace reference","替换参考") } else { k.t("Pin this run","设为参考") }
+            button(mut v,k,"pin",title,.PinRun(true),.Normal,.Hug,26.0)
+            if source.is_some() {
+                button(mut v,k,"open",k.t("Runs…","选任务…"),.Show(.Library),.Normal,.Hug,26.0)
+                button(mut v,k,"clear",k.t("Clear","清除"),.PinRun(false),.Quiet,.Hug,26.0)
+            }
+        }
+        let .Some(j) = source else {
+            label(mut v,k.t("Pin a run, then open Compare in a second run.","固定参考任务，再打开另一任务的对比页。"),k.muted,11.5); return
+        }
+        let a = s.analysis; let at = a.location.epoch; let current = a.file.marks[at]
+        let hit = a.aligned.at(at)
+        let reference = if hit.reference is .Some(i) { pin.rows[i] } else { InstantValues {} }
+        let reading = InstantValues.from_mark(current)
+        let position = run.config.family != .L5 && s.runs[j].config.family != .L5
+        pair_source(mut v,s,k,s.runs[j],true,pin.rows.len()); pair_source(mut v,s,k,run,false,a.length())
+        v.row("time",ui.Box { gap: 7.0, h: fixed(28.0), align: .Center }) { mut v =>
+            pair_jump(mut v,k,side,false,hit.previous)
+            let time = "T + ${fmt(current.sample.to_f64()/s.rate(),6)} s"
+            label(mut v,time,if hit.reference.is_some() { k.text } else { k.amber },12.0,ui.FACE_MEDIUM)
+            v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }
+            hint(mut v,"${current.sample} / ${run.config.rate} s")
+            pair_jump(mut v,k,side,true,hit.next)
+            let n = a.aligned.pairs.len()
+            cell(mut v,"count",k.t("$n matches","$n 个匹配快照"),.Fill,k.faint,11.5)
+            if hit.reference is .Some(i) { label(mut v,"A ${i+1}   ·   B ${at+1}",k.muted,11.5) }
+        }
+        if hit.reference.is_none() { label(mut v,k.t("No reference snapshot at this file time.","此文件时刻没有参考快照。"),k.amber,12.0) }
+        if !position { label(mut v,k.t("L5 excludes cross-run position pairing.","含 L5 的任务不配对跨任务位置。"),k.amber,11.5) }
+        if w >= 868.0 {
+            v.row("metrics",ui.Box { gap: 20.0 }) { mut v =>
+                pair_table(mut v,k,reference,reading,position,0,4,(w-20.0)*0.5)
+                pair_table(mut v,k,reference,reading,position,4,8,(w-20.0)*0.5)
+            }
+        } else { pair_table(mut v,k,reference,reading,position,0,8,w) }
+        label(mut v,k.t("Each file starts at zero. GPS times can differ.","分别从各自文件起点计时，GPS 时刻可能不同。"),k.faint,11.5)
+        pair_settings(mut v,k,s,w)
+    }
+    line(mut v,k,"elapsed-rule")
+}
+
+test "snapshot deltas distinguish an empty list, zero locks and held solutions" {
+    let m = library.mark(receiver.Epoch { sample: 1, total: 2 })
+    assert InstantValues.from_mark(m) == InstantValues {}
+    m.activity = .Some(library.Activity { present: 8, range_snapshot: true }); m.pvt_due = .Some(false)
+    m.xyz = .Some(navigation.Point { x: 6378137.0 }); m.speed = .Some(1.0); m.pdop = .Some(1.5); m.rms = .Some(0.0)
+    let held = InstantValues.from_mark(m)
+    assert held.values[0] == .Some(0.0) && held.values[1].is_none() && held.values[2].is_none() && held.values[7].is_none()
+    m.pvt_due = .Some(true); m.locked = 1
+    let a = InstantValues.from_mark(m)
+    m.xyz = .Some(navigation.Point { x: 6378139.0 }); m.speed = .None; m.pdop = .Some(1.0); m.ranges = 6; m.used = 5
+    let b = InstantValues.from_mark(m)
+    let d = b.delta(a,true)
+    assert d.values[2] == .Some(6.0) && d.values[3] == .Some(5.0) && b.delta(held,true).values[3].is_none()
+    assert d.values[4] == .Some(2.0) && d.values[5].is_none() && d.values[6] == .Some(-0.5) && d.values[7] == .Some(0.0)
+    assert b.delta(a,false).values[4].is_none() && b.delta(held,true).values[0] == .Some(1.0)
+    assert b.delta(InstantValues {},true) == InstantValues {}
+}
+
+test "pinned settings compare stored controls and ignore unused fields and absent false switches" {
+    let a = receiver.defaults(.L1Ca); let b = a.clone()
+    b.discover_nav = .Some(false); b.min_power = 7.0
+    assert changes(Draft.new(a),Draft.new(b)).is_empty()
+    b.discover_nav = .Some(true); b.interval_ms = 200; b.pll = 16.0
+    let draft = Draft.new(b)
+    let ids = changes(Draft.new(a),draft)
+    assert ids.len() == 3 && draft.fields[ids[0]].id == "interval_ms" && draft.fields[ids[1]].id == "discover_nav" && draft.fields[ids[2]].id == "pll"
+}

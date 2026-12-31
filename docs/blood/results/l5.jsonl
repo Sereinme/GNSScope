@@ -1,0 +1,13 @@
+{"case": "only", "locked": [28], "recovered": []}
+{"case": "cochannel", "locked": [3, 28], "recovered": [28]}
+{"case": "single", "locked": [28], "recovered": [28]}
+{"case": "offset", "locked": [3, 28], "recovered": [28]}
+{"case": "separated", "locked": [3, 28], "recovered": [28]}
+{"case": "unselected", "locked": [], "recovered": []}
+{"case": "weak_stops", "locked": [3], "recovered": []}
+{"case": "wrong_code", "locked": [], "recovered": []}
+{"case": "half_bin", "locked": [28], "recovered": []}
+{"case": "noise", "locked": [], "recovered": []}
+{"case": "silence", "locked": [], "recovered": []}
+{"boundaries": 7, "schedules": 4, "deterministic": true}
+{"cases": 11, "matched": 10, "recovered": 4, "deterministic": true}

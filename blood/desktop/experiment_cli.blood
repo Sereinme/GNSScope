@@ -1,0 +1,133 @@
+namespace gnsscope
+
+priv fn style_option(mut style: analysis.Style, key: str, v: str) fails { receiver.Error } {
+    match key {
+        "--width" => style.width = std.num.parse_u64(v) ?? 0,
+        "--height" => style.height = std.num.parse_u64(v) ?? 0,
+        "--stroke" => style.stroke = std.num.parse_f64(v) ?? 0.0,
+        "--x" | "--y" => {
+            let parts = std.text.split_once(v,",") catch { _ => fail .Invalid("Use lower,upper bounds") }
+            let range = analysis.Bounds { lo: std.num.parse_f64(parts.before) ?? std.f64.NAN, hi: std.num.parse_f64(parts.after) ?? std.f64.NAN }
+            if key == "--x" { style.horizontal = .Some(range) } else { style.vertical = .Some(range) }
+        },
+        _ => fail .Invalid("Unknown plot option $key"),
+    }
+}
+
+priv fn parse_origin(v: str) -> analysis.Origin fails { receiver.Error } {
+    match v { "recorded" => .Recorded, "synthetic" => .Synthetic, "unknown" => .Unknown, _ => fail .Invalid("Invalid file origin") }
+}
+
+priv fn integer(v: str) -> u64 fails { receiver.Error } {
+    std.num.parse_u64(v) catch { _ => fail .Invalid("Expected a nonnegative integer") }
+}
+
+pub fn diagnostic(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { receiver.Error, std.sys.IoError } {
+    if args.len() < 5 { fail .Invalid("Expected DB ID PLOT OUTPUT [OPTIONS]") }
+    let id = std.num.parse_i64(args[2]) ?? 0
+    let which: Option<paper.Plot> = .None
+    for p in paper.PLOTS { if std.text.eq_ignore_ascii_case(args[3],library.name(p)) { which = .Some(p) } }
+    let .Some(plot) = which else { fail .Invalid("Unknown plot. See --help for available plots.") }
+    let pick = paper.Selection { plot }
+    let prn = "0"
+    let o = paper.Output { path: args[4].clone(), style: analysis.Style {} }
+    let i = 5u64
+    while i < args.len() {
+        let key = args[i]; i += 1
+        if key == "--batch" { o.scope = .Batch; continue }
+        if key == "--zh" { o.zh = true; continue }
+        if key == "--mono" { o.style.mono = true; continue }
+        if key == "--no-grid" { o.style.grid = false; continue }
+        if key == "--raw" { pick.raw = true; continue }
+        if key == "--linear" { pick.linear = true; continue }
+        if i >= args.len() { fail .Invalid("Expected a value for $key") }
+        let v = args[i]; i += 1
+        match key {
+            "--branch" => pick.branch = match v { "auto" => .Automatic, "data" => .Data, "pilot" => .Pilot, _ => fail .Invalid("Use auto, data or pilot") },
+            "--origin" => pick.origin = parse_origin(v)?, "--prn" => prn = v.clone(),
+            "--epoch" => pick.epoch = .Some(integer(v)?), "--matrix" => pick.matrix = .Some(integer(v)?),
+            "--bin" => pick.bin = .Some(integer(v)?), "--pin" => pick.pin = .Some(integer(v)?),
+            "--first" => pick.first = integer(v)?, "--end" => pick.end = .Some(integer(v)?),
+            "--length" => pick.length = integer(v)?, "--contrast" => pick.contrast = integer(v)?, "--reset" => pick.reset = integer(v)?,
+            _ => style_option(mut o.style,key,v)?,
+        }
+    }
+    let store = library.Store { path: args[1].clone() }
+    let lease = store.start(.Inspect)?
+    defer lease.release()
+    for r in store.runs()? {
+        if r.id != id { continue }
+        pick.prn = parse_prn(prn,r.config.family,true)?
+        let counts = paper.publish_run(store,r,pick,o,std.sync.Atomic.new(false))?
+        std.sys.Stdio.write_out("${std.json.encode(counts)}\n")?
+        return
+    }
+    fail .Invalid("Unknown run $id")
+}
+
+pub fn experiment(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { receiver.Error, std.sys.IoError } {
+    if args.len() < 4 { fail .Invalid("Expected DB ID[,ID...] OUTPUT [OPTIONS]") }
+    let store = library.Store { path: args[1].clone() }
+    let lease = store.start(.Inspect)?
+    defer lease.release()
+    let cancel = std.sync.Atomic.new(false)
+    if args[0] == "--recompute-report" {
+        if args.len() > 5 { fail .Invalid("Expected DB INPUT.html OUTPUT.html [TRAJECTORY.csv]") }
+        let csv = if args.len() == 5 { args[4].clone() } else { "" }
+        analysis.recompute(store,args[2],args[3],csv,cancel)?
+        return
+    }
+    let pref = analysis.Selection {}
+    let prn = "0"
+    for raw in args[2].split(",") { pref.ids.push(std.num.parse_i64(raw.trim()) ?? 0) }
+    let metric = analysis.Metric.Cn0
+    let style = analysis.Style {}
+    let scope_mode = paper.Scope.Single
+    let figure = args[0] == "--figure"
+    let csv = ""
+    let fixed: Option<navigation.Point> = .None
+    let i = 4u64
+    while i < args.len() {
+        let key = args[i]; i += 1
+        if figure && key is "--batch" | "--all-plots" {
+            if scope_mode != .Single { fail .Invalid("Choose one batch scope") }
+            scope_mode = if key == "--batch" { .Batch } else { .All }
+            continue
+        }
+        if key == "--gps" { pref.clock = .Gps; continue }
+        if key == "--zh" { pref.zh = true; continue }
+        if key == "--mono" { style.mono = true; continue }
+        if key == "--no-grid" { style.grid = false; continue }
+        if i >= args.len() { fail .Invalid("Expected a value for $key") }
+        let v = args[i]; i += 1
+        match key {
+            "--baseline" => pref.base = std.num.parse_i64(v) ?? -1,
+            "--start" => pref.start = v.clone(), "--end" => pref.end = v.clone(),
+            "--prn" => prn = v.clone(),
+            "--truth" => csv = v.clone(), "--ecef" => fixed = .Some(analysis.coordinates(v)?),
+            "--origins" => for origin in v.split(",") { pref.origins.push(parse_origin(origin)?) },
+            "--locks" => pref.locks = match v { "cm" => .Data, "cl" => .Pilot, "both" => .Both, _ => fail .Invalid("Use cm, cl or both") },
+            "--metric" => {
+                let found = false
+                for m in analysis.METRICS {
+                    if std.text.eq_ignore_ascii_case(library.name(m),v) { metric = m; found = true }
+                }
+                if !found { fail .Invalid("Unknown plot metric") }
+            },
+            _ => style_option(mut style,key,v)?,
+        }
+    }
+    let output = paper.Output { path: args[3].clone(), zh: pref.zh, style, scope: scope_mode }
+    if figure { output.check()? }
+    let runs = store.runs()?
+    pref.prn = study_prn(prn,pref,runs)?
+    let req = analysis.Request { selection: move pref, csv, fixed }
+    let report = analysis.build(store,runs,req,cancel)?
+    if figure {
+        let counts = paper.publish_study(store,report,metric,output,cancel)?
+        std.sys.Stdio.write_out("${std.json.encode(counts)}\n")?
+        return
+    }
+    if args[3] != "-" { report.save(args[3],metric,style,cancel)? }
+    std.sys.Stdio.write_out("${std.json.encode(report.results)}\n")?
+}

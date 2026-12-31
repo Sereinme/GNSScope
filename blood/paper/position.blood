@@ -1,0 +1,72 @@
+namespace paper
+
+priv fn fix_value(f: navigation.Fix, p: Plot) -> Option<f64> {
+    let fields = f.fields()
+    if p == .Height { return .Some(f.llh.height) }
+    if p == .Speed { return f.speed() }
+    if p == .Clock && fields.bias { return .Some(f.bias*1e6) }
+    if p == .Drift && f.velocity is .Some(v) { return .Some(v.drift*1e9) }
+    if p == .Rms && fields.rms { return .Some(f.rms) }
+    if p == .Pdop && fields.pdop { return .Some(f.dop.pdop) }
+    .None
+}
+
+priv fn solution(mut doc: Document, s: Selection, e: receiver.Epoch, rate: f64) {
+    let p = s.plot; let zh = doc.head.zh
+    if doc.head.curves.is_empty() {
+        if p == .Counts {
+            curve(mut doc,analysis.local(zh,"Locked","锁定")); curve(mut doc,analysis.local(zh,"Qualified","合格伪距"))
+            curve(mut doc,analysis.local(zh,"Used in fix","参与定位"))
+        } else if p == .Candidates {
+            curve(mut doc,"Raw WLS"); curve(mut doc,"Hatch"); curve(mut doc,"Kalman")
+        } else { curve(mut doc,analysis.local(zh,"Selected solution","选中解")) }
+    }
+    let due = e.pvt_due ?? true
+    let choices: [navigation.Candidate; 3] = [.Raw,.Smoothed,.Kalman]
+    let candidates = [e.candidates.raw,e.candidates.smoothed,e.candidates.kalman]
+    for i in 0..doc.rows.len() {
+        let row = stamp(e,rate)
+        if p.orbit() { row.x = .None }
+        if !due && !(p == .Counts && i == 0) { row.status = .NotSampled }
+        else if p == .Counts {
+            let used = if e.candidates.choice() is .Some(f) { f.count } else { 0u64 }
+            row.y = .Some([e.locks,e.ranges,used][i].to_f64())
+        } else {
+            let fix = if p == .Candidates { candidates[i] } else { e.candidates.choice() }
+            row.candidate = if p == .Candidates { .Some(choices[i]) } else { e.candidates.selected }
+            if fix is .Some(f) {
+                row.ecef = .Some(f.ecef)
+                if !p.orbit() { row.y = fix_value(f,p) }
+            }
+        }
+        doc.rows[i].push(row)
+    }
+}
+
+// An origin pinned after the plotted interval is still a valid frame for
+// every point. Convert only after verifying the complete archive.
+priv fn trajectory(mut doc: Document, origin: Option<navigation.Point>, pin: Option<u64>, cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
+    if pin.is_some() && origin.is_none() { fail .Invalid("No position at the pinned epoch") }
+    let .Some(o) = origin else { return }
+    let geo = o.geodetic(); let zh = doc.head.zh
+    doc.head.origin = origin
+    let tag = if pin is .Some(index) { analysis.local(zh,"ENU from epoch $index","ENU 原点取历元 $index") }
+        else { analysis.local(zh,"ENU from the first fix","ENU 原点取首次定位解") }
+    doc.head.notes = "${doc.head.notes}   ·   $tag"
+    for line in mut doc.rows {
+        for i in 0..line.len() {
+            if (i&255) == 0 && cancel.load(.Acquire) { fail .Cancelled }
+            if line[i].ecef is .Some(p) {
+                let enu = geo.enu(p.sub(o))
+                line[i].x = .Some(enu.x); line[i].y = .Some(enu.y)
+            }
+        }
+    }
+}
+
+test "a tracking snapshot between solutions retains only the measured lock count" {
+    let s = Selection { plot: .Counts }
+    let d = Document { head: Header { title: "x", x_label: "x", y_label: "y", time_basis: "elapsed", axes: "test", style: analysis.Style {} } }
+    solution(mut d,s,receiver.Epoch { sample: 100, total: 900, locks: 2, pvt_due: .Some(false) },1000.0)
+    assert d.rows.len() == 3 && d.rows[0][0].y == .Some(2.0) && d.rows[1][0].y.is_none() && d.rows[2][0].status == .NotSampled
+}

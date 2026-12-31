@@ -1,0 +1,52 @@
+namespace gnsscope
+
+// ui.desktop v0.0.28 provides native panels on macOS and Windows. On
+// Linux supply just the operations used here, retaining its validation.
+priv fn linux_files(action: u32, title: str, name: str, extensions: [str]) -> Vec<str>
+    needs { DropHost } fails { ui.desktop.Error } {
+    if !(std.os.target() is .Linux) { fail .Unsupported }
+    if extensions.len() > 1 { fail .Unsupported }
+    let ext = if extensions.is_empty() { "" } else { extensions[0].clone() }
+    let buf: [u8; 24579] = [0u8; 24579]
+    let n = DropHost.files(action,title,name,ext,mut buf)
+    if n == 0 { return [] }
+    if n > buf.len { fail .Failed { message: "File chooser or clipboard unavailable" } }
+    let paths = drop_paths(buf[0..n])
+    if paths.is_empty() { fail .Failed { message: "Invalid file path" } }
+    move paths
+}
+
+pub layer FilePanels: ui.desktop.Host needs { ui.desktop.Host, DropHost } {
+    fn open_files(opts: ui.desktop.OpenFileOptions) -> Option<Vec<str>> fails { ui.desktop.Error } {
+        if !(std.os.target() is .Linux) { return ui.desktop.Host.open_files(opts)? }
+        ui.desktop.validate_open_options(opts)?
+        if opts.can_choose_directories || opts.directory.is_some() || opts.prompt.is_some() { fail .Unsupported }
+        let paths = linux_files(if opts.allows_multiple { 2u32 } else { 1u32 },opts.title ?? "Open","",opts.allowed_extensions)?
+        if paths.is_empty() { return .None }
+        .Some(move paths)
+    }
+
+    fn save_file(opts: ui.desktop.SaveFileOptions) -> Option<str> fails { ui.desktop.Error } {
+        if !(std.os.target() is .Linux) { return ui.desktop.Host.save_file(opts)? }
+        ui.desktop.validate_save_options(opts)?
+        if opts.directory.is_some() || opts.prompt.is_some() { fail .Unsupported }
+        let paths = linux_files(3,opts.title ?? "Save",opts.default_name ?? "",opts.allowed_extensions)?
+        if paths.is_empty() { return .None }
+        .Some(paths[0].clone())
+    }
+
+    fn clipboard_read_files() -> Vec<str> fails { ui.desktop.Error } {
+        if !(std.os.target() is .Linux) { return ui.desktop.Host.clipboard_read_files()? }
+        linux_files(0,"","",[])?
+    }
+
+    fn set_dock_badge(label: Option<str>) fails { ui.desktop.Error } { ui.desktop.Host.set_dock_badge(label)? }
+    fn open_url(url: str) fails { ui.desktop.Error } { ui.desktop.Host.open_url(url)? }
+    fn reveal_file(path: str) fails { ui.desktop.Error } { ui.desktop.Host.reveal_file(path)? }
+    fn notify(note: ui.desktop.Notification) fails { ui.desktop.Error } { ui.desktop.Host.notify(note)? }
+    fn dismiss_notification(identifier: str) fails { ui.desktop.Error } { ui.desktop.Host.dismiss_notification(identifier)? }
+    fn poll_notification_click() -> Option<str> fails { ui.desktop.Error } { ui.desktop.Host.poll_notification_click()? }
+    fn clipboard_write_files(paths: [str]) fails { ui.desktop.Error } { ui.desktop.Host.clipboard_write_files(paths)? }
+    fn clipboard_read_png() -> Option<Vec<u8>> fails { ui.desktop.Error } { ui.desktop.Host.clipboard_read_png()? }
+    fn clipboard_write_png(png: [u8]) fails { ui.desktop.Error } { ui.desktop.Host.clipboard_write_png(png)? }
+}

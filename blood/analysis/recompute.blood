@@ -1,0 +1,61 @@
+namespace analysis
+
+priv fn block<T: std.Json>(text: str, key: str) -> T fails { receiver.Error } {
+    let tag = "<script type=\"application/json\" id=\"gnsscope-$key\">"
+    let first = std.text.split_once(text,tag) catch { _ => fail .Invalid("Missing $key in experiment report") }
+    let last = std.text.split_once(first.after,"</script>") catch { _ => fail .Invalid("Unclosed $key in experiment report") }
+    std.json.decode<T>(last.before) catch { _ => fail .Invalid("Cannot read experiment $key") }
+}
+
+// IDs are local to each library. Resolve an unambiguous source first, then
+// restore the published IDs before comparing the regenerated document.
+priv fn resolve(row: Identity, runs: [library.Run]) -> i64 fails { receiver.Error } {
+    let found = 0i64
+    let count = 0u64
+    for run in runs {
+        if run.phase != .Complete || run.started != row.started_ns || run.summary.total != row.samples ||
+            basename(run.config.file) != row.settings.file || run.config.family != row.settings.family { continue }
+        if run.id == row.id { return row.id }
+        found = run.id; count += 1
+    }
+    if count != 1 { fail .Invalid("Missing or ambiguous record for #${row.id}") }
+    found
+}
+
+pub fn recompute(store: library.Store, input: str, output: str, csv: str, cancel: std.sync.Atomic<bool>)
+    needs { std.sys.Fs } fails { receiver.Error } {
+    if !std.text.ascii_lower_str(output).ends_with(".html") { fail .Invalid("Expected a new .html file") }
+    let bytes = std.sys.Fs.read_regular_bounded(input,268435456) catch { _ => fail .Read("Cannot read experiment report") }
+    let original = bytes.to_str() catch { _ => fail .Invalid("Invalid report encoding") }
+    let recipe = block<Recipe>(original,"recipe")?
+    let saved = block<Results>(original,"results")?
+    let sel = recipe.selection
+    let reference = recipe.reference
+    sel.validate(reference.fixed.is_some() || reference.points > 0)?
+    if recipe.format != "GNSScope.Blood.experiment.v1" || saved.rows.len() != sel.ids.len() { fail .Invalid("Unsupported experiment report") }
+    if (reference.points > 0) != !csv.is_empty() { fail .Invalid("Provide the trajectory CSV only for a moving reference") }
+    let runs = store.runs()?
+    let config = sel.clone()
+    for i in 0..saved.rows.len() {
+        let run = saved.rows[i].run
+        if run.id != sel.ids[i] { fail .Invalid("Report run order changed") }
+        config.ids[i] = resolve(run,runs)?
+        if run.id == sel.base { config.base = config.ids[i] }
+    }
+    let report = build(store,runs,Request { selection: move config, csv: csv.clone(), fixed: reference.fixed },cancel)?
+    if report.recipe.reference != reference { fail .Invalid("Reference points changed") }
+    for i in 0..saved.rows.len() {
+        if report.results.rows[i].run.records_sha256 != saved.rows[i].run.records_sha256 { fail .Archive("Record digest mismatch") }
+        report.results.rows[i].run.id = sel.ids[i]
+    }
+    report.recipe.selection = sel.clone()
+    let data = report.html(cancel)?
+    // The first v1 reports predate the optional per-run provenance field.
+    // Allow only this specific serialization difference for native runs.
+    if data != original && !original.contains("\"rune\":") {
+        for row in report.results.rows { if row.rune.is_some() { fail .Archive("Missing replay provenance") } }
+        data = data.replace(",\"rune\":null","")
+    }
+    if data != original { fail .Archive("Recomputed report differs from the original") }
+    library.publish(output) { fd => library.write(fd,data)? }?
+}

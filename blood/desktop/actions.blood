@@ -1,0 +1,493 @@
+namespace gnsscope
+
+pub enum Msg {
+    Traverse(KeyStep), Calendar(CalendarAction), Preferences(SettingsAction),
+    Pulse, Quit, ConfirmExit, New, Resume(u64), Draft, Pick(str), Set(str,str), Family(radio.Family),
+    Section(Section), Reset, Clear, Submit, Copy(i64), Again(i64), Select(i64), StopOpening, Move(i64,i64),
+    Pause, Cancel(i64), Confirm, Left, Right, Focus, Settings, Language, Theme(Option<bool>), Accent(u64), Classic, Inspect(bool), Fold(Detail,bool),
+    Motion, Restore, Resize(Resize,ui.DragKind), Filter(Filter), Favorites, ShowAll, Query(str), Project(ProjectAction), Command(str), Execute, Show(Panel),
+    Invoke(u64), CommandStep(i64), Reading(u64,u64,Option<Chart>), OpenLog, ShowPdop, LogMatch(EventRow,Option<Incident>),
+    Record(i64), Favorite(i64), Hide(i64), Entry(str), Note(str), Group(str), SaveInfo, Annotation(NoteAction),
+    SavePreset, LoadPreset(u64), PresetFile(PresetAction), SaveLayout, LoadLayout(u64), Export(library.Table), Reveal,
+    Manage(SavedItem,Revision), ConfirmSaved(SavedItem,Revision), KeepSaved,
+    Context(ContextMenu), MenuStep(bool), MenuSelect(Option<u64>),
+    Page(u64,Page), Satellite(u64,u64), Side(u64), CloseSide(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
+    ControlStep(bool), UseControl(u64), LossLog(u64,u64,bool), PinRun(bool), Matched(u64,bool), ChangedSettings,
+    SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64), Levels(u64,LevelMode),
+    Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Timeline(RailMetric), Scrub(Hover,bool), Markers, Events, EventFilter(Option<receiver.Kind>),
+    NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), ReviewAt(u64,EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
+    Figure(FigureEdit), WriteFigure,
+    BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
+    Metric(u64,Chart), Isolate(u64), Trace(u64,u64,Visibility), Grid(u64,GridAction), Profile(u64,ProfileAction), Arm(Option<Armed>),
+    Plot(u64,PlotAction), BrushStart(Hover,analysis.Bounds),
+    Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
+    Week(WeekMode), Preview, Example(receiver.Example), Files(Vec<str>), PasteFiles, Delete(i64), ConfirmDelete(i64),
+}
+
+pub fn tr(zh: bool, en: str, cn: str) -> str { if zh { cn.clone() } else { en.clone() } }
+pub fn Desk.t(s: Desk, en: str, cn: str) -> str { tr(s.prefs.zh,en,cn) }
+
+pub fn Desk.ensure(mut s: Desk, id: i64) -> u64 {
+    s.prefs.ensure(id)
+}
+
+pub fn Desk.replace_draft(mut s: Desk, move d: Draft) {
+    let old = std.mem.replace(mut s.draft,move d)
+    if old.modified || !old.read("file").is_empty() { s.drafts.push(move old) }
+    s.editing = true; s.panel = .Closed; s.analysis.playing = false
+    s.refresh_input()
+}
+
+pub fn Desk.enqueue(mut s: Desk, c: receiver.Config) needs { std.sys.Clock, std.sys.Fs } fails { receiver.Error } {
+    let queued = s.store.enqueue(c)?
+    let id = queued.id
+    s.runs.insert(0,move queued) catch { _ => fail .Archive("Cannot add queue entry") }
+    s.auto_start = true
+    if s.active == 0 || s.selected <= 0 { s.select(id)? }
+    else { s.editing = false; s.panel = .Closed }
+    s.info = s.t("Queued #$id","已加入队列 #$id")
+}
+
+priv fn Desk.pick(mut s: Desk, id: str) needs { ui.desktop.Host, std.sys.Fs } fails { receiver.Error } {
+    let title = if id == "nav_file" { "RINEX" } else { s.t("Choose recording","选择录制文件") }
+    let result = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(title), allows_multiple: id == "file" }) catch {
+        _ => fail .Invalid(s.t("Enter the full file path in Input.","请在输入栏填写完整路径。")),
+    }
+    if result is .Some(files) && !files.is_empty() {
+        if id == "file" { s.panel = .Closed; s.choose_files(files) }
+        else { s.draft.edit(id,files[0]); s.draft.check() }
+    }
+}
+
+pub fn Desk.record_panel(mut s: Desk, id: i64) {
+    let .Some(i) = s.index(id) else { return }
+    s.target = id; s.entry = ""; s.group = s.prefs.project_for(s.runs[i])
+    s.organizer.memo = ""; s.organizer.inherit = true
+    if s.prefs.record(id) is .Some(j) {
+        let details = s.prefs.info[j]
+        s.entry = details.title.clone(); s.organizer.memo = details.memo.clone() ?? ""
+        s.organizer.inherit = details.project.is_empty() && details.unassigned != .Some(true)
+    }
+    s.panel = .Record
+}
+
+pub fn Desk.navigate(mut s: Desk, side: u64, page: Page) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.analysis.length() == 0 || side > 1 { return }
+    s.editing = false; s.panel = .Closed
+    s.analysis.remember()
+    if side == 1 { s.analysis.location.split = true }
+    s.analysis.expanded = false
+    let p = s.analysis.location.panes.at(side)
+    if (page == .Signal) != (p.page == .Signal) { p.clear_marks() }
+    if page == .Observations && p.page != .Observations && p.metric == .Strength { p.metric = .Residual }
+    if page == .Tracking && p.page != .Tracking && s.analysis.cm == .Some(.Rune) &&
+        !(p.metric is .Frequency | .Lock | .Phase | .Code) { p.metric = .Frequency }
+    if page != p.page { p.reset_columns(page) }
+    p.page = page
+    s.analysis.location.side = side; s.analysis.location.log = false
+    s.analysis.location.panes.set(side,p)
+    s.analysis.hover = .None
+    s.analysis.scan_cache()?
+}
+
+pub fn Analysis.choose(mut a: Analysis, side: u64, prn: u64) {
+    if side > 1 || (side == 1 && !a.location.split) || (prn > 0 && !a.knows_prn(prn)) { return }
+    a.remember()
+    let p = a.location.panes.at(side)
+    if p.prn != prn {
+        p.clear_grid()
+        a.hover = .None
+        a.location.event_page = .None
+    }
+    p.prn = prn
+    if prn == 0 { p.single = false; p.event_prn = false }
+    a.location.side = side
+    a.location.panes.set(side,p)
+}
+
+pub fn Analysis.play(mut a: Analysis, now: u64) needs { std.sys.Fs } fails { receiver.Error } {
+    if a.length() == 0 { return }
+    a.playing = !a.playing
+    a.follow = false
+    if a.playing {
+        if a.location.epoch == a.last() { a.seek(0)? }
+        a.played_ns = now; a.play_sample = a.current.sample
+    }
+}
+
+pub fn Analysis.tick(mut a: Analysis, now: u64, rate: f64) needs { std.sys.Fs } fails { receiver.Error } {
+    if !a.playing || a.length() == 0 || now < a.played_ns { return }
+    let sample = a.play_sample+((now-a.played_ns).to_f64()*1e-9*rate*a.speed.to_f64()).to_u64()
+    let at = a.file.nearest(sample)
+    if at != a.location.epoch { a.seek(at)? }
+    if at == a.last() { a.playing = false }
+}
+
+pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs { std.sys.Fs } fails { receiver.Error } {
+    a.hover = .Some(h)
+    if !commit || a.length() == 0 { return }
+    if a.scrub is .Some(d) {
+        defer a.scrub = .None
+        if d.fit { a.location.zoom = 1; a.hover = .None; return }
+        if h.rail > 0.0 && a.rail_event(h) is .Some(ev) { a.review(ev.row,true)?; return }
+        let at = a.index_at(h.x)
+        a.jump(at)?; a.hover = .None
+        return
+    }
+    if h.kind == .Profile {
+        if h.prompt is .Some(hit) && a.current_prompt(h.side,hit) {
+            a.jump(hit.epoch)?; a.location.side = h.side; a.hover = .None
+        }
+        if h.delay is .Some(pick) { a.select_delay(h.side,pick) }
+        return
+    }
+    if h.rail > 0.0 && a.rail_event(h) is .Some(ev) { a.review(ev.row,true)?; return }
+    if h.kind == .Path {
+        let .Some(point) = h.point else { return }
+        if point.epoch >= a.length() || a.file.marks[point.epoch].solution(point.method).is_none() { return }
+        a.jump(point.epoch)?
+        a.location.side = h.side; a.hover = .None
+        return
+    }
+    if h.kind == .Waterfall {
+        let p = a.location.panes.at(h.side)
+        let b = analysis.band(a.file.marks,a.location.epoch,p.history_count(),rate)
+        let .Some(index) = b.hit(a.file.marks,h.y.to_f64()) else { return }
+        let .Some(i) = a.spectra.get(index) else { return }
+        let n = a.spectra.rows[i].bins.len()
+        if n == 0 || n != a.fft_size(b) { return }
+        let bin = p.water_bin(n,h.x)
+        a.jump(index)?
+        // Seeking into the past may have clamped the peak hold origin.
+        let current = a.location.panes.at(h.side)
+        current.frequency_bin = bin
+        a.location.side = h.side; a.location.panes.set(h.side,current); a.hover = .None
+        return
+    }
+    if h.kind == .Power {
+        let p = a.location.panes.at(h.side)
+        if a.current.spectrum.is_empty() { return }
+        a.location.side = h.side
+        p.frequency_bin = p.water_bin(a.current.spectrum.len(),h.x)
+        a.location.panes.set(h.side,p); return
+    }
+    let at = if h.timeline { a.index_at(h.x) } else { a.plot_index(h.side,h.x) }
+    a.jump(at)?; a.location.side = h.side; a.hover = .None
+    a.select_level(h)
+    let pane = a.location.active()
+    if !h.timeline && pane.sync_metric(h.kind) { pane.metric = h.kind; a.location.panes.set(h.side,pane) }
+}
+
+pub fn Analysis.index_at(a: Analysis, x: f32) -> u64 {
+    let (lo,hi) = a.range()
+    a.index_between(lo,hi,x)
+}
+
+pub fn Analysis.index_between(a: Analysis, lo: u64, hi: u64, x: f32) -> u64 {
+    if hi <= lo || hi > a.length() { return 0 }
+    if !x.is_finite() || x <= 0.0 || hi == lo+1 { return lo }
+    if x >= 1.0 { return hi-1 }
+    let first = a.file.marks[lo].sample
+    let span = a.file.marks[hi-1].sample-first
+    // Retain the fractional sample until the midpoint comparison. Rounding
+    // twice can move the cursor backwards across a short final interval.
+    let offset = x.to_f64()*span.to_f64()
+    let left = lo; let right = hi-1
+    while left+1 < right {
+        let mid = left+(right-left)/2
+        if (a.file.marks[mid].sample-first).to_f64() < offset { left = mid } else { right = mid }
+    }
+    let gap = (a.file.marks[right].sample-a.file.marks[left].sample).to_f64()
+    let midpoint = (a.file.marks[left].sample-first).to_f64()+0.5*gap
+    // Window and local pointer coordinates are rounded to f32. Keep an
+    // exact painted midpoint on the earlier side without swallowing a tail.
+    let tolerance = (span.to_f64()*8.0/8388608.0).min(gap*0.25)
+    if offset <= midpoint+tolerance { left } else { right }
+}
+
+test "a painted time midpoint favours the earlier snapshot in a docked and zoomed chart" {
+    let a = Analysis {}
+    for sample in [0u64,10236000,10244000,20000000,20000001] { a.file.marks.push(library.mark(receiver.Epoch { sample, total: 20000001 })) }
+    let ax = Axes { w: 264.0, h: 132.0, lo: 0.0, hi: 1.0, start: 0.0, end: 5.0, inset: 54.0 }
+    let x = (1003.0+ax.x(2.56))-1003.0
+    assert a.index_between(0,4,(x-54.0)/207.0) == 1
+    assert a.index_between(0,4,(x-54.0+0.02)/207.0) == 2
+    assert a.index_between(3,5,0.5) == 3 && a.index_between(3,5,0.501) == 4
+    assert a.index_between(0,5,1.0) == 4 && a.index_between(2,5,-0.1) == 2
+}
+
+pub fn Pane.cursor(p: Pane, total: u64) -> u64 {
+    if p.frequency_bin < total { p.frequency_bin } else { total/2 }
+}
+
+pub fn bins(p: Pane, total: u64) -> (u64,u64) {
+    let span = std.num.min(total,std.num.max(4u64,total/p.frequency_zoom))
+    let bin = p.cursor(total)
+    let lo = std.num.min(total-span,bin-std.num.min(bin,span/2))
+    (lo,lo+span)
+}
+
+pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    if msg is .Traverse(step) { s.key_steps.push(step); return }
+    let side = s.analysis.location.side
+    let n = s.analysis.length()
+    if !(msg is .Pulse | .Point(_,_) | .Leave | .Scrub(_,_) | .Resize(_,_) | .Grid(_,.Move(_)) | .Grid(_,.Cancel)) { s.error = ""; s.info = "" }
+    if !(msg is .Pulse | .Point(_,_) | .Scrub(_,_)) { s.analysis.scrub = .None }
+    if !(msg is .Pulse | .Point(_,_) | .Leave | .Step(_) | .Arm(_) | .Spectrum(_,_) | .Zoom(_) | .SpectrumZoom(_,_)) { s.analysis.armed = .None }
+    if !(msg is .Pulse | .Point(_,_) | .Leave | .BrushStart(_,_) | .Plot(_,_)) { s.analysis.box_side = .None; s.analysis.brush = .None }
+    if msg is .Page(_,_) | .Back | .Forward | .Reading(_,_,_) | .ShowPdop | .Events | .OpenLog | .LogMatch(_,_) | .Split | .LoadLayout(_) |
+        .Review(_) | .ReviewAt(_,_) | .NextEvent(_) | .Locate(_,_) | .New | .Draft | .Copy(_) | .Side(_) | .CloseSide(_) { s.analysis.expanded = false }
+    if !(msg is .Pulse | .Grid(_,.Move(_)) | .Grid(_,.Up(_))) { s.analysis.grid_drag = .None }
+    if s.input.launch.is_some() && msg is .Set(_,_) | .Week(_) | .Calendar(_) | .Reset | .Family(_) | .Clear | .Pick(_) { s.input.clear() }
+    if s.input.launch.is_some() && msg is .Show(_) | .Settings | .Preferences(.Open(_)) | .Page(_,_) | .Draft | .Record(_) | .Example(_) { s.input.clear() }
+    match move msg {
+        .Traverse(_) => (),
+        .New => s.replace_draft(Draft.new(desktop_defaults(.L1Ca))),
+        .Preview => s.show_example(),
+        .Example(source) => {
+            if source == .Demo { s.enqueue(receiver.example_config(.Demo))? }
+            else { let d = Draft.new(receiver.example_config(source)); d.check(); s.replace_draft(move d) }
+        },
+        .Draft => { s.editing = true; s.analysis.playing = false; s.panel = .Closed },
+        .Resume(j) => {
+            let d = s.drafts.remove(j) catch { _ => return }
+            s.replace_draft(move d)
+        },
+        .Pick(id) => s.pick(id)?,
+        .Files(paths) => s.choose_files(paths),
+        .PasteFiles => {
+            let paths = ui.desktop.clipboard_read_files() ?? []
+            if paths.is_empty() { fail .Invalid(s.t("Copy a recording in the file manager first.","请先在文件管理器中复制录制文件。")) }
+            s.choose_files(paths)
+        },
+        .Set(id,value) => {
+            s.draft.edit(id,value)
+            if id == "file" { s.draft.detect_band = !s.draft.preset; s.refresh_input() } else { s.draft.check() }
+        },
+        .Week(mode) => { s.draft.mode = mode; s.draft.modified = true; s.draft.check() },
+        .Calendar(action) => s.calendar_action(action),
+        .Section(section) => if s.editing { s.draft.section = section } else { s.saved.section = section },
+        .Family(family) => s.draft.change_family(family),
+        .Reset => if s.draft.example is .Some(example) {
+            s.draft = Draft.new(receiver.example_config(example)); s.draft.check()
+        } else { s.draft = draft_for(s.draft.read("file"),s.draft.family); s.refresh_input() },
+        .Clear => { s.input.clear(); s.draft = Draft.new(desktop_defaults(.L1Ca)); s.panel = .Closed },
+        .Submit => { let config = s.draft.config()?; s.request_run(move config,false)? },
+        .Copy(id) => if s.index(id) is .Some(i) { let d = Draft.new(s.runs[i].config); s.replace_draft(move d) },
+        .Again(id) => if s.index(id) is .Some(i) { let c = s.runs[i].config.clone(); s.request_run(move c,true)? },
+        .Select(id) => s.select(id)?,
+        .StopOpening => s.stop_opening(),
+        .Move(id,delta) => s.store.reorder(mut s.runs,id,delta)?,
+        .Cancel(id) => { s.target = id; s.panel = .ConfirmCancel },
+        .Left => { s.prefs.left = s.focus || !s.prefs.left; s.focus = false; s.persist()? },
+        .Right => { s.prefs.right = s.focus || !s.prefs.right; s.focus = false; s.persist()? },
+        .Resize(d,stage) => s.resize(d,stage)?,
+        .Inspect(configuration) => s.config_open = configuration,
+        .Fold(group,collapsed) => s.folds[group.slot()] = .Some(collapsed),
+        .Focus => { s.focus = !s.focus; s.panel = .Closed },
+        .Settings => { s.settings = !s.settings; s.panel = .Closed },
+        .Preferences(action) => s.preference_action(action)?,
+        .Language => { s.prefs.zh = !s.prefs.zh; s.persist()? },
+        .Theme(dark) => {
+            s.prefs.system_theme = if dark.is_none() { .Some(true) } else { .None }
+            s.prefs.dark = dark ?? s.prefs.dark; s.theme_due = 0; s.theme_unknown = false
+            s.persist()?
+        },
+        .Accent(i) => { s.prefs.accent = i; s.persist()? },
+        .Classic => { s.prefs.classic = !s.prefs.classic; s.persist()? },
+        .Motion => { s.prefs.reduced = !s.prefs.reduced; s.persist()? },
+        .Restore => { s.prefs.resume = !s.prefs.resume; s.persist()? },
+        .Filter(f) => { s.filter = if s.filter == f { .All } else { f }; if f == .All { s.favorites = false } },
+        .Favorites => s.favorites = !s.favorites,
+        .ShowAll => { s.query = ""; s.organizer.scope = .None; s.filter = .All; s.favorites = false; s.organizer.hide_recent = false },
+        .Query(q) => s.query = move q, .Project(p) => s.organize(move p)?,
+        .Show(p) => {
+            if p == .Figure { s.open_figure()?; return }
+            if p != .Controls { s.controls = ControlPicker {} }
+            s.panel = p; s.entry = ""; s.command = ""; s.command_row = 0; s.change = .None
+            if p == .Projects { s.organizer.reset() }
+            if p == .Notes { s.prepare_note() } else { s.notes = NoteEditor {} }
+            if p == .Presets { s.preset_token += 1 }
+            if p == .Compare && s.experiment.selection.ids.is_empty() && s.analysis.file.archived() { s.experiment.toggle(s.selected)? }
+        },
+        .Command(q) => { s.command = move q; s.command_row = 0 },
+        .CommandStep(delta) => s.palette_key(delta), .Execute | .Invoke(_) => (),
+        .Reading(at,prn,metric) => { s.analysis.open_reading(at,prn,metric)?; s.editing = false },
+        .LogMatch(row,kind) => { s.analysis.match_event(row,kind)?; s.editing = false },
+        .OpenLog => { s.analysis.remember(); s.analysis.location.log = true; s.analysis.hover = .None; s.editing = false },
+        .ShowPdop => { s.navigate(side,.Position)?; let p = s.analysis.location.active(); p.metric = .Pdop; s.analysis.location.panes.set(side,p) },
+        .Entry(t) => s.entry = move t, .Group(t) => { s.group = move t; if s.panel == .Record { s.organizer.inherit = false } }, .Note(t) => s.notes.text = move t,
+        .Record(id) => s.record_panel(id),
+        .Delete(id) => {
+            if s.index(id) is .Some(i) && s.runs[i].phase.terminal() && !s.saving {
+                s.target = id; s.panel = .Delete; s.analysis.playing = false
+            } else { fail .Invalid(s.t("Wait for the current operation to finish.","请等待当前操作完成。")) }
+        },
+        .Favorite(id) => s.toggle_record(id,true)?, .Hide(id) => s.toggle_record(id,false)?,
+        .SaveInfo => s.save_record()?,
+        .Annotation(action) => s.note_action(action)?,
+        .SavePreset => s.save_item(false)?,
+        .Manage(item,action) => s.manage(item,action)?,
+        .Context(menu) => s.open_context(menu),
+        .MenuStep(forward) => s.menu_step(forward),
+        .MenuSelect(index) => s.choose_menu(index)?,
+        .ConfirmSaved(item,action) => s.confirm_saved(item,action)?,
+        .KeepSaved => if s.panel == .Manage { s.close_change() },
+        .LoadPreset(i) => if i < s.prefs.presets.len() {
+            let c = s.prefs.presets[i].config.clone()
+            let path = s.draft.read("file")
+            if !path.is_empty() && c.example.is_none() && s.draft.example.is_none() { c.file = path }
+            let draft = Draft.new(c); draft.preset = c.example.is_none()
+            s.replace_draft(move draft)
+        },
+        .SaveLayout => s.save_item(true)?,
+        .LoadLayout(i) => s.load_layout(i)?,
+        .Page(i,page) => s.navigate(i,page)?,
+        .Satellite(i,prn) => s.analysis.choose(i,prn),
+        .SortSatellites(i,column) => {
+            let p = s.analysis.location.panes.at(i)
+            let table = p.table ?? SatelliteTable {}
+            table.sort(column)
+            p.table = .Some(table)
+            s.analysis.location.panes.set(i,p)
+        },
+        .ScrollSatellites(i,dx,limit) => {
+            let p = s.analysis.location.panes.at(i)
+            let table = p.table ?? SatelliteTable {}
+            table.shift(dx,limit)
+            p.table = .Some(table)
+            s.analysis.location.panes.set(i,p)
+        },
+        .Side(i) => s.analysis.switch_side(i)?, .CloseSide(i) => s.analysis.close_side(i)?,
+        .CompareSatellite => s.open_controls(), .ControlStep(forward) => s.controls.step(forward),
+        .UseControl(i) => s.compare_satellite(i),
+        .Split => { s.panel = .Closed; s.analysis.toggle_split()? },
+        .Back => s.analysis.history(false)?, .Forward => s.analysis.history(true)?,
+        .Seek(at) => s.analysis.jump(at)?,
+        .Step(k) => {
+            let at = std.num.max(0i64,std.num.min(s.analysis.location.epoch.to_i64()+k,s.analysis.last().to_i64()))
+            s.analysis.jump(at.to_u64())?
+        },
+        .Play => s.analysis.play(std.sys.Clock.now())?,
+        .Speed => {
+            if s.analysis.playing { s.analysis.played_ns = std.sys.Clock.now(); s.analysis.play_sample = s.analysis.current.sample }
+            s.analysis.speed = if s.analysis.speed >= 16 { 1 } else { s.analysis.speed*2 }
+        },
+        .Follow => { let end = s.analysis.last(); s.analysis.jump(end)?; s.analysis.follow = true },
+        .Reference => { s.analysis.location.reference = if s.analysis.location.reference.is_some() { .None } else { .Some(s.analysis.location.epoch) } },
+        .PinRun(on) => if on { s.pin_run()? } else { s.clear_run_pin() },
+        .Matched(side,forward) => s.jump_matched(side,forward)?,
+        .ChangedSettings => s.analysis.changes_open = !s.analysis.changes_open,
+        .Pin => s.analysis.toggle_pin()?,
+        .Zoom(inward) => {
+            let current = s.analysis.location.zoom
+            s.analysis.location.zoom = if inward { std.num.min(current*2,std.num.max(1u64,std.num.min(4096u64,n/2))) } else { std.num.max(1u64,current/2) }
+        },
+        .Fit => s.analysis.location.zoom = 1,
+        .Scrub(h,fit) => {
+            let (first,end) = s.analysis.range()
+            s.analysis.scrub = .Some(Scrub { first, end, fit }); s.analysis.hover = .Some(h)
+            s.analysis.playing = false; s.analysis.follow = false
+        },
+        .Timeline(m) => { s.analysis.location.timeline = if m == .Locked { .None } else { .Some(m) }; s.analysis.hover = .None },
+        .Markers => {
+            s.prefs.hide_events = if s.prefs.hide_events == .Some(true) { .None } else { .Some(true) }
+            s.analysis.hover = .None; s.persist()?
+        },
+        .Events => {
+            s.analysis.remember()
+            s.analysis.location.log = !s.analysis.location.log
+            s.analysis.hover = .None
+        },
+        .EventFilter(kind) => { s.analysis.location.event_kind = kind; s.analysis.location.incident = .None; s.analysis.location.event_page = .None },
+        .Evidence(kind) => { s.analysis.location.event_kind = .None; s.analysis.location.incident = .Some(kind); s.analysis.location.event_page = .None },
+        .LossLog(i,prn,confirmed) => s.analysis.loss_log(i,prn,confirmed),
+        .EventPage(page) => s.analysis.location.event_page = page,
+        .EventSatellite => {
+            let p = s.analysis.location.active()
+            p.event_prn = !p.event_prn
+            if p.event_prn { p.prn = focused(s.analysis.current,p) }
+            s.analysis.location.panes.set(side,p)
+            s.analysis.location.event_page = .None
+        },
+        .Review(row) => { s.analysis.review(row,true)?; s.panel = .Closed },
+        .ReviewAt(i,row) => { s.analysis.review(row,true,.Some(i))?; s.panel = .Closed },
+        .NextEvent(forward) => {
+            let .Some(row) = s.analysis.location.neighbour(s.analysis.events,forward) else { fail .Invalid(s.t("No matching event","无匹配事件")) }
+            s.analysis.review(row,!s.analysis.location.log)?
+        },
+        .Locate(index,prn) => s.locate(index,prn)?,
+        .Experiment(edit) => s.change_experiment(move edit)?,
+        .Figure(edit) => s.change_figure(move edit)?,
+        .Profile(i,action) => s.profile_action(i,action)?,
+        .Plot(i,action) => s.plot_action(i,action)?,
+        .BrushStart(h,bounds) => s.analysis.start_brush(h,bounds),
+        .Metric(i,metric) => {
+            let p = s.analysis.location.panes.at(i)
+            if metric == .Profile && p.profile is .Some(state) { p.profile = .Some(ProfileView { plot: .None, ..state }) }
+            p.metric = metric; s.analysis.location.side = i; s.analysis.hover = .None
+            s.analysis.location.panes.set(i,p)
+        },
+        .Isolate(i) => {
+            let p = s.analysis.location.panes.at(i)
+            if !p.single { p.prn = focused(s.analysis.current,p) }
+            p.single = !p.single && p.prn != 0
+            s.analysis.location.panes.set(i,p); s.analysis.location.side = i
+        },
+        .Trace(i,prn,change) => s.analysis.visibility(i,prn,change),
+        .Levels(i,mode) => s.analysis.level_mode(i,mode),
+        .Grid(i,action) => if action == .Figure { s.analysis.location.side = i; s.open_figure()? }
+            else { s.analysis.grid_action(i,action) },
+        .GridAt(i,j) => {
+            s.analysis.remember()
+            let p = s.analysis.location.panes.at(i)
+            p.scan = 0; p.clear_grid()
+            s.analysis.location.side = i
+            s.analysis.location.panes.set(i,p)
+            s.analysis.seek(j)?
+        },
+        .Scan(i,older) => {
+            let p = s.analysis.location.panes.at(i)
+            p.scan = if older { p.scan+1 } else { std.num.max(p.scan,1u64)-1 }
+            s.analysis.location.side = i
+            s.analysis.location.panes.set(i,p)
+            s.analysis.scan_cache()?
+        },
+        .Matrix(i,j) => if i < s.analysis.scans.len() && j < s.analysis.scans[i].peaks.len() {
+            let prn = s.analysis.scans[i].peaks[j].key.prn
+            s.analysis.choose(i,prn)
+            let p = s.analysis.location.panes.at(i)
+            p.clear_grid(); p.matrix = .Some(j); p.grid_epoch = s.analysis.scans[i].epoch
+            s.analysis.location.panes.set(i,p)
+        },
+        .Spectrum(i,action) => s.analysis.power_action(i,action),
+        .Point(h,commit) => {
+            if commit && s.analysis.brush.is_some() { s.analysis.finish_brush(h); return }
+            if commit && s.analysis.place_marker(h) { return }
+            if commit && s.analysis.scrub is .Some(d) && !d.fit && s.note_at(h) is .Some(hit) {
+                let prn = s.prefs.info[hit.record].notes[hit.index].prn
+                s.analysis.scrub = .None; s.locate(hit.epoch,prn)?
+            } else { let rate = s.rate(); s.analysis.point(h,commit,rate)? }
+        }, .Leave => { s.analysis.hover = .None; s.analysis.brush = .None },
+        .SpectrumZoom(i,delta) => {
+            let p = s.analysis.location.panes.at(i)
+            p.frequency_zoom = if delta < 0 { std.num.max(1u64,p.frequency_zoom/2) } else if delta > 0 { std.num.min(256u64,p.frequency_zoom*2) } else { 1u64 }
+            s.analysis.location.panes.set(i,p)
+        },
+        .Arm(pick) => {
+            if pick is .Some(choice) {
+                s.analysis.location.side = choice.side
+                s.analysis.playing = false; s.analysis.follow = false
+            }
+            s.analysis.armed = if s.analysis.armed == pick { .None } else { pick }
+        },
+        .Anchor(i,second) => s.analysis.anchor(i,second),
+        .ClearAnchors(i) => { let p = s.analysis.location.panes.at(i); p.clear_marks(); s.analysis.location.panes.set(i,p); s.analysis.location.side = i },
+        .Reveal => if s.index(s.selected) is .Some(i) {
+            ui.desktop.reveal_file(s.runs[i].config.file) catch { _ => fail .Read("Cannot reveal the recording") }
+        },
+        .Pulse => { let rate = s.rate(); s.analysis.tick(std.sys.Clock.now(),rate)? },
+        .Quit | .ConfirmExit | .Confirm | .ConfirmDelete(_) | .Pause | .Export(_) | .PresetFile(_) | .Calculate | .Publish(_) | .StopExport | .WriteFigure |
+            .BrowseRune | .OpenRune(_) | .ImportRune(_) | .DumpRune(_,_) => (),
+    }
+}
