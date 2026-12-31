@@ -138,7 +138,39 @@ pub fn Store.get(s: Store, name: str) -> Option<str> needs { std.sys.Fs } fails 
 pub fn Store.put(s: Store, name: str, value: str) needs { std.sys.Fs } fails { receiver.Error } {
     let db = open(s)?
     defer db.close()
+    save_setting(mut db,name,value)?
+}
+
+priv fn save_setting(mut db: bsqlite.Database, name: str, value: str) needs { std.sys.Fs } fails { receiver.Error } {
     let _ = exec(mut db,"INSERT OR REPLACE INTO preferences (name,value) VALUES (?,?)",[text(name),text(value)])?
+}
+
+// INTEGER PRIMARY KEY alone reuses the highest ID after deletion. Keep a
+// floor in existing libraries too, without rewriting any completed record.
+priv const RETIRED: str = "library.last_deleted"
+
+priv fn retired(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { receiver.Error } {
+    let floor = query(mut db,"SELECT value FROM preferences WHERE name=?",[text(RETIRED)])?
+    if floor.is_empty() { return 0 }
+    let id = std.num.parse_i64(cell(floor,0,0)?) ?? 0
+    if id < 1 { fail .Archive("Invalid retired run ID") }
+    id
+}
+
+priv fn insert_job(mut db: bsqlite.Database, started: i64, c: receiver.Config, phase: str, summary: Summary) -> i64
+    needs { std.sys.Fs } fails { receiver.Error } {
+    let _ = exec(mut db,"BEGIN IMMEDIATE",[])?
+    let highest = query(mut db,"SELECT id FROM jobs ORDER BY id DESC LIMIT 1",[])?
+    let last = retired(mut db)?
+    if !highest.is_empty() { last = std.num.max(last,integer(highest,0,0)?) }
+    if last == 9223372036854775807 { fail .Archive("Run ID space exhausted") }
+    let id = last+1
+    if exec(mut db,"INSERT INTO jobs (id,started,config,phase,priority,result) VALUES (?,?,?,?,?,?)",
+        [.Int(id),.Int(started),text(std.json.encode(c)),text(phase),.Int(started),text(std.json.encode(summary))])? != 1 {
+        fail .Archive("Cannot allocate a run ID")
+    }
+    let _ = exec(mut db,"COMMIT",[])?
+    id
 }
 
 pub fn Store.enqueue(s: Store, c: receiver.Config) -> Run needs { std.sys.Fs, std.sys.Clock } fails { receiver.Error } {
@@ -147,10 +179,7 @@ pub fn Store.enqueue(s: Store, c: receiver.Config) -> Run needs { std.sys.Fs, st
     let db = open(s)?
     defer db.close()
     let started = std.sys.Clock.wall().ns
-    let _ = exec(mut db,"INSERT INTO jobs (started,config,phase,priority,result) VALUES (?,?,'Queued',?,?)",
-        [.Int(started),text(std.json.encode(c)),.Int(started),text(std.json.encode(Summary {}))])?
-    let id = db.last_insert_rowid()
-    if id <= 0 { fail .Archive("Cannot allocate a run ID") }
+    let id = insert_job(mut db,started,c,"Queued",Summary {})?
     Run { id, config: c.clone(), started, order: started }
 }
 
@@ -182,10 +211,7 @@ pub fn Store.stage(s: Store, config: receiver.Config, origin: History) -> Run ne
     defer db.close()
     let started = origin.started_ms*1000000
     let pending = Summary { history: .Some(origin.clone()) }
-    let _ = exec(mut db,"INSERT INTO jobs (started,config,phase,priority,result) VALUES (?,?,'Importing',?,?)",
-        [.Int(started),text(std.json.encode(config)),.Int(started),text(std.json.encode(pending))])?
-    let id = db.last_insert_rowid()
-    if id <= 0 { fail .Archive("Cannot reserve a history ID") }
+    let id = insert_job(mut db,started,config,"Importing",pending)?
     Run { id, config: config.clone(), phase: .Running, started, order: started, summary: move pending }
 }
 

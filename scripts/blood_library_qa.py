@@ -15,6 +15,71 @@ import zlib
 from blood_qa import CASES, ROOT, require
 
 
+def deletion(call, root, db, run, archive, index, payload):
+    # Generated sandbox only. A normal library has no permission to clean
+    # arbitrary files in an archive directory, even when they share a suffix.
+    original = root/'samples 有空格.iq'
+    original.write_bytes(b'replaced input')
+    sibling = archive/'report.html'
+    sibling.write_bytes(b'keep')
+    paths = [archive/'index', archive/'records']
+    for path in paths:
+        src = root/(path.name + '.bak')
+        path.rename(src)
+        path.symlink_to(src)
+        call('delete', 3, fail=True)
+        require(path.is_symlink() and src.exists(), 'symlink deleted')
+        path.unlink()
+        os.link(src, path)
+        call('delete', 3, fail=True)
+        require(path.samefile(src), 'hardlink deleted')
+        path.unlink()
+        src.rename(path)
+    other = root/'misplaced'
+    archive.rename(other)
+    archive.symlink_to(other, target_is_directory=True)
+    call('delete', 3, fail=True)
+    require(archive.is_symlink(), 'linked directory removed')
+    archive.unlink()
+    call('delete', 3, fail=True)
+    other.rename(archive)
+    bad = index.replace(b'"id":3', b'"id":7', 1)
+    require(bad != index, 'binding fixture')
+    for path, raw, changed in [(paths[0], index, bad), (paths[1], payload, b'X'+payload[1:]), (paths[1], payload, payload+b'X')]:
+        path.write_bytes(changed)
+        if path == paths[0]:
+            with sqlite3.connect(db) as conn:
+                conn.execute('update jobs set result=? where id=3', (json.dumps(dict(run['summary'], index_crc=zlib.crc32(changed))),))
+        call('delete', 3, fail=True)
+        require(path.read_bytes() == changed, 'corrupt bytes removed')
+        path.write_bytes(raw)
+        with sqlite3.connect(db) as conn:
+            conn.execute('update jobs set result=? where id=3', (json.dumps(run['summary']),))
+    require(json.loads(call('jobs'))[1] == run, 'invalid archive deleted')
+    call('verify', 3)
+    call('delete', 3, 'unexpected', fail=True)
+    call('delete', 999, fail=True)
+    call('delete', 4)
+    call('delete', 3)
+    call('delete', 2)
+    call('delete', 1)
+    require(json.loads(call('jobs')) == [], 'remaining run')
+    require(original.read_bytes() == b'replaced input' and sibling.read_bytes() == b'keep', 'foreign file deleted')
+    require(not any(p.exists() for p in paths), 'archive cleanup')
+    replacement = json.loads(call('queue', '--example', 'demo'))
+    require(replacement['id'] == 5, 'retired ID reused')
+    call('delete', 5, fail=True)
+    require(json.loads(call('jobs')) == [replacement], 'queued run deleted')
+    call('batch')
+    call('delete', 5)
+    require(not Path(f'{db}.run-5').exists(), 'empty directory retained')
+    with sqlite3.connect(db) as conn:
+        require(conn.execute('pragma integrity_check').fetchone() == ('ok',), 'integrity after deletion')
+        conn.execute("update preferences set value='bad' where name='library.last_deleted'")
+    call('queue', '--example', 'demo', fail=True)
+    require(json.loads(call('jobs')) == [], 'bad ID floor accepted')
+
+
 def exercise(binary, root, recording):
     db = root / 'history 有空格.sqlite3'
     env = dict(os.environ, BLOOD_THREADS='4')
@@ -138,6 +203,8 @@ def exercise(binary, root, recording):
     require(before == other.read_bytes(), 'foreign database changed')
     call('run', 'L1CA', root/'missing.iq', fail=True)
     require(json.loads(call('jobs'))[0]['phase'] == 'Failed' and json.loads(call('jobs'))[1] == run, 'immutable completed run')
+    if not recording:
+        deletion(call, root, db, run, archive, index, payload)
     print(json.dumps(dict(case=recording or 'generated', bytes=len(payload), **counts)))
 
 

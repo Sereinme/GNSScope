@@ -16,7 +16,7 @@ pub fn reserve(store: library.Store, item: Item) -> library.Run needs { std.sys.
 pub fn discard(store: library.Store, r: library.Run) needs { std.sys.Fs } fails { receiver.Error } {
     if r.phase != .Running || r.summary.history.is_none() { fail .Invalid("Expected a history reservation") }
     store.abandon(r)?
-    std.sys.Fs.remove_tree(store.folder(r.id)) catch { _ => fail .Archive("Could not remove the incomplete history copy") }
+    store.clear_reservation(r)?
 }
 
 pub fn transfer(store: library.Store, r: library.Run, path: str, cancel: std.sync.Atomic<bool>) -> library.Summary

@@ -13,7 +13,7 @@ pub enum Msg {
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
     Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
-    Week(WeekMode), Example(receiver.Example), Files(Vec<str>), PasteFiles,
+    Week(WeekMode), Example(receiver.Example), Files(Vec<str>), PasteFiles, Delete(i64), ConfirmDelete(i64),
 }
 
 pub fn tr(zh: bool, en: str, cn: str) -> str { if zh { cn.clone() } else { en.clone() } }
@@ -269,6 +269,11 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Command(q) => s.command = move q, .Execute => s.run_command()?,
         .Entry(t) => s.entry = move t, .Group(t) => s.group = move t, .Note(t) => s.note = move t,
         .Record(id) => s.record_panel(id),
+        .Delete(id) => {
+            if s.index(id) is .Some(i) && s.runs[i].phase.terminal() && !s.saving {
+                s.target = id; s.panel = .Delete; s.analysis.playing = false
+            } else { fail .Invalid(s.t("Wait for the current operation to finish.","请等待当前操作完成。")) }
+        },
         .Favorite(id) => { let i = s.ensure(id); s.prefs.info[i].starred = !s.prefs.info[i].starred; s.persist()? },
         .Hide(id) => { let i = s.ensure(id); s.prefs.info[i].hidden = !s.prefs.info[i].hidden; s.persist()?; s.panel = .Closed },
         .SaveInfo => {
@@ -399,7 +404,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             ui.desktop.reveal_file(s.runs[i].config.file) catch { _ => fail .Read("Cannot reveal the recording") }
         },
         .Pulse => { let rate = s.rate(); s.analysis.tick(std.sys.Clock.now(),rate)? },
-        .Quit | .ConfirmExit | .Confirm | .Pause | .Export(_) | .Calculate | .Publish(_) | .StopExport |
+        .Quit | .ConfirmExit | .Confirm | .ConfirmDelete(_) | .Pause | .Export(_) | .Calculate | .Publish(_) | .StopExport |
             .BrowseRune | .OpenRune(_) | .ImportRune(_) | .DumpRune(_,_) => (),
     }
 }

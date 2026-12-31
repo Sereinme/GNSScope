@@ -112,12 +112,13 @@ pub fn cli(a: [str]) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Std
     }
     if a[0] == "--component-codes" { gnsscope.reference.components()?; return }
     if a[0] is "--compare" | "--recompute-report" { experiment(a)?; return }
-    if a[0] is "--jobs" | "--queue" | "--run" | "--batch" | "--verify" | "--replay" | "--cancel" | "--first" | "--export" {
+    if a[0] is "--jobs" | "--queue" | "--run" | "--batch" | "--verify" | "--replay" | "--cancel" | "--first" | "--export" | "--delete" {
         jobs(a)?
         return
     }
     if a[0] == "--help" {
         std.sys.Stdio.write_out("--run DB --example demo|reference|zero\n--jsonl | --receive | --preset --example demo|reference|zero\n")?
+        std.sys.Stdio.write_out("--delete DB ID   Permanently remove a finished run and its local replay\n")?
         std.sys.Stdio.write_out("--rune-list RUNE_DB\n--rune-verify RUNE_DB ID\n--rune-export RUNE_DB ID epochs|events FILE\n--rune-import RUNE_DB ID BLOOD_DB\n")?
         std.sys.Stdio.write_out("--ui [DB]\n--compare DB ID[,ID...] OUTPUT.html|.csv|.json|.svg|- [--gps] [--baseline ID] [--start TIME] [--end TIME] [--truth CSV | --ecef X,Y,Z] [--prn N] [--locks cm|both|cl] [--metric NAME] [--zh]\n--recompute-report DB INPUT.html OUTPUT.html [TRAJECTORY.csv]\n")?
         std.sys.Stdio.write_out("--export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE\n")?

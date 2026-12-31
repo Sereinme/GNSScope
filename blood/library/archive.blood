@@ -209,10 +209,19 @@ priv fn upgrade_grids(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fai
 }
 
 pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
+    read_index(s,run,std.sync.Atomic.new(false),false)?
+}
+
+pub fn Store.replay_cancellable(s: Store, run: Run, cancel: std.sync.Atomic<bool>) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
+    read_index(s,run,cancel,false)?
+}
+
+priv fn read_index(s: Store, run: Run, cancel: std.sync.Atomic<bool>, removing: bool) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
     let folder = s.folder(run.id)
     let closed = run.phase == .Complete
     let historical = run.summary.history.is_some()
-    if historical && !closed { fail .Archive("Interrupted history copies cannot be replayed") }
+    if historical && !closed && !removing { fail .Archive("Interrupted history copies cannot be replayed") }
+    if cancel.load(.Acquire) { fail .Cancelled }
     let buf = std.sys.Fs.read_regular_bounded_nofollow("$folder/index",536870912) catch { _ => fail .Archive("Cannot open the replay index") }
     let raw = buf.view_of()
     if closed && std.hash.crc32(raw) != run.summary.index_crc { fail .Archive("Replay index checksum mismatch") }
@@ -233,6 +242,7 @@ pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { r
         // announced. Those marks will arrive via the bounded update channel.
         if run.phase == .Running && replay.marks.len() == run.summary.epochs { break }
         if raw[i] != 10 { continue }
+        if cancel.load(.Acquire) { fail .Cancelled }
         if i-start > 1048576 { fail .Archive("Invalid index entry size") }
         let m = std.json.decode_bytes<Mark>(raw[start..i]) catch { _ => fail .Archive("Invalid timeline entry") }
         if m.example != run.config.example { fail .Archive("Example provenance differs from the run settings") }
@@ -252,6 +262,7 @@ pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { r
         }
         start = i+1
     }
+    if removing && start != raw.len() { fail .Archive("Unrecognized data after the last index entry") }
     if closed && (start != raw.len() || replay.marks.len() != run.summary.epochs || offset != stat.len ||
         offset != run.summary.bytes || last != run.summary.samples || last > run.summary.total || (!historical && last != run.summary.total)) { fail .Archive("Incomplete recording archive") }
     if replay.marks.is_empty() { fail .Archive("No published epochs") }

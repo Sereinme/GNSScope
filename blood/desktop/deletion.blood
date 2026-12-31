@@ -1,0 +1,61 @@
+namespace gnsscope
+
+priv fn Preferences.forget(mut p: Preferences, id: i64) {
+    if p.last == id { p.last = 0 }
+    p.info.retain(|x| x.id != id)
+    p.checkpoints.retain(|x| x.id != id)
+}
+
+// Scrub only durable references. The open workspace may have other,
+// unsaved changes and an experiment selection with private truth data.
+pub fn delete_record(store: library.Store, plan: library.Removal) -> str needs { std.sys.Fs } fails { receiver.Error } {
+    let id = plan.run.id
+    let edits: Vec<library.SettingChange> = []
+    if store.get("workbench.v1")? is .Some(json) {
+        let p = std.json.decode<Preferences>(json) catch { _ => fail .Archive("Invalid workbench preferences") }
+        p.forget(id)
+        edits.push(library.SettingChange { name: "workbench.v1", before: .Some(json.clone()), after: .Some(std.json.encode(p)) })
+    }
+    if store.get("experiments.v1")? is .Some(json) {
+        let pref = std.json.decode<analysis.Selection>(json) catch { _ => fail .Archive("Invalid experiment preferences") }
+        if pref.find(id).is_some() {
+            let e = Experiment { selection: move pref }
+            e.toggle(id)?; e.selection.origins.clear()
+            let after: Option<str> = if e.selection.ids.is_empty() { .None } else { .Some(std.json.encode(e.selection)) }
+            edits.push(library.SettingChange { name: "experiments.v1", before: .Some(json.clone()), after })
+        }
+    }
+    store.commit_removal(plan,edits)?
+}
+
+pub fn Desk.begin_delete(mut s: Desk, id: i64, tasks: std.sync.Channel<ExportRequest>, cancel: std.sync.Atomic<bool>) fails { receiver.Error } {
+    if s.saving || s.panel != .Delete || id != s.target { fail .Invalid(s.t("Confirm deletion when background work finishes.","请在后台操作结束后确认删除。")) }
+    let .Some(i) = s.index(id) else { fail .Invalid("Unknown run #$id") }
+    if !s.runs[i].phase.terminal() || id == s.active { fail .Invalid(s.t("Only a finished run can be deleted.","只能删除已结束的任务。")) }
+    cancel.store(false,.Release)
+    if tasks.try_send(.InspectRemoval(s.runs[i].clone())) is .Err(_) { fail .Archive("Cannot start archive check") }
+    s.saving = true; s.deleting = id; s.panel = .Closed; s.error = ""; s.info = ""
+}
+
+pub fn Desk.finish_delete(mut s: Desk, id: i64, move result: Receipt, cancelled: bool) needs { std.sys.Fs } fails { receiver.Error } {
+    if cancelled { s.error = ""; s.info = s.t("Deletion cancelled","已取消删除"); return }
+    if !result.error.is_empty() { return }
+    let .Some(plan) = move result.removal else { fail .Archive("Missing removal plan") }
+    let .Some(i) = s.index(id) else { fail .Invalid("Unknown run #$id") }
+    if plan.run != s.runs[i] || id == s.active { fail .Archive("Run changed during archive check") }
+    let remaining = delete_record(s.store,plan)?
+    let _ = s.runs.remove(i) catch { _ => fail .Archive("Cannot update the run list") }
+    s.prefs.forget(id)
+    if s.experiment.selection.find(id).is_some() { s.experiment.toggle(id)? }
+    if s.study is .Some(study) && study.recipe.selection.find(id).is_some() {
+        s.study = .None; s.experiment.results = false
+    }
+    if s.catalog.latest == id { s.catalog.latest = 0 }
+    if s.target == id && s.panel is .Record | .Delete { s.panel = .Closed }
+    if s.selected == id {
+        s.selected = 0; s.saved = Draft {}; s.analysis = Analysis {}; s.editing = true
+        if s.panel is .Config | .Notes | .Export { s.panel = .Closed }
+    }
+    if remaining.is_empty() { s.info = s.t("Deleted run #$id","已删除任务 #$id") }
+    else { s.error = s.t("Deleted #$id. Check remaining files at $remaining","已删除 #$id，请检查残留文件 $remaining") }
+}

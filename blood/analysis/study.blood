@@ -155,7 +155,7 @@ pub fn basename(path: str) -> str {
 
 priv fn read_series(store: library.Store, run: library.Run, pref: Selection, origin: Origin, cancel: std.sync.Atomic<bool>) -> Series
     needs { std.sys.Fs } fails { receiver.Error } {
-    let file = store.replay(run)?
+    let file = store.replay_cancellable(run,cancel)?
     let fd = file.open()?
     defer std.sys.Fs.close_quiet(move fd)
     let digest = std.crypto.Sha256.new()

@@ -53,6 +53,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
             match requested {
                 "input" => s.editing = true, "events" => s.analysis.location.log = true,
                 "drop" => s.dragging = true,
+                "delete" => { s.panel = .Delete; s.target = s.selected },
                 "clock" => {
                     if s.index(s.selected) is .Some(i) { s.draft = Draft.new(s.runs[i].config) }
                     s.draft.section = .Position; s.editing = true

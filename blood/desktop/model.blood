@@ -69,7 +69,7 @@ pub fn Preferences.restore(p: Preferences, id: i64, last: u64) -> Location {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Closed, Commands, Export, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Notes, History, Examples, Exit }
+pub enum Panel { Closed, Commands, Export, Record, Presets, Settings, ConfirmCancel, ClearDraft, Library, Config, Compare, Notes, History, Examples, Exit, Delete }
 
 @derive(Copy, Eq)
 pub enum Filter { All, Complete, Active, Failed, Starred, Hidden }
@@ -181,7 +181,7 @@ pub struct Desk {
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
     info: str = "", error: str = "", query: str = "", filter: Filter = .All, project: str = "",
     command: str = "", entry: str = "", group: str = "", note: str = "", target: i64 = 0,
-    saving: bool = false, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
+    saving: bool = false, deleting: i64 = 0, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
     experiment: Experiment = Experiment {}, study: Option<analysis.Preview> = .None, studying: bool = false,
     catalog: Catalog = Catalog {}, pending: Option<library.Run> = .None, browsing: bool = false,
     heatmaps: [Texture; 2] = [Texture {}; 2],

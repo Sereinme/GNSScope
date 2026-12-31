@@ -103,7 +103,8 @@ priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             cell(mut v,"status","$at / ${s.analysis.length()}    ·    ${e.sample} ${k.t("samples","采样")}    ·    $status",.Fill,k.muted,11.5)
         } else { v.space() }
         if s.saving {
-            label(mut v,if s.studying { k.t("Comparing…","对比中…") } else if s.pending.is_some() { k.t("Importing…","导入中…") }
+            label(mut v,if s.deleting > 0 { k.t("Checking #${s.deleting}…","正在核验 #${s.deleting}…") }
+                else if s.studying { k.t("Comparing…","对比中…") } else if s.pending.is_some() { k.t("Importing…","导入中…") }
                 else if s.browsing { k.t("Reading history…","读取历史任务…") } else { k.t("Exporting…","导出中…") },k.accent,11.5)
             button(mut v,k,"stop-export",k.t("Cancel","取消"),.StopExport,.Quiet,.Hug,24.0,11.5)
         }

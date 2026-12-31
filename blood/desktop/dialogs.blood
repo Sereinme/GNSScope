@@ -65,6 +65,7 @@ priv fn panel_title(k: Ink, p: Panel) -> str {
         .Compare => k.t("Experiment comparison","实验对比"), .Notes => k.t("Annotations","注释"),
         .History => k.t("Rune history","Rune 历史任务"),
         .Examples => k.t("Built-in examples","内置示例"),
+        .Delete => k.t("Permanently delete this run?","永久删除此任务？"),
         .Exit => k.t("Close GNSScope?","关闭 GNSScope？"), _ => "GNSScope",
     }
 }
@@ -146,6 +147,23 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                 button(mut v,k,"hide",if hidden { k.t("Unhide","取消隐藏") } else { k.t("Hide","隐藏") },.Hide(s.target))
                 v.space()
                 button(mut v,k,"save",k.t("Save","保存"),.SaveInfo,.Primary,fixed(90.0))
+            }
+            if s.index(s.target) is .Some(i) && s.runs[i].phase.terminal() && !s.saving {
+                line(mut v,k,"rule")
+                button(mut v,k,"delete",k.t("Delete run…","删除任务…"),.Delete(s.target),.Normal,.Fill)
+            }
+        },
+        .Delete => if s.index(s.target) is .Some(i) {
+            let r = s.runs[i]
+            label(mut v,s.title(r),k.text,14.0,ui.FACE_MEDIUM)
+            label(mut v,k.t("The local replay, settings and notes will be permanently deleted.","此任务的本地回放、参数和注释将被永久删除。"),k.muted,13.0)
+            label(mut v,k.t("Recordings, Rune history and exported files will be kept.","保留原始录制、Rune 历史任务和已导出的文件。"),k.muted,13.0)
+            if s.experiment.selection.find(r.id).is_some() {
+                label(mut v,k.t("This run will also leave the comparison.","此任务也将从对比中移除。"),k.amber,13.0)
+            }
+            v.row("delete-actions",ui.Box { gap: 8.0 }) { mut v =>
+                button(mut v,k,"keep",k.t("Keep run","保留任务"),.Show(.Closed),.Normal,.Fill)
+                button(mut v,k,"confirm",k.t("Delete #${r.id}","删除 #${r.id}"),.ConfirmDelete(r.id),.Danger,.Fill)
             }
         },
         .Export => {

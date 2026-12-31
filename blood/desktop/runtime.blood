@@ -4,11 +4,12 @@ pub enum ExportRequest {
     Data(library.Run,str,library.Table),
     Analyze(Vec<library.Run>,analysis.Request),
     Publish(str,analysis.Metric,analysis.Style,bool),
-    Catalog(str), Import(library.Run,str), Original(str,i64,bool,str),
+    Catalog(str), Import(library.Run,str), Original(str,i64,bool,str), InspectRemoval(library.Run),
 }
 pub struct Receipt {
     path: str = "", error: str = "", study: Option<analysis.Preview> = .None,
     catalog: Option<Catalog> = .None, copied: Option<library.Summary> = .None, warning: str = "",
+    removal: Option<library.Removal> = .None,
 }
 
 priv fn process_export(store: library.Store, move task: ExportRequest, mut cache: Option<analysis.Report>, cancel: std.sync.Atomic<bool>)
@@ -21,12 +22,13 @@ priv fn process_export(store: library.Store, move task: ExportRequest, mut cache
             return Receipt { catalog: .Some(Catalog { path: move path, entries: move entries }) }
         },
         .Import(r,path) => return Receipt { copied: .Some(history.transfer(store,r,path,cancel)?) },
+        .InspectRemoval(r) => return Receipt { removal: .Some(store.inspect_removal(r,cancel)?) },
         .Original(source,id,events,path) => {
             let audit = history.dump(history.load(source,id)?,path,events,cancel)?
             return Receipt { path: move path, warning: move audit.warning }
         },
         .Data(run,path,mode) => {
-            let file = store.replay(run)?
+            let file = store.replay_cancellable(run,cancel)?
             library.export_run(run,file,mode,path,cancel)?
             return Receipt { path: move path }
         },
@@ -149,6 +151,7 @@ pub fn dispatch(mut s: Desk, move msg: Msg, queue: std.sync.Channel<library.Run>
             s.panel = .Closed
         },
         .Export(mode) => s.save_as(mode,tasks,cancel)?,
+        .ConfirmDelete(id) => s.begin_delete(id,tasks,cancel)?,
         .BrowseRune => s.browse_rune(tasks,cancel)?,
         .OpenRune(path) => s.open_rune(path,tasks,cancel)?,
         .ImportRune(id) => s.import_rune(id,tasks,cancel)?,
@@ -170,6 +173,11 @@ pub fn dispatch(mut s: Desk, move msg: Msg, queue: std.sync.Channel<library.Run>
 pub fn Desk.finish_task(mut s: Desk, move result: Receipt, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs } fails { receiver.Error } {
     s.saving = false; s.studying = false; s.browsing = false
     s.error = result.error.clone(); s.info = ""
+    if s.deleting != 0 {
+        let id = s.deleting; s.deleting = 0
+        s.finish_delete(id,move result,cancel.load(.Acquire))?
+        return
+    }
     if std.mem.replace(mut s.pending,.None) is .Some(r) {
         if cancel.load(.Acquire) || !s.error.is_empty() || result.copied.is_none() {
             history.discard(s.store,r)?

@@ -76,7 +76,7 @@ def exercise(binary, root, frames, threads, recording=None):
     images = set()
     for i, page in enumerate(('overview', 'signal', 'acquisition', 'surface', 'tracking', 'single', 'navigation',
                               'observations', 'position', 'compare', 'split', 'events', 'input', 'export', 'settings', 'commands',
-                              'experiment', 'picker', 'waterfall', 'clock', 'examples', 'drop')):
+                              'experiment', 'picker', 'waterfall', 'clock', 'examples', 'drop', 'delete')):
         out = root / (page + '.png')
         w, h = (1568, 900) if i % 2 == 0 else (540, 520)
         if page == 'settings':
@@ -88,11 +88,23 @@ def exercise(binary, root, frames, threads, recording=None):
             call('render', out, run, 'input', fail=True)
             require(out.read_bytes() == raw, 'image replaced')
         images.add(hashlib.sha256(raw).digest())
-    require(len(images) == 22, 'duplicate pages')
+    require(len(images) == 23, 'duplicate pages')
     with sqlite3.connect(db) as conn:
         require(conn.execute('select value from preferences where name=?', ('workbench.v1',)).fetchone()[0] == value,
                 'UI probe mutated settings')
         require(conn.execute('pragma integrity_check').fetchone() == ('ok',), 'sqlite')
+    call('delete', 4)
+    call('verify', 2)
+    require(not Path(f'{db}.run-4').exists() and report.read_bytes() == output.read_bytes(), 'wrong cleanup scope')
+    with sqlite3.connect(db) as conn:
+        stored = dict(conn.execute('select name,value from preferences'))
+        after = json.loads(stored['workbench.v1'])
+        require(not after['last'] and not after['info'] and all(c['id'] != 4 for c in after['checkpoints']), 'stale notes or cursor')
+        require(not after['zh'] and not after['dark'], 'workspace preference reset')
+        require(json.loads(stored['experiments.v1'])['ids'] == [2], 'stale comparison')
+    call('delete', 2)
+    with sqlite3.connect(db) as conn:
+        require(not conn.execute("select value from preferences where name='experiments.v1'").fetchall(), 'empty experiment')
     print(json.dumps(dict(case=recording or 'generated', images=len(images), threads=threads, timings=timings)))
 
 

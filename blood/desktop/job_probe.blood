@@ -114,7 +114,79 @@ pub fn probe_jobs(path: str, config: receiver.Config)
         !restored.experiment.csv.is_empty() || restored.study.is_some() { fail .Archive("Transient reference data survived restart") }
     restored.analysis.file.verify()?
     probe_spectrum_reader(mut restored)?
+    probe_deletion(mut restored)?
     std.sys.Stdio.write_out("${std.json.encode(restored.runs)}\n") catch { _ => fail .Archive("Cannot print results") }
+}
+
+// Exercise the same asynchronous inspection and controller commit used by
+// the confirmation sheet, including cancellation after inspection finishes.
+priv fn probe_deletion(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host, std.sys.Env } fails { receiver.Error } {
+    let old = s.runs.clone()
+    let id = s.selected
+    let last = s.analysis.current.sample
+    let r = s.store.enqueue(receiver.example_config(.Demo))?
+    if (try s.store.inspect_removal(r,std.sync.Atomic.new(false))) is .Ok(_) { fail .Archive("Queued run was removable") }
+    s.store.transition(mut r,.Running,library.Summary {})?
+    if (try s.store.inspect_removal(r,std.sync.Atomic.new(false))) is .Ok(_) { fail .Archive("Active run was removable") }
+    let done = library.execute(s.store,r,library.Controls.new()) { move event => let _ = move event }
+    s.store.transition(mut r,done.state,done.summary)?
+    if r.phase != .Complete { fail .Archive("Failed to generate removal fixture") }
+    let key = r.id
+    s.runs.insert(0,move r) catch { _ => fail .Archive("Failed to add removal fixture") }
+    let tasks = std.sync.Channel.new<ExportRequest>(1)
+    defer tasks.release()
+    let cancel = std.sync.Atomic.new(false)
+    let cache: Option<analysis.Report> = .None
+    if (try s.begin_delete(key,tasks,cancel)) is .Ok(_) { fail .Archive("No confirmation requested") }
+    for phase in 0..4u64 {
+        if phase == 3 {
+            s.apply(.New)?; s.apply(.Set("rate","uncommitted"))?
+            s.select(key)?; s.experiment.toggle(key)?
+            s.checkpoint()
+        }
+        s.apply(.Record(key))?; s.apply(.Delete(key))?
+        if s.panel != .Delete || (try s.begin_delete(id,tasks,cancel)) is .Ok(_) { fail .Archive("Deletion target changed") }
+        s.begin_delete(key,tasks,cancel)?
+        if !s.saving || s.deleting != key { fail .Archive("Removal check not active") }
+        let task = tasks.try_recv() catch { _ => fail .Archive("Removal task missing") }
+        let receipt = process_export(s.store,move task,mut cache,cancel)?
+        if phase == 0 { cancel.store(true,.Release) }
+        if phase == 1 {
+            let .Some(plan) = receipt.removal else { fail .Archive("No removal plan") }
+            let before = s.store.get("workbench.v1")?
+            let changes = [library.SettingChange { name: "workbench.v1", before: before.clone(), after: .Some("{}") },
+                library.SettingChange { name: "experiments.v1", before: .Some("stale"), after: .None }]
+            if (try s.store.commit_removal(plan,changes)) is .Ok(_) || before != s.store.get("workbench.v1")? {
+                fail .Archive("Stale metadata committed")
+            }
+            cancel.store(true,.Release)
+        }
+        if phase == 2 {
+            let .Some(plan) = receipt.removal else { fail .Archive("Missing archive check") }
+            let dir = s.store.folder(key)
+            let path = "$dir/records"
+            let backup = "$dir/saved"
+            std.sys.Fs.rename(path,backup) catch { _ => fail .Archive("Cannot move QA fixture") }
+            let foreign = std.sys.Fs.open(path,.CreateNew) catch { _ => fail .Archive("Cannot create QA fixture") }
+            std.sys.Fs.close_quiet(move foreign)
+            if (try s.store.commit_removal(plan,[])) is .Ok(_) || !(std.sys.Fs.exists(path) ?? false) {
+                fail .Archive("An archive replaced after inspection was deleted")
+            }
+            std.sys.Fs.remove(path) catch { _ => fail .Archive("Lost replacement file") }
+            std.sys.Fs.rename(backup,path) catch { _ => fail .Archive("Lost checked archive") }
+            cancel.store(true,.Release)
+        }
+        s.finish_task(move receipt,cancel)?
+        if phase == 3 {
+            if s.selected != 0 || s.analysis.length() != 0 || !s.editing || s.draft.read("rate") != "uncommitted" ||
+                s.experiment.selection.find(key).is_some() || s.prefs.last == key { fail .Archive("Deleted run left stale state or discarded the draft") }
+            s.select(id)?
+        }
+        if s.saving || s.deleting != 0 || s.selected != id || s.analysis.current.sample != last || s.store.runs()? != s.runs ||
+            (phase == 3) != (s.runs == old) || (phase != 3) != (std.sys.Fs.exists(s.store.folder(key)) ?? false) {
+            fail .Archive("Deletion affected other work or did not commit")
+        }
+    }
 }
 
 priv fn probe_spectrum_reader(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
