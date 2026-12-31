@@ -35,13 +35,25 @@ priv fn smooth(n: u64) -> Fourier {
         while (n / span) % radix == 0 {
             let length = radix * span
             let step = n / length
-            let twiddle = Vec.with_capacity<IQ>(length)
+            // The larger odd butterflies consume j and r-j together. Store
+            // both rotations consecutively in the order of each column and
+            // omit the unit rotation on lane zero.
+            let paired = radix > 5
+            let twiddle = Vec.with_capacity<IQ>(if paired { length-span } else { length })
             let order = Vec.with_capacity<u64>(length)
             // The input is digit-reversed with respect to the stage radices.
             for lane in 0..radix {
                 for k in 0..span {
                     order.push(plan.order[k] + lane * step)
-                    twiddle.push(phasor(-TAU * (lane*k).to_f64() / length.to_f64()))
+                    if !paired { twiddle.push(phasor(-TAU * (lane*k).to_f64() / length.to_f64())) }
+                }
+            }
+            if paired {
+                for k in 0..span {
+                    for j in 1..=radix/2 {
+                        twiddle.push(phasor(-TAU*(j*k).to_f64()/length.to_f64()))
+                        twiddle.push(phasor(-TAU*((radix-j)*k).to_f64()/length.to_f64()))
+                    }
                 }
             }
             let kernel = Vec.with_capacity<IQ>(radix * radix)
@@ -161,7 +173,8 @@ test "fused radices 11 and 31 agree with scalar columns to rounding precision" {
 @inline(always)
 @overflow(wrap)
 priv fn stage(st: Stage, r: u64, m: u64, mut buf: [IQ]) {
-    assert st.span == m && r == st.radix && st.twiddle.len() == m*r
+    let paired = r > 5
+    assert st.span == m && r == st.radix && st.twiddle.len() == (if paired { m*(r-1) } else { m*r })
     let tmp: [IQ; 32] = [IQ {}; 32]
     let base = 0u64
     let tw = st.twiddle.view_of()
@@ -215,12 +228,14 @@ priv fn stage(st: Stage, r: u64, m: u64, mut buf: [IQ]) {
                 buf[a+4*m] = mid.add(d).sub(s1)
             } else {
                 let total = x
+                let column = tw[k*(r-1)..(k+1)*(r-1)]
                 for j in 1..=r/2 {
-                    let u = buf[a+j*m].mul(tw[k+j*m])
-                    let v = buf[a+(r-j)*m].mul(tw[k+(r-j)*m])
-                    tmp[j] = u.add(v)
+                    let u = buf[a+j*m].mul(column[2*j-2])
+                    let v = buf[a+(r-j)*m].mul(column[2*j-1])
+                    let sum = u.add(v)
+                    tmp[j] = sum
                     tmp[r-j] = IQ { i: v.q-u.q, q: u.i-v.i }
-                    total = total.add(tmp[j])
+                    total = total.add(sum)
                 }
                 buf[a] = total
                 if r == 31 || r == 11 { odd_five(mut buf,a,m,r,x,tmp,st.kernel) }

@@ -29,7 +29,7 @@ test "L2CM active slots match the reference sequence" {
 }
 
 test "complex FFT agrees with direct DFT including prime lengths" {
-    for n in [1u64,2,3,4,5,6,11,23,31,37,74,80,155,257] {
+    for n in [1u64,2,3,4,5,6,11,23,31,37,74,80,91,121,155,257,341,961] {
         let p = Fourier.new(n)
         let x: Vec<IQ> = []
         for i in 0..n { x.push(IQ { i: (i % 7).to_f64(), q: (i % 5).to_f64() - 2.0 }) }
