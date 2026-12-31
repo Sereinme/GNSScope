@@ -1,0 +1,137 @@
+// GTK 3 is optional. Keep headless reception and native rendering independent
+// of the toolkit. Only initialize it on a user request on the window thread.
+#include <ctype.h>
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+typedef struct Node { void *data; struct Node *next; } Node;
+
+typedef struct {
+    void (*gtk_disable_setlocale)(void);
+    int (*gtk_init_check)(int *, char ***);
+    void *(*gtk_file_chooser_native_new)(const char *, void *, int, const char *, const char *);
+    void (*gtk_file_chooser_set_select_multiple)(void *, int);
+    void (*gtk_file_chooser_set_current_name)(void *, const char *);
+    void (*gtk_file_chooser_set_local_only)(void *, int);
+    void *(*gtk_file_filter_new)(void);
+    void (*gtk_file_filter_add_pattern)(void *, const char *);
+    void (*gtk_file_chooser_add_filter)(void *, void *);
+    int (*gtk_native_dialog_run)(void *);
+    void (*gtk_native_dialog_destroy)(void *);
+    Node *(*gtk_file_chooser_get_filenames)(void *);
+    void *(*gdk_atom_intern_static_string)(const char *);
+    void *(*gtk_clipboard_get)(void *);
+    char **(*gtk_clipboard_wait_for_uris)(void *);
+    char *(*g_filename_from_uri)(const char *, char **, void **);
+    void (*g_strfreev)(char **);
+    void (*g_slist_free_full)(Node *, void (*)(void *));
+    void (*g_object_unref)(void *);
+    void (*g_free)(void *);
+} Gtk;
+
+static Gtk api;
+
+static int load_gtk(void) {
+    static int tried, ready;
+    if (tried) return ready;
+    tried = 1;
+    void *lib = dlopen("libgtk-3.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return 0;
+#define LOAD(sym) if (!(api.sym = dlsym(lib, #sym))) return 0
+    LOAD(gtk_disable_setlocale);
+    LOAD(gtk_init_check);
+    LOAD(gtk_file_chooser_native_new);
+    LOAD(gtk_file_chooser_set_select_multiple);
+    LOAD(gtk_file_chooser_set_current_name);
+    LOAD(gtk_file_chooser_set_local_only);
+    LOAD(gtk_file_filter_new);
+    LOAD(gtk_file_filter_add_pattern);
+    LOAD(gtk_file_chooser_add_filter);
+    LOAD(gtk_native_dialog_run);
+    LOAD(gtk_native_dialog_destroy);
+    LOAD(gtk_file_chooser_get_filenames);
+    LOAD(gdk_atom_intern_static_string);
+    LOAD(gtk_clipboard_get);
+    LOAD(gtk_clipboard_wait_for_uris);
+    LOAD(g_filename_from_uri);
+    LOAD(g_strfreev);
+    LOAD(g_slist_free_full);
+    LOAD(g_object_unref);
+    LOAD(g_free);
+#undef LOAD
+    api.gtk_disable_setlocale();
+    ready = api.gtk_init_check(NULL, NULL);
+    return ready;
+}
+
+static int append_path(const char *s, uint8_t *out, size_t *used, size_t cap) {
+    if (!s || s[0] != '/') return 0;
+    size_t len = strlen(s) + 1;
+    if (len > 8193 || len > cap - *used) return 0;
+    memcpy(out + *used, s, len);
+    *used += len;
+    return 1;
+}
+
+static uint64_t clipboard(uint8_t *out, size_t cap) {
+    void *board = api.gtk_clipboard_get(api.gdk_atom_intern_static_string("CLIPBOARD"));
+    if (!board) return UINT64_MAX;
+    char **uris = api.gtk_clipboard_wait_for_uris(board);
+    if (!uris) return 0;
+    size_t used = 0;
+    for (unsigned j = 0; j < 3 && uris[j]; ++j) {
+        char *host = NULL;
+        char *path = api.g_filename_from_uri(uris[j], &host, NULL);
+        int ok = (!host || !*host || !strcasecmp(host, "localhost")) && append_path(path, out, &used, cap);
+        api.g_free(host);
+        api.g_free(path);
+        if (!ok) { used = SIZE_MAX; break; }
+    }
+    api.g_strfreev(uris);
+    return used;
+}
+
+// 0 clipboard, 1 open, 2 open multiple, 3 save. A selected file and
+// its INI are one recording. Three paths signal a larger selection.
+uint64_t gnsscope_linux_files(uint32_t action, const uint8_t *title, size_t nt,
+                             const uint8_t *name, size_t nn, const uint8_t *ext, size_t ne,
+                             uint8_t *out, size_t cap) {
+    if (action > 3 || nt > 1024 || nn > 1024 || ne > 32 || !out || !load_gtk()) return UINT64_MAX;
+    if (!action) return clipboard(out, cap);
+    char caption[1025] = {0}, suggested[1025] = {0}, pattern[4 * 32 + 3] = "*.";
+    if (nt) memcpy(caption, title, nt);
+    if (nn) memcpy(suggested, name, nn);
+    for (size_t i = 0; i < ne; ++i) {
+        if (!isalnum(ext[i])) return UINT64_MAX;
+        pattern[2 + 4*i] = '[';
+        pattern[3 + 4*i] = (char)tolower(ext[i]);
+        pattern[4 + 4*i] = (char)toupper(ext[i]);
+        pattern[5 + 4*i] = ']';
+    }
+    void *dialog = api.gtk_file_chooser_native_new(caption, NULL, action == 3, NULL, NULL);
+    if (!dialog) return UINT64_MAX;
+    api.gtk_file_chooser_set_local_only(dialog, 1);
+    if (action == 2) api.gtk_file_chooser_set_select_multiple(dialog, 1);
+    if (action == 3 && nn) api.gtk_file_chooser_set_current_name(dialog, suggested);
+    if (ne) {
+        void *filter = api.gtk_file_filter_new();
+        api.gtk_file_filter_add_pattern(filter, pattern);
+        api.gtk_file_chooser_add_filter(dialog, filter);
+    }
+    size_t used = 0;
+    if (api.gtk_native_dialog_run(dialog) == -3 /* GTK_RESPONSE_ACCEPT */) {
+        Node *files = api.gtk_file_chooser_get_filenames(dialog);
+        unsigned count = 0;
+        for (Node *f = files; f && count < 3; f = f->next, ++count) {
+            if (!append_path(f->data, out, &used, cap)) { used = SIZE_MAX; break; }
+        }
+        api.g_slist_free_full(files, api.g_free);
+        if (!used) used = SIZE_MAX;
+    }
+    api.gtk_native_dialog_destroy(dialog);
+    api.g_object_unref(dialog);
+    return used;
+}

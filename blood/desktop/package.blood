@@ -3,13 +3,13 @@ Package {
     entry: "gnsscope.main"
     version: "0.8.9-blood.1"
     ffi: .Some { value: Ffi {
-        symbols: ["gnsscope_drop_poll"]
+        symbols: ["gnsscope_drop_poll", "gnsscope_linux_files"]
         macos: Link {
             c_sources: ["native/drop_mac.m"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit"]
         }
-        linux: Link { c_sources: ["native/drop_none.c"] }
+        linux: Link { c_sources: ["native/drop_none.c", "native/files_linux.c"], libs: ["dl"] }
         windows: Link { c_sources: ["native/drop_none.c"] }
     } }
     deps: [
