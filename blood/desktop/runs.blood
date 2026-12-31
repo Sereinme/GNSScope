@@ -43,7 +43,8 @@ priv fn record_row(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: 
             v.describe_label(k.t("Edit run #$id","编辑任务 #$id"))
         }
         v.row("meta",ui.Box { h: fixed(20.0), gap: 5.0, align: .Center }) { mut v =>
-            label(mut v,"#$id",k.faint,11.0)
+            if id == s.baseline.id { label(mut v,"A · #$id",k.sky,11.0,ui.FACE_SEMIBOLD) }
+            else { label(mut v,"#$id",k.faint,11.0) }
             label(mut v,signal(r.config.family),k.muted,11.0,ui.FACE_MEDIUM)
             if r.summary.history.is_some() { label(mut v,"Rune",k.faint,11.0) }
             if r.simulated() { label(mut v,k.t("SIM","仿真"),k.amber,11.0) }

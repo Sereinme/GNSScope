@@ -161,6 +161,8 @@ pub struct Analysis {
     spectrum_error: str = "",
     channels: Vec<ChannelHistory> = [], next_channel: u64 = 0,
     levels: LevelHistory = LevelHistory {},
+    aligned: analysis.ElapsedIndex = analysis.ElapsedIndex {},
+    changes_open: bool = false,
     events: EventIndex = EventIndex {},
     loss: Option<LossEvidence> = .None,
 }
@@ -283,6 +285,7 @@ pub struct Desk {
     controls: ControlPicker = ControlPicker {},
     saving: bool = false, deleting: i64 = 0, unattended: bool = false, w: f32 = 1440.0, h: f32 = 900.0,
     experiment: Experiment = Experiment {}, study: Option<analysis.Preview> = .None, studying: bool = false,
+    baseline: RunPin = RunPin {},
     figure: FigureForm = FigureForm {}, figure_style: Option<paper.Preset> = .None,
     catalog: Catalog = Catalog {}, pending: Option<library.Run> = .None, browsing: bool = false,
     heatmaps: [Texture; 2] = [Texture {}; 2],
@@ -362,6 +365,7 @@ pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.E
     s.checkpoint()
     s.saved = move saved
     s.analysis = move next; s.selected = id; s.editing = false; s.panel = .Closed
+    s.extend_pairs()
     s.error = ""; s.info = ""
 }
 

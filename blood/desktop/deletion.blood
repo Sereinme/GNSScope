@@ -52,6 +52,7 @@ pub fn Desk.finish_delete(mut s: Desk, id: i64, move result: Receipt, cancelled:
     let remaining = delete_record(s.store,plan)?
     let _ = s.runs.remove(i) catch { _ => fail .Archive("Cannot update the run list") }
     s.prefs.forget(id)
+    if s.baseline.id == id { s.clear_run_pin() }
     if s.experiment.selection.find(id).is_some() { s.experiment.toggle(id)? }
     if s.study is .Some(study) && study.recipe.selection.find(id).is_some() {
         s.study = .None; s.experiment.results = false

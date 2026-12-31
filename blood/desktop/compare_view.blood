@@ -50,6 +50,7 @@ pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
     }
     if s.studying { label(mut v,k.t("Checking the selected archives…","正在校验所选归档…"),k.accent,13.0) }
     if s.experiment.results && s.study is .Some(study) { experiment_view(mut v,s,k,study,side,w); return }
+    elapsed_view(mut v,s,k,run,side,w)
     v.col("candidates",ui.Box { gap: 3.0 }) { mut v =>
         v.row("captions",ui.Box { h: fixed(27.0), gap: 9.0, pad: ui.Insets.xy(9.0,0.0), align: .Center }) { mut v =>
             cell(mut v,"method",k.t("Method","解算方式"),fixed(90.0),k.faint,11.0)

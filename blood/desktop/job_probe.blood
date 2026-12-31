@@ -115,7 +115,8 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     let pref = restored.experiment.selection
     if restored.figure_style.is_none() || restored.figure_style != s.figure_style { fail .Archive("Figure style changed on restart") }
     if pref.ids != [4i64,2] || pref.base != 2 || pref.origins[0] != .Unknown || !restored.experiment.fixed.is_empty() ||
-        !restored.experiment.csv.is_empty() || restored.study.is_some() { fail .Archive("Transient reference data survived restart") }
+        !restored.experiment.csv.is_empty() || restored.study.is_some() || restored.baseline.id != 0 ||
+        !restored.analysis.aligned.pairs.is_empty() { fail .Archive("Transient reference data survived restart") }
     restored.analysis.file.verify()?
     probe_replay_reader(mut restored)?
     probe_deletion(mut restored)?
@@ -203,7 +204,7 @@ priv fn probe_deletion(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks
     for phase in 0..4u64 {
         if phase == 3 {
             s.apply(.New)?; s.apply(.Set("rate","uncommitted"))?
-            s.select(key)?; s.experiment.toggle(key)?
+            s.select(key)?; s.experiment.toggle(key)?; s.apply(.PinRun(true))?
             s.checkpoint()
         }
         s.apply(.Record(key))?; s.apply(.Delete(key))?
@@ -240,7 +241,7 @@ priv fn probe_deletion(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks
         }
         s.finish_task(move receipt,cancel)?
         if phase == 3 {
-            if s.selected != 0 || s.analysis.length() != 0 || !s.editing || s.draft.read("rate") != "uncommitted" ||
+            if s.selected != 0 || s.analysis.length() != 0 || !s.editing || s.baseline.id != 0 || !s.baseline.samples.is_empty() || s.draft.read("rate") != "uncommitted" ||
                 s.experiment.selection.find(key).is_some() || s.prefs.last == key { fail .Archive("Deleted run left stale state or discarded the draft") }
             s.select(id)?
         }
@@ -352,11 +353,16 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
             fail .Archive("Live marks are not synchronized")
         }
         let count = s.analysis.length()
+        if !streamed { s.apply(.PinRun(true))? }
         s.select(2)?; s.select(4)?
-        if s.analysis.length() != count { fail .Archive("Selected unpublished data") }
+        if s.analysis.length() != count || s.analysis.aligned.pairs.len() != s.baseline.rows.len() { fail .Archive("Selected unpublished data") }
         streamed = true
     }
     if !streamed || s.runs[0].phase != .Complete || s.runs[0].summary.epochs != s.analysis.length() { fail .Archive("Missing live replay") }
+    if s.baseline.samples.is_empty() || s.baseline.samples.len() != s.analysis.aligned.pairs.len() || s.baseline.samples.len() > s.analysis.length() {
+        fail .Archive("Pinned prefix changed when the worker stopped")
+    }
+    s.apply(.PinRun(true))?
     let snapshot = s.runs[0].clone()
     s.apply(.Seek(1))?
     let pinned_prn = s.analysis.current.rows[0].prn
@@ -410,6 +416,17 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
         s.runs[2].phase != .Complete || s.runs[3].phase != .Cancelled || !(std.sys.Fs.exists(path) ?? false) {
         fail .Archive("Worker activity changed the selected replay")
     }
+    s.select(2)?
+    if s.baseline.id != 4 || s.analysis.aligned.pairs.len() != s.analysis.length() || s.analysis.length() != s.baseline.rows.len() {
+        fail .Archive("Matched the wrong reference run")
+    }
+    for i in 0..s.analysis.length() {
+        if s.analysis.aligned.at(i).reference != .Some(i) || s.baseline.rows[i] != InstantValues.from_mark(s.analysis.file.marks[i]) {
+            fail .Archive("Published values changed across equal sample clocks")
+        }
+    }
+    s.select(4)?
+    if s.analysis.location != checkpoint { fail .Archive("Run pin moved the independent cursor") }
     s.apply(.Show(.Compare))?; s.apply(.Experiment(.Toggle(2)))?; s.apply(.Experiment(.Baseline(2)))?
     s.apply(.Experiment(.Origin(4)))?; s.apply(.Experiment(.Ecef("6378137,0,0")))?
     let _ = dispatch(mut s,.Calculate,queue,notices,control,tasks,done,cancel)?

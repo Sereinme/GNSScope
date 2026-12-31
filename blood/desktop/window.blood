@@ -42,7 +42,14 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
     if std.sys.Fs.exists(args[2]) ?? true { fail .Invalid("Choose a new screenshot path") }
     if args.len() >= 4 {
         let id = std.num.parse_i64(args[3]) ?? -1
+        if args.len() >= 13 && args[12] == "--baseline" {
+            if id <= 0 || !(args.len() == 14 || (args.len() == 15 && args[14] == "--changes")) ||
+                std.text.ascii_lower_str(args[4]) != "compare" || args[10] != "--epoch" { fail .Invalid("Use compare with --epoch INDEX --baseline ID [--changes]") }
+            let reference = std.num.parse_i64(args[13]) ?? 0
+            s.select(reference)?; s.pin_run()?
+        }
         if id > 0 { s.select(id)? } else if id == 0 { s.editing = true } else { fail .Invalid("Invalid run ID") }
+        if s.baseline.id != 0 { s.analysis.changes_open = args.len() == 15 }
     }
     if args.len() >= 5 {
         let requested = std.text.ascii_lower_str(args[4])
@@ -135,13 +142,13 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
     if args.len() >= 8 { s.prefs.zh = args[7] == "zh" }
     if args.len() >= 9 { s.prefs.dark = args[8] == "dark" }
     if args.len() >= 11 && args[10] == "--epoch" {
-        if (args.len() != 12 && !(args.len() == 15 && args[12] == "--markers")) || s.editing || args[4] is "history" | "experiment" | "study-figure" { fail .Invalid("Expected a replay page and --epoch INDEX [--markers A B]") }
+        if (args.len() != 12 && !(args.len() == 15 && args[12] == "--markers") && s.baseline.id == 0) || s.editing || args[4] is "history" | "experiment" | "study-figure" { fail .Invalid("Expected a replay page and --epoch INDEX [--markers A B]") }
         let epoch = std.num.parse_u64(args[11]) catch { _ => fail .Invalid("Expected a zero-based epoch index") }
         if epoch >= s.analysis.length() { fail .Invalid("Epoch outside the run") }
         s.analysis.seek(epoch)?
     }
     if args.len() >= 10 { s.analysis.choose(0,std.num.parse_u64(args[9]) ?? 0) }
-    if args.len() == 15 && args[10] == "--epoch" {
+    if args.len() == 15 && args[10] == "--epoch" && args[12] == "--markers" {
         let p = s.analysis.location.panes.left
         let n = if p.page == .Signal { s.analysis.current.spectrum.len() } else { s.analysis.length() }
         for i in 0..2u64 {

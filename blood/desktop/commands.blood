@@ -130,6 +130,7 @@ priv fn help() needs { std.sys.Stdio } fails { std.sys.IoError } {
         "  --replay DB ID [SAMPLE]",
         "  --incidents DB ID [--evidence]  Checked event log and optional previous raw channel readings (JSONL)",
         "  --render DB OUTPUT.png ID PAGE WIDTH HEIGHT zh|en dark|light PRN [--epoch INDEX [--markers A B]]",
+        "  On compare, use --epoch INDEX --baseline ID [--changes] for exact file-time matches.",
         "  --delete DB ID          Permanently remove a finished run and its local replay",
         "  --save-preset | --save-rune-preset OUTPUT.json SIGNAL FILE [OPTIONS]",
         "  --export DB ID observations|solutions|frames|events|symbols|acquisition|jsonl FILE",

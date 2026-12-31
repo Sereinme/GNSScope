@@ -11,7 +11,7 @@ pub enum Msg {
     Manage(SavedItem,Revision), ConfirmSaved(SavedItem,Revision), KeepSaved,
     Context(ContextMenu), MenuStep(bool), MenuSelect(Option<u64>),
     Page(u64,Page), Satellite(u64,u64), Side(u64), CloseSide(u64), Split, CompareSatellite, Back, Forward, Seek(u64), Step(i64),
-    ControlStep(bool), UseControl(u64), LossLog(u64,u64,bool),
+    ControlStep(bool), UseControl(u64), LossLog(u64,u64,bool), PinRun(bool), Matched(u64,bool), ChangedSettings,
     SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64), Levels(u64,LevelMode),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Timeline(RailMetric), Scrub(Hover,bool), Markers, Events, EventFilter(Option<receiver.Kind>),
     NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), ReviewAt(u64,EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
@@ -361,6 +361,9 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         },
         .Follow => { let end = s.analysis.last(); s.analysis.jump(end)?; s.analysis.follow = true },
         .Reference => { s.analysis.location.reference = if s.analysis.location.reference.is_some() { .None } else { .Some(s.analysis.location.epoch) } },
+        .PinRun(on) => if on { s.pin_run()? } else { s.clear_run_pin() },
+        .Matched(side,forward) => s.jump_matched(side,forward)?,
+        .ChangedSettings => s.analysis.changes_open = !s.analysis.changes_open,
         .Pin => s.analysis.toggle_pin()?,
         .Zoom(inward) => {
             let current = s.analysis.location.zoom

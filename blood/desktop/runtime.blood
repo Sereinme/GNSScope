@@ -116,6 +116,7 @@ pub fn Desk.notice(mut s: Desk, move change: library.Update) needs { std.sys.Fs 
             s.analysis.levels.extend(s.analysis.file.marks)
             s.analysis.events = EventIndex {}
             s.analysis.events.extend(s.analysis.file.marks)
+            s.analysis.aligned = analysis.ElapsedIndex {}
         } else {
             s.analysis.levels.extend(change.marks)
             s.analysis.events.extend(change.marks)
@@ -123,6 +124,7 @@ pub fn Desk.notice(mut s: Desk, move change: library.Update) needs { std.sys.Fs 
             s.analysis.file.phase = change.state
             s.analysis.file.total = change.summary.total
         }
+        s.extend_pairs()
         if s.analysis.follow && s.analysis.length() > 0 && !file.is_empty() {
             let at = s.analysis.last()
             s.analysis.seek(at)?

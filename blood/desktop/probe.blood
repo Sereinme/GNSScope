@@ -1244,6 +1244,31 @@ priv fn probe_observations(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn probe_run_pin(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    s.navigate(0,.Compare)?; r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let panel = analysis_view().child("pane-0-Compare").child("elapsed")
+    let controls = panel.child("tools")
+    hit_control(mut r,mut s,controls,"pin")?
+    let pinned = s.analysis.location
+    if s.baseline.id != s.selected || s.analysis.aligned.pairs.len() != s.analysis.length() || pinned.epoch != before.epoch || pinned.pin != before.pin {
+        fail .Archive("The run pin changed the cursor, inspector or match count")
+    }
+    hit_control(mut r,mut s,panel.child("time"),"previous")?
+    if s.analysis.location.epoch+1 != pinned.epoch { fail .Archive("Previous match skipped a publication") }
+    hit_control(mut r,mut s,panel.child("time"),"next")?
+    if s.analysis.location != pinned { fail .Archive("Next match lost the original cursor") }
+    hit_control(mut r,mut s,controls,"open")?
+    if s.panel != .Library { fail .Archive("Run selector did not open") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.analysis.location != pinned || s.baseline.id != s.selected { fail .Archive("Run menu disturbed the pin") }
+    hit_control(mut r,mut s,controls,"clear")?
+    if s.baseline.id != 0 || !s.analysis.aligned.pairs.is_empty() { fail .Archive("Unpin retained the reference index") }
+    s.analysis.location = before; s.analysis.hover = .None; s.analysis.back.clear(); s.analysis.ahead.clear()
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 priv fn overview_history(s: Desk) -> ui.Id {
     let pane = analysis_view().child("pane-0-Overview")
     if s.analysis.current.candidates.choice().is_some() { pane.child("overview-plots").child("history") } else { pane }
@@ -1325,6 +1350,7 @@ pub fn probe(mut s: Desk, args: [str])
     probe_profiles(mut runner,mut s)?
     probe_channels(mut runner,mut s)?
     probe_levels(mut runner,mut s)?
+    probe_run_pin(mut runner,mut s)?
     probe_tables(mut runner,mut s)?
     if s.analysis.current.candidates.choice().is_some() {
         let points = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,0)
