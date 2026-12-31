@@ -1,0 +1,121 @@
+namespace gnsscope
+
+@derive(Copy, Eq)
+pub enum PowerAction { Waterfall, Hold, Reset, Contrast, Length, Previous, Next }
+
+pub fn Pane.history_count(p: Pane) -> u64 { [64u64,128,16,32][p.history%4] }
+
+pub fn Pane.water_bin(p: Pane, n: u64, x: f32) -> u64 {
+    let (lo,hi) = bins(p,n)
+    if hi == 0 { 0 } else { std.num.min(hi-1,lo+(x.clamp(0.0,1.0)*(hi-lo).to_f32()).to_u64()) }
+}
+
+pub fn Analysis.power_action(mut a: Analysis, side: u64, action: PowerAction) {
+    let p = a.location.panes.at(side)
+    a.location.side = side
+    match action {
+        .Waterfall => p.waterfall = !p.waterfall,
+        .Hold => { p.hold = !p.hold; a.resets[side] = 0 },
+        .Reset => a.resets[side] = a.location.epoch,
+        .Length => p.history = (p.history%4+1)%4,
+        .Contrast => p.contrast = (p.contrast%3+1)%3,
+        .Previous | .Next => {
+            let n = a.current.spectrum.len()
+            if n == 0 { return }
+            let at = p.cursor(n)
+            p.frequency_bin = if action == .Previous { std.num.max(at,1u64)-1 } else { std.num.min(at+1,n-1) }
+        },
+    }
+    a.hover = .None; a.spectrum_error = ""
+    a.location.panes.set(side,p)
+}
+
+pub fn Analysis.fft_size(a: Analysis, b: analysis.Band) -> u64 {
+    if !a.current.spectrum.is_empty() { return a.current.spectrum.len() }
+    for i in b.first..b.end {
+        if a.spectra.get(i) is .Some(j) && !a.spectra.rows[j].bins.is_empty() { return a.spectra.rows[j].bins.len() }
+    }
+    0
+}
+
+// The UI owns the ring and pulls missing records newest first. At most one
+// bounded read is in flight, independent of reception and report export.
+pub struct SpectrumRequest { run: i64, folder: str, indices: Vec<u64> = [], marks: Vec<library.Mark> = [] }
+pub struct SpectrumReply { run: i64, rows: Vec<analysis.SpectrumRow> = [], error: str = "" }
+
+priv fn Analysis.request_spectra(mut a: Analysis) -> Option<SpectrumRequest> {
+    if a.length() == 0 || a.location.log || !a.spectrum_error.is_empty() { return .None }
+    let count = 0u64
+    for side in 0..2u64 {
+        if side == 1 && !a.location.split { continue }
+        let p = a.location.panes.at(side)
+        if p.page == .Signal && (p.waterfall || p.hold) { count = std.num.max(count,p.history_count()) }
+    }
+    if count == 0 { return .None }
+    let index = a.location.epoch
+    if a.spectra.get(index).is_none() {
+        a.spectra.put(analysis.SpectrumRow { index, sample: a.current.sample, bins: a.current.spectrum.clone() })
+    }
+    let req = SpectrumRequest { run: a.file.id, folder: a.file.folder.clone() }
+    for age in 1..std.num.min(count,index+1) {
+        let j = index-age
+        if a.spectra.get(j).is_some() { continue }
+        req.indices.push(j)
+        let m = a.file.marks[j]
+        req.marks.push(library.Mark { sample: m.sample, offset: m.offset, size: m.size, plain: m.plain, crc: m.crc,
+            locked: m.locked, ranges: m.ranges, frames: m.frames, events: m.events })
+        if req.indices.len() == 16 { break }
+    }
+    if req.indices.is_empty() { return .None }
+    .Some(move req)
+}
+
+pub fn SpectrumRequest.load(q: SpectrumRequest) -> SpectrumReply needs { std.sys.Fs } fails { receiver.Error } {
+    let reply = SpectrumReply { run: q.run }
+    let r = library.Replay { id: q.run, folder: q.folder.clone(), phase: .Complete }
+    let fd = r.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    for i in 0..q.indices.len() {
+        let e = q.marks[i].read(fd)?
+        if e.spectrum.len() > 1024 { fail .Archive("Unexpected spectrum length") }
+        reply.rows.push(analysis.SpectrumRow { index: q.indices[i], sample: e.sample, bins: move e.spectrum })
+    }
+    move reply
+}
+
+priv fn Analysis.accept_spectra(mut a: Analysis, move result: SpectrumReply) {
+    if result.run != a.file.id { return }
+    a.spectrum_error = move result.error
+    for row in move result.rows {
+        if row.index <= a.location.epoch && a.location.epoch-row.index < 128 && a.file.marks[row.index].sample == row.sample {
+            a.spectra.put(move row)
+        }
+    }
+}
+
+pub fn spectrum_worker(requests: std.sync.Channel<SpectrumRequest>, replies: std.sync.Channel<SpectrumReply>) needs { std.sys.Fs } {
+    loop {
+        let q = requests.recv() catch { _ => break }
+        let reply = q.load() catch { e => SpectrumReply { run: q.run, error: library.explain(e) } }
+        if replies.send(move reply) is .Err(_) { break }
+    }
+}
+
+pub fn Desk.spectrum_io(mut s: Desk, requests: std.sync.Channel<SpectrumRequest>, replies: std.sync.Channel<SpectrumReply>) -> bool {
+    let changed = false
+    if replies.try_recv() is .Ok(reply) {
+        s.reading_spectra = false; changed = true
+        s.analysis.accept_spectra(move reply)
+    }
+    if !s.editing && !s.reading_spectra && s.analysis.request_spectra() is .Some(q) {
+        s.reading_spectra = requests.try_send(move q) is .Ok(_)
+        if !s.reading_spectra { s.analysis.spectrum_error = "Spectrum reader unavailable" }
+        changed = true
+    }
+    changed
+}
+
+pub fn Desk.offscreen_spectra(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
+    if s.editing { return }
+    while s.analysis.request_spectra() is .Some(q) { s.analysis.accept_spectra(q.load()?) }
+}

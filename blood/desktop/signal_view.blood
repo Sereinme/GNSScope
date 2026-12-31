@@ -54,21 +54,22 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     let unit = if e.rms_dbfs.is_some() || run.summary.history.is_some() { "dBFS" } else { "dB" }
     v.row("spectrum",ui.Box { h: fixed(30.0), align: .Center, gap: 5.0 }) { mut v =>
         label(mut v,k.t("Input spectrum","输入频谱"),k.text,15.0,ui.FACE_SEMIBOLD)
-        if w > 585.0 && n > 0 { label(mut v,if run.summary.history.is_some() { "Rune   ·   $n" } else { "FFT $n   ·   Hann" },k.faint,11.5) }
+        if w > 690.0 && n > 0 { label(mut v,if run.summary.history.is_some() { "Rune   ·   $n" } else { "FFT $n   ·   Hann" },k.faint,11.5) }
         v.space()
-        button(mut v,k,"hold",k.t("Peak hold","峰值保持"),.Hold,chosen(a.hold))
-        if a.hold { button(mut v,k,"reset",k.t("Reset","重置"),.ResetPeak) }
+        button(mut v,k,"hold",k.t("Peak hold","峰值保持"),.Spectrum(side,.Hold),chosen(p.hold))
+        button(mut v,k,"water",k.t("Waterfall","瀑布图"),.Spectrum(side,.Waterfall),chosen(p.waterfall))
         button(mut v,k,"out","−",.SpectrumZoom(side,-1),.Normal,fixed(26.0),25.0,14.0)
         button(mut v,k,"fit","${p.frequency_zoom}×",.SpectrumZoom(side,0),.Quiet,fixed(46.0))
         button(mut v,k,"in","+",.SpectrumZoom(side,1),.Normal,fixed(26.0),25.0,14.0)
     }
+    if p.waterfall || p.hold { spectrum_controls(mut v,s,k,side,w,unit) }
     if n == 0 {
         no_data(mut v,k,"spectrum-empty",k.t("No stored spectrum at this epoch. Enable Save FFT spectrum in Diagnostics.","当前历元没有频谱数据。可在诊断设置中开启保存频谱。"))
     } else {
         let (lo,hi) = bins(p,n)
         let step = rate/n.to_f64()
         let bin = p.cursor(n)
-        let at = if a.hover is .Some(h) && h.side == side && h.kind == .Power { lo+(h.x*(hi-lo-1).to_f32()).round().to_u64() } else { bin }
+        let at = if a.hover is .Some(h) && h.side == side && h.kind is .Power | .Waterfall { p.water_bin(n,h.x) } else { bin }
         let center = (n/2).to_f64()
         let hz = (at.to_f64()-center)*step
         let peak = lo
@@ -80,11 +81,12 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
             if w > 430.0 { label(mut v,"${k.t("Peak","峰值")}  ${fmt(peak_hz/1000.0,3)} kHz   ·   ${fmt(e.spectrum[peak],2)} $unit",k.muted,11.5) }
         }
         let (low,high) = extent(e.spectrum[lo..hi],1.0)
-        let held = a.hold && a.held.len() == n
+        let peaks: Vec<f64> = if p.hold { a.spectra.peaks(analysis.band(a.file.marks,a.location.epoch,p.history_count(),rate),a.resets[side],n) } else { [] }
+        let held = p.hold && peaks.len() == n
         let top = high
-        if held { for i in lo..hi { top = top.max(a.held[i]+0.5) } }
-        let ax = Axes { w, h: 236.0, start: (lo.to_f64()-center)*step/1000.0, end: ((hi-1).to_f64()-center)*step/1000.0,
-            lo: low, hi: top, digits: 1, x_digits: if p.frequency_zoom > 16 { 2 } else { 0 } }
+        if held { for i in lo..hi { top = top.max(peaks[i]+0.5) } }
+        let ax = Axes { w, h: if p.waterfall { 167.0 } else { 236.0 }, start: (lo.to_f64()-center-0.5)*step/1000.0, end: (hi.to_f64()-center-0.5)*step/1000.0,
+            lo: low, hi: top, digits: 1, x_digits: if p.frequency_zoom > 16 { 2 } else { 0 }, frequency_step: step/1000.0 }
         v.col("spectrum-plot",ui.Box { h: fixed(ax.h), w: fixed(w) }) { mut v =>
             ax.background(mut v,k)
             let spectrum = Polyline { color: k.accent, width: 1.5 }
@@ -95,15 +97,18 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
                 if i == at { ax.marker(mut v,f,k.text.with_alpha(0.75)) }
                 if p.a == .Some(i) { ax.marker(mut v,f,k.sky,1.6) }
                 if p.b == .Some(i) { ax.marker(mut v,f,k.amber,1.6) }
-                if held { maxima.add(ax.x(f),ax.y(a.held[i])) }
+                if held { maxima.add(ax.x(f),ax.y(peaks[i])) }
                 spectrum.add(ax.x(f),ax.y(e.spectrum[i]))
             }
             if held { maxima.finish(mut v) }
             spectrum.finish(mut v)
         }
         pointer(mut v,.Power,side,ax.inset,22.0)
+    }
+    if p.waterfall { waterfall_view(mut v,s,k,side,w,unit) }
+    if n > 0 {
         anchors(mut v,k,a,side,rate,.Power)
-        pair(mut v,k,k.t("Frequency spacing","频率间隔"),"${fmt(step,3)} Hz")
+        pair(mut v,k,k.t("Frequency spacing","频率间隔"),"${fmt(rate/n.to_f64(),3)} Hz")
     }
     if e.rms_dbfs is .Some(rms) { pair(mut v,k,k.t("Input RMS","输入均方根"),"${fmt(rms,3)} dBFS") }
     if e.iq is .Some(iq) { iq_view(mut v,k,iq,w) }

@@ -20,7 +20,7 @@ pub fn shell(s: Desk, mut sh: ui.app.Shell<Window,Msg>) {
         sh.on_close(.Settings)
     }
     if s.unattended { sh.frame() }
-    else if s.analysis.playing { sh.every("clock",std.time.millis(16),.Pulse) }
+    else if s.analysis.playing || s.reading_spectra { sh.every("clock",std.time.millis(16),.Pulse) }
     else if s.active != 0 || s.saving { sh.every("clock",std.time.millis(50),.Pulse) }
 }
 
@@ -53,6 +53,13 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
             match requested {
                 "input" => s.editing = true, "events" => s.analysis.location.log = true,
                 "spectrum" => s.navigate(0,.Signal)?,
+                "waterfall" => {
+                    s.navigate(0,.Signal)?
+                    s.analysis.location.panes.left.waterfall = true
+                    s.analysis.location.panes.left.hold = true
+                    s.analysis.location.split = false
+                    s.analysis.seek(s.analysis.last())?
+                },
                 "settings" => s.settings = true, "export" => s.panel = .Export, "commands" => s.panel = .Commands,
                 "history" => {
                     s.panel = .History
@@ -88,6 +95,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs } fai
     if args.len() >= 8 { s.prefs.zh = args[7] == "zh" }
     if args.len() >= 9 { s.prefs.dark = args[8] == "dark" }
     if args.len() >= 10 { s.analysis.choose(0,std.num.parse_u64(args[9]) ?? 0) }
+    s.offscreen_spectra()?
     let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
     defer runner.close()
     runner.set_idle_wait_ms(0)
@@ -106,6 +114,10 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, 
     let notices = std.sync.Channel.new<library.Update>(8)
     let tasks = std.sync.Channel.new<ExportRequest>(1)
     let receipts = std.sync.Channel.new<Receipt>(1)
+    let requests = std.sync.Channel.new<SpectrumRequest>(1)
+    let replies = std.sync.Channel.new<SpectrumReply>(1)
+    defer requests.release()
+    defer replies.release()
     defer queue.release()
     defer notices.release()
     defer tasks.release()
@@ -117,21 +129,26 @@ priv fn run_ui(mut s: Desk) needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, 
     scope {
         let receive = fork { library.worker(store,queue,notices,control) }
         let writer = fork { exports(store,tasks,receipts,cancel) }
+        let reader = fork { spectrum_worker(requests,replies) }
         while runner.next(mut s,shell,draw,|mut state,move m,mut effects| {
             let quit = dispatch(mut state,move m,queue,notices,control,tasks,receipts,cancel) catch {
                 e => { state.error = library.explain(e); state.analysis.playing = false; false },
             }
             if quit { effects.quit() }
-        }) { sync_images(mut runner,mut s) }
+        }) {
+            if s.spectrum_io(requests,replies) { runner.invalidate(.Main) }
+            sync_images(mut runner,mut s)
+        }
         control.cancel.store(true,.Release)
         cancel.store(true,.Release)
         queue.close(); tasks.close(); notices.close(); receipts.close()
-        receive.join_ok(); writer.join_ok()
+        requests.close(); replies.close()
+        receive.join_ok(); writer.join_ok(); reader.join_ok()
     }
     s.stop_workers()?
 }
 
-// Only release pending history directories after both workers have joined.
+// Only release pending history directories after all workers have joined.
 pub fn Desk.stop_workers(mut s: Desk) needs { std.sys.Fs } fails { receiver.Error } {
     if std.mem.replace(mut s.pending,.None) is .Some(r) { history.discard(s.store,r)? }
     if s.index(s.active) is .Some(i) && s.runs[i].phase == .Running {

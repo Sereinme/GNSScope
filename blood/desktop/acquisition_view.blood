@@ -40,7 +40,7 @@ priv fn bin_lag(peak: radio.Peak, col: u64) -> f64 {
     peak.period.to_f64()*col.to_f64()/peak.columns.to_f64()
 }
 
-priv fn heat(t: f32) -> ui.Color {
+pub fn heat(t: f32) -> ui.Color {
     let palette: [u32; 6] = [0x101836,0x283b70,0x176990,0x13a69e,0x89d798,0xffda62]
     let level = t.clamp(0.0,1.0)*5.0
     let i = std.num.min(4u64,level.to_u64())
@@ -79,9 +79,10 @@ priv fn matrix_ok(peak: radio.Peak) -> bool {
 // Two image slots belong to the window for its lifetime. Changing a pane's
 // run, acquisition epoch or satellite replaces only that pane's texture.
 pub fn sync_images(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk) needs { ui.WindowHost } {
-    if s.editing || s.analysis.scans.is_empty() { return }
+    if s.editing { return }
     let handle = runner.window_handle(.Main)
     if handle == 0 { return }
+    sync_waterfalls(mut runner,mut s,handle)
     for side in 0..s.analysis.scans.len() {
         let p = s.analysis.location.panes.at(side)
         if p.page != .Acquisition || p.surface || (side == 1 && !s.analysis.location.split) { continue }

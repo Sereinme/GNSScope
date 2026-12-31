@@ -1,0 +1,151 @@
+namespace gnsscope
+
+@derive(Copy, Eq)
+pub struct WaterKey {
+    run: i64 = 0, end: u64 = 0, length: u64 = 0, revision: u64 = 0, lo: u64 = 0, hi: u64 = 0,
+    size: u64 = 0, contrast: u64 = 0,
+}
+
+@derive(Copy)
+pub struct WaterImage { key: WaterKey = WaterKey {}, handle: u32 = 0 }
+
+priv fn Pane.limits(p: Pane) -> (f64,f64) {
+    match p.contrast%3 { 0 => (-100.0,-20.0), 1 => (-120.0,0.0), _ => (-85.0,-45.0) }
+}
+
+priv fn water_key(a: Analysis, p: Pane, b: analysis.Band) -> WaterKey {
+    let n = a.fft_size(b)
+    let (lo,hi) = bins(p,n)
+    WaterKey { run: a.file.id, end: b.end, length: b.end-b.first, revision: a.spectra.revision, lo, hi, size: n, contrast: p.contrast }
+}
+
+pub fn spectrum_controls(mut v: ui.View<Msg>, s: Desk, k: Ink, side: u64, w: f32, unit: str) {
+    let p = s.analysis.location.panes.at(side)
+    let (low,high) = p.limits()
+    v.row("window",ui.Box { gap: 5.0, align: .Center, h: fixed(26.0) }) { mut v =>
+        button(mut v,k,"length",k.t("${p.history_count()} epochs","${p.history_count()} 历元"),.Spectrum(side,.Length))
+        if p.hold { button(mut v,k,"reset",k.t("Reset peak","重置峰值"),.Spectrum(side,.Reset)) }
+        if p.waterfall {
+            v.space()
+            if w > 430.0 {
+                v.col("scale",ui.Box { w: fixed(74.0), h: fixed(10.0) }) { mut v =>
+                    for i in 0..37u64 { bar(mut v,2.0*i.to_f32(),0.0,2.0,10.0,heat(i.to_f32()/36.0)) }
+                }
+            }
+            button(mut v,k,"scale-range","${fmt(low,0)} … ${fmt(high,0)} $unit",.Spectrum(side,.Contrast))
+        }
+    }
+    if !s.analysis.spectrum_error.is_empty() { label(mut v,s.analysis.spectrum_error,k.red,11.5) }
+}
+
+// Keep one replaceable GPU image per pane. The sample to row transform is
+// shared by rasterisation, hit testing and readout. Transparent gaps show
+// that no measurement was taken at that time.
+pub fn sync_waterfalls(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, handle: u64) needs { ui.WindowHost } {
+    let a = s.analysis
+    if a.length() == 0 || a.location.log { return }
+    for side in 0..2u64 {
+        let p = a.location.panes.at(side)
+        if (side != 0 && !a.location.split) || p.page != .Signal || !p.waterfall { continue }
+        let b = analysis.band(a.file.marks,a.location.epoch,p.history_count(),s.rate())
+        let key = water_key(a,p,b)
+        let old = s.waterfalls[side]
+        if old.key == key || key.hi <= key.lo { continue }
+        let (low,high) = p.limits()
+        let cols = key.hi-key.lo
+        let scale = std.num.min(32u64,std.num.max(1u64,1024/cols))
+        let width = cols*scale
+        let height = 384u64
+        let rgba = Vec.filled(width*height*4,0u8)
+        for j in b.first..b.end {
+            let .Some(index) = a.spectra.get(j) else { continue }
+            let r = a.spectra.rows[index]
+            if r.bins.len() != key.size { continue }
+            let (from,to) = b.cell(a.file.marks,j)
+            let top = ((1.0-(to-b.origin)/b.span)*height.to_f64()).round().clamp(0.0,(height-1).to_f64()).to_u64()
+            let bottom = std.num.max(top+1,((1.0-(from-b.origin)/b.span)*height.to_f64()).round().clamp(0.0,height.to_f64()).to_u64())
+            for x in 0..cols {
+                let value = r.bins[key.lo+x]
+                if !value.is_finite() { continue }
+                let c = heat(((value-low)/(high-low)).to_f32())
+                let red = ui.linear_to_srgb_u8(c.r); let green = ui.linear_to_srgb_u8(c.g); let blue = ui.linear_to_srgb_u8(c.b)
+                for y in top..bottom {
+                    let start = (y*width+x*scale)*4
+                    for k in 0..scale {
+                        let i = start+k*4
+                        rgba[i] = red; rgba[i+1] = green; rgba[i+2] = blue; rgba[i+3] = 255
+                    }
+                }
+            }
+        }
+        let result = ui.WindowHost.image(handle,old.handle.to_u64(),rgba,width,height).to_u32()
+        if result == 0 && old.handle != 0 { let _ = ui.WindowHost.release_image(handle,old.handle.to_u64()) }
+        s.waterfalls[side] = WaterImage { key, handle: result }
+        runner.invalidate(.Main)
+    }
+}
+
+pub fn waterfall_view(mut v: ui.View<Msg>, s: Desk, k: Ink, side: u64, w: f32, unit: str) {
+    let a = s.analysis
+    let p = a.location.panes.at(side)
+    let rate = s.rate()
+    let b = analysis.band(a.file.marks,a.location.epoch,p.history_count(),rate)
+    let key = water_key(a,p,b)
+    let n = key.size
+    let image = s.waterfalls[side]
+    if n == 0 || key.hi <= key.lo {
+        label(mut v,if s.reading_spectra { k.t("Reading spectra…","正在读取频谱…") } else { k.t("No spectra in this interval","此区间未保存频谱") },k.faint,12.0)
+        return
+    }
+    let inset = 56.0f32; let h = 181.0f32
+    let width = w-inset
+    let count = (key.hi-key.lo).to_f32()
+    let at = p.cursor(n)
+    let selected: Option<u64> = .Some(a.location.epoch)
+    let hover = false
+    if a.hover is .Some(u) && u.kind == .Waterfall && u.side == side {
+        at = p.water_bin(n,u.x); selected = b.hit(a.file.marks,u.y.to_f64()); hover = true
+    }
+    let reading = k.t("No measurement","无测量")
+    let rows = 0u64
+    for j in b.first..b.end {
+        if a.spectra.get(j) is .Some(i) && a.spectra.rows[i].bins.len() == n {
+            rows += 1
+            if selected == .Some(j) {
+                let seconds = a.file.marks[j].sample.to_f64()/rate
+                let hz = (at.to_f64()-(n/2).to_f64())*rate/n.to_f64()
+                reading = "${fmt(seconds,3)} s   ·   ${fmt(hz/1e3,3)} kHz   ·   ${fmt(a.spectra.rows[i].bins[at],2)} $unit"
+            }
+        }
+    }
+    v.row("history-readout",ui.Box { h: fixed(20.0), align: .Center, gap: 8.0 }) { mut v =>
+        label(mut v,reading,if hover { k.accent } else { k.muted },11.5,ui.FACE_MEDIUM)
+        v.space()
+        if w >= 440.0 { label(mut v,"$rows / ${b.end-b.first} FFT",k.faint,11.0) }
+    }
+    v.stack("waterfall",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+        v.row("cells",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+            v.rect("inset",ui.Box { w: fixed(inset), h: fixed(h) })
+            let bg = paint(mut v,k.field)
+            v.col("frame",ui.Box { style: bg, w: fixed(width), h: fixed(h) }) { mut v =>
+                if image.handle != 0 && image.key == key { v.image("thermal",ui.Size.new(width,h),ui.ImageId { raw: image.handle }) }
+                else if image.key == key { label(mut v,k.t("Texture unavailable","纹理不可用"),k.amber,12.0) }
+            }
+        }
+        v.col("axes",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+            for j in 0..5u64 {
+                let f = j.to_f64()*0.25
+                let sec = b.time(f)/rate
+                let digits = if b.span/rate < 1.0 { 3u64 } else { 1u64 }
+                text_at(mut v,fmt(sec,digits),0.0,(h*f.to_f32()-6.5).clamp(0.0,h-15.0),inset-8.0,k.faint,10.5,.Right)
+            }
+            let x = inset+(at-key.lo).to_f32()*width/count+0.5*width/count
+            bar(mut v,x,0.0,1.0,h,rgb(0xffffff).with_alpha(0.75))
+            if hover && selected is .Some(j) {
+                bar(mut v,inset,h*b.y(a.file.marks[j].sample).to_f32(),width,1.0,rgb(0xffffff).with_alpha(0.8))
+            }
+        }
+    }
+    pointer(mut v,.Waterfall,side,inset)
+    v.describe_label(k.t("Waterfall by file time and frequency. Click a measured row to seek.","按文件时间和频率绘制的瀑布图。点击已测数据跳转。"))
+}

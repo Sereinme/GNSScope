@@ -18,7 +18,8 @@ pub fn pointer(mut v: ui.View<Msg>, kind: Chart, side: u64, inset: f32 = 0.0, bo
             .Down { .. } | .Move => .Send(.Point(h,false)),
             .Up { .. } => .Send(.Point(h,true)),
             .Leave | .Cancel => .Send(.Leave),
-            .Wheel { dy, .. } => if e.mods.cmd || e.mods.ctrl { .Send(.Zoom(dy < 0.0)) } else { .Pass },
+            .Wheel { dy, .. } => if (kind is .Power | .Waterfall) && dy != 0.0 { .Send(.SpectrumZoom(side,if dy < 0.0 { 1 } else { -1 })) }
+                else if e.mods.cmd || e.mods.ctrl { .Send(.Zoom(dy < 0.0)) } else { .Pass },
             _ => .Pass,
         }
     }

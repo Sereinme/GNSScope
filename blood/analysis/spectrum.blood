@@ -1,0 +1,97 @@
+namespace analysis
+
+// A waterfall is a set of time-stamped measurements. Each row covers at
+// most half the local gap on either side, capped by the median cadence
+// and 250 ms. One short tail must not thin every other row in the plot.
+@derive(Copy, Eq)
+pub struct Band {
+    first: u64, end: u64, origin: f64, span: f64, width: f64,
+}
+
+pub fn band(marks: [library.Mark], epoch: u64, count: u64, rate: f64) -> Band {
+    assert epoch < marks.len() && count > 0 && count <= 128 && rate > 0.0
+    let end = epoch+1
+    let first = end-std.num.min(count,end)
+    let steps: [u64; 128] = [0; 128]
+    for i in first+1..end { steps[i-first-1] = marks[i].sample-marks[i-1].sample }
+    let count_steps = epoch-first
+    let width = rate*0.001
+    if count_steps > 0 {
+        let sorted = steps[..count_steps].to_vec()
+        sorted.sort()
+        width = sorted[(count_steps-1)/2].to_f64().min(rate*0.25)
+    }
+    width = width.max(1.0)
+    let before = if count_steps > 0 { 0.5*width.min(steps[0].to_f64()) } else { 0.5*width }
+    let after = if count_steps > 0 { 0.5*width.min(steps[count_steps-1].to_f64()) } else { 0.5*width }
+    Band { first, end, origin: marks[first].sample.to_f64()-before, width,
+        span: (marks[epoch].sample-marks[first].sample).to_f64()+before+after }
+}
+
+pub fn Band.y(b: Band, sample: u64) -> f64 { 1.0-(sample.to_f64()-b.origin)/b.span }
+pub fn Band.time(b: Band, y: f64) -> f64 { b.origin+(1.0-y)*b.span }
+
+pub fn Band.cell(b: Band, marks: [library.Mark], i: u64) -> (f64,f64) {
+    let t = marks[i].sample.to_f64()
+    let left = if i == b.first { b.origin } else { t-0.5*b.width.min(t-marks[i-1].sample.to_f64()) }
+    let right = if i+1 == b.end { b.origin+b.span } else { t+0.5*b.width.min(marks[i+1].sample.to_f64()-t) }
+    (left,right)
+}
+
+pub fn Band.hit(b: Band, marks: [library.Mark], y: f64) -> Option<u64> {
+    let time = b.time(y.clamp(0.0,1.0))
+    for i in b.first..b.end {
+        let (lo,hi) = b.cell(marks,i)
+        if time >= lo && time <= hi { return .Some(i) }
+    }
+    .None
+}
+
+@derive(Eq)
+pub struct SpectrumRow { index: u64, sample: u64, bins: Vec<f64> = [] }
+
+pub struct Spectra { rows: Vec<SpectrumRow> = [], revision: u64 = 0 }
+
+pub fn Spectra.get(s: Spectra, index: u64) -> Option<u64> {
+    let i = index%128
+    if i < s.rows.len() && s.rows[i].index == index { .Some(i) } else { .None }
+}
+
+pub fn Spectra.put(mut s: Spectra, move row: SpectrumRow) {
+    let at = row.index%128
+    while s.rows.len() <= at { s.rows.push(SpectrumRow { index: std.u64.MAX, sample: 0 }) }
+    s.rows[at] = move row
+    s.revision += 1
+}
+
+pub fn Spectra.peaks(s: Spectra, b: Band, reset: u64, n: u64) -> Vec<f64> {
+    let peaks: Vec<f64> = []
+    for j in std.num.max(b.first,std.num.min(reset,b.end-1))..b.end {
+        let .Some(i) = s.get(j) else { continue }
+        let row = s.rows[i]
+        if row.bins.len() != n { continue }
+        if peaks.is_empty() { peaks = row.bins.clone() }
+        else { for k in 0..n { peaks[k] = peaks[k].max(row.bins[k]) } }
+    }
+    move peaks
+}
+
+test "spectrum history preserves gaps, missing rows, reset and circular storage" {
+    let marks: Vec<library.Mark> = []
+    for sample in [10u64,20,110,120] { marks.push(library.mark(receiver.Epoch { sample, total: 120 })) }
+    let b = band(marks,3,64,1000.0)
+    assert b.first == 0 && b.end == 4 && b.width == 10.0 && b.hit(marks,0.5).is_none()
+    for j in 0..4u64 { assert b.hit(marks,b.y(marks[j].sample)) == .Some(j) }
+    marks.push(library.mark(receiver.Epoch { sample: 121, total: 121 }))
+    let partial = band(marks,4,64,1000.0)
+    assert partial.width == 10.0 && partial.cell(marks,3) == (115.0f64,120.5f64)
+    assert partial.cell(marks,4) == (120.5f64,121.5f64)
+    let cache = Spectra {}
+    cache.put(SpectrumRow { index: 0, sample: 10, bins: [-30.0,-45.0] })
+    cache.put(SpectrumRow { index: 1, sample: 20 })
+    cache.put(SpectrumRow { index: 3, sample: 120, bins: [-80.0,-42.0] })
+    assert cache.peaks(b,0,2) == [-30.0,-42.0]
+    assert cache.peaks(b,2,2) == [-80.0,-42.0]
+    cache.put(SpectrumRow { index: 128, sample: 2000, bins: [-10.0,-2.0] })
+    assert cache.rows.len() <= 128 && cache.get(0).is_none() && cache.peaks(b,0,2) == [-80.0,-42.0]
+}

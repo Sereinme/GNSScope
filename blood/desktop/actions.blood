@@ -12,7 +12,7 @@ pub enum Msg {
     NextEvent(bool), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64), Surface(u64),
-    Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Hold, ResetPeak, Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
+    Scan(u64,bool), Matrix(u64,u64), GridAt(u64,u64), Spectrum(u64,PowerAction), Point(Hover,bool), Leave, Anchor(u64,bool), ClearAnchors(u64), SpectrumZoom(u64,i64),
 }
 
 pub fn tr(zh: bool, en: str, cn: str) -> str { if zh { cn.clone() } else { en.clone() } }
@@ -154,10 +154,22 @@ priv fn Desk.run_command(mut s: Desk) needs { std.sys.Fs } fails { receiver.Erro
     s.analysis.jump(at)?
 }
 
-pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool) needs { std.sys.Fs } fails { receiver.Error } {
+pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs { std.sys.Fs } fails { receiver.Error } {
     a.hover = .Some(h)
     if !commit || a.length() == 0 { return }
     a.location.side = h.side
+    if h.kind == .Waterfall {
+        let p = a.location.active()
+        let b = analysis.band(a.file.marks,a.location.epoch,p.history_count(),rate)
+        let .Some(index) = b.hit(a.file.marks,h.y.to_f64()) else { return }
+        let .Some(i) = a.spectra.get(index) else { return }
+        let n = a.spectra.rows[i].bins.len()
+        if n == 0 || n != a.fft_size(b) { return }
+        p.frequency_bin = p.water_bin(n,h.x)
+        a.jump(index)?
+        a.location.panes.set(h.side,p); a.hover = .None
+        return
+    }
     if h.kind == .Grid {
         let p = a.location.active()
         if h.side < a.scans.len() && a.scans[h.side].pick(p) is .Some(i) {
@@ -169,9 +181,8 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool) needs { std.sys.F
     }
     if h.kind == .Power {
         let p = a.location.active()
-        let (lo,hi) = bins(p,a.current.spectrum.len())
-        if hi <= lo { return }
-        p.frequency_bin = lo+(h.x*(hi-lo-1).to_f32()).round().to_u64()
+        if a.current.spectrum.is_empty() { return }
+        p.frequency_bin = p.water_bin(a.current.spectrum.len(),h.x)
         a.location.panes.set(h.side,p); return
     }
     let at = a.index_at(h.x)
@@ -300,7 +311,10 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Split => {
             s.panel = .Closed
             s.analysis.remember()
-            if s.analysis.location.split { s.analysis.location.panes.left = s.analysis.location.active() }
+            if s.analysis.location.split {
+                s.analysis.location.panes.left = s.analysis.location.active()
+                s.analysis.resets[0] = s.analysis.resets[side]
+            }
             s.analysis.location.split = !s.analysis.location.split; s.analysis.location.side = 0
             s.analysis.scan_cache()?
         },
@@ -358,9 +372,8 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             p.matrix = .Some(j); p.bin = .None
             s.analysis.location.panes.set(i,p)
         },
-        .Hold => { s.analysis.hold = !s.analysis.hold; s.analysis.held = s.analysis.current.spectrum.clone() },
-        .ResetPeak => s.analysis.held = s.analysis.current.spectrum.clone(),
-        .Point(h,commit) => s.analysis.point(h,commit)?, .Leave => s.analysis.hover = .None,
+        .Spectrum(i,action) => s.analysis.power_action(i,action),
+        .Point(h,commit) => { let rate = s.rate(); s.analysis.point(h,commit,rate)? }, .Leave => s.analysis.hover = .None,
         .SpectrumZoom(i,delta) => {
             let p = s.analysis.location.panes.at(i)
             p.frequency_zoom = if delta < 0 { std.num.max(1u64,p.frequency_zoom/2) } else if delta > 0 { std.num.min(256u64,p.frequency_zoom*2) } else { 1u64 }

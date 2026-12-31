@@ -8,6 +8,7 @@ priv fn turn(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         state.apply(move msg) catch { e => state.error = library.explain(e) }
     })
     if !ok { fail .Archive("Unexpected native window exit") }
+    s.offscreen_spectra()?
     sync_images(mut runner,mut s)
     if !s.error.is_empty() { fail .Archive(s.error.clone()) }
 }
@@ -41,7 +42,7 @@ priv fn measure_page(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, page: Page, 
     let timings = Vec.with_capacity<u64>(n)
     let total = 0u64
     let missed = 0u64
-    let h = if page == .Acquisition { 274i64 } else if page == .Tracking { 317i64 } else { 833i64 }
+    let h = match page { .Acquisition => 274i64, .Tracking => 317, .Signal => 512, _ => 833 }
     turn(mut r,mut s)?; turn(mut r,mut s)?
     for i in 0..n+6 {
         let start = std.sys.Clock.now()
@@ -59,7 +60,7 @@ priv fn measure_page(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, page: Page, 
         let out = "$screenshots/${library.name(page)}.png"
         if (std.sys.Fs.exists(out) ?? true) || ui.WindowHost.screenshot(handle,out) != 1 { fail .Archive("Cannot write $out") }
     }
-    let expected: Chart = match page { .Acquisition => .Grid, .Tracking => .Strength, _ => .Time }
+    let expected: Chart = match page { .Acquisition => .Grid, .Tracking => .Strength, .Signal => .Waterfall, _ => .Time }
     if s.analysis.hover is .Some(h) {
         if h.kind != expected { fail .Archive("Received ${library.name(h.kind)} on ${library.name(page)}") }
     } else { fail .Archive("No hover feedback on ${library.name(page)}") }
@@ -132,7 +133,40 @@ pub fn probe(mut s: Desk, args: [str])
     if !s.analysis.playing || s.analysis.location.epoch != 0 { fail .Archive("Playback did not rewind") }
     s.apply(.Play)?; s.apply(.Seek(end))?
     let results: Vec<Timing> = []
-    for page in [Page.Overview,.Tracking,.Acquisition] {
+    for page in [Page.Overview,.Tracking,.Acquisition,.Signal] {
+        if page == .Signal {
+            let n = s.analysis.current.spectrum.len()
+            if n < 4 { continue }
+            s.navigate(0,.Signal)?
+            runner.invalidate(.Main)
+            turn(mut runner,mut s)?
+            keypress(mut runner,mut s,119)?; keypress(mut runner,mut s,112)?
+            let p = s.analysis.location.active()
+            if !p.waterfall || !p.hold || s.waterfalls[0].handle == 0 || s.analysis.location.panes.right.waterfall {
+                fail .Archive("Waterfall or peak hold failed")
+            }
+            keypress(mut runner,mut s,ui.engine.HOST_KEY_RIGHT.to_i64())?
+            if s.analysis.location.epoch != end || s.analysis.location.active().cursor(n) != n/2+1 { fail .Archive("Spectrum arrow changed time") }
+            keypress(mut runner,mut s,114)?
+            if s.analysis.resets[0] != end { fail .Archive("Peak hold reset failed") }
+            post(handle,ui.engine.EV_MOVE,621*16,512*16)?
+            turn(mut runner,mut s)?; turn(mut runner,mut s)?
+            let .Some(water) = s.analysis.hover else { fail .Archive("Missing waterfall cursor") }
+            if water.kind != .Waterfall || s.analysis.location.epoch != end { fail .Archive("Waterfall hover changed the selection") }
+            let b = analysis.band(s.analysis.file.marks,end,p.history_count(),s.rate())
+            let target = end
+            if b.hit(s.analysis.file.marks,water.y.to_f64()) is .Some(j) && s.analysis.spectra.get(j) is .Some(i) &&
+                s.analysis.spectra.rows[i].bins.len() == n { target = j }
+            click(mut runner,mut s,621,512)?
+            if s.analysis.location.epoch != target { fail .Archive("Waterfall did not seek") }
+            if s.analysis.location.epoch < end {
+                if s.analysis.resets[0] != s.analysis.location.epoch || s.analysis.location.active().cursor(n) >= n/2 {
+                    fail .Archive("Waterfall retained future data or wrong bin")
+                }
+                s.apply(.Back)?
+                if s.analysis.location.epoch != end { fail .Archive("Waterfall seek history") }
+            }
+        }
         if page == .Acquisition {
             s.navigate(0,.Acquisition)?
             s.analysis.choose(0,0)

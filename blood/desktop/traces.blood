@@ -45,7 +45,7 @@ pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Cha
 }
 
 pub fn Analysis.preview(a: Analysis, side: u64) -> u64 {
-    if a.hover is .Some(h) && h.side == side && !(h.kind is .Grid | .Power | .Path) { return a.index_at(h.x) }
+    if a.hover is .Some(h) && h.side == side && !(h.kind is .Grid | .Power | .Waterfall | .Path) { return a.index_at(h.x) }
     a.location.epoch
 }
 

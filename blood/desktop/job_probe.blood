@@ -43,7 +43,47 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     if pref.ids != [4i64,2] || pref.base != 2 || pref.origins[0] != .Unknown || !restored.experiment.fixed.is_empty() ||
         !restored.experiment.csv.is_empty() || restored.study.is_some() { fail .Archive("Transient reference data survived restart") }
     restored.analysis.file.verify()?
+    probe_spectrum_reader(mut restored)?
     std.sys.Stdio.write_out("${std.json.encode(restored.runs)}\n") catch { _ => fail .Archive("Cannot print results") }
+}
+
+priv fn probe_spectrum_reader(mut s: Desk) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
+    let requests = std.sync.Channel.new<SpectrumRequest>(1)
+    let replies = std.sync.Channel.new<SpectrumReply>(1)
+    defer requests.release()
+    defer replies.release()
+    let end = s.analysis.last()
+    s.apply(.Seek(end))?; s.apply(.Page(0,.Signal))?; s.apply(.Spectrum(0,.Waterfall))?
+    if !s.spectrum_io(requests,replies) || !s.reading_spectra { fail .Archive("No history read requested") }
+    s.select(2)?
+    s.analysis.location = Location {}
+    s.analysis.seek(0)?
+    let start = std.sys.Clock.now()
+    let passed = false
+    scope {
+        let reader = fork { spectrum_worker(requests,replies) }
+        while std.sys.Clock.now()-start < 30_000_000_000 {
+            let _ = s.spectrum_io(requests,replies)
+            if !s.reading_spectra {
+                if s.selected == 2 {
+                    if s.analysis.spectra.revision != 0 { break }
+                    s.select(4) catch { _ => break }
+                } else {
+                    let a = s.analysis
+                    passed = a.spectrum_error.is_empty() && a.spectra.revision == 64 && a.location.epoch == end
+                    for i in end-63..end+1 {
+                        let .Some(j) = a.spectra.get(i) else { passed = false; break }
+                        let e = a.file.load(i) catch { _ => { passed = false; break } }
+                        if a.spectra.rows[j].bins != e.spectrum || a.spectra.rows[j].sample != e.sample { passed = false; break }
+                    }
+                    break
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        requests.close(); replies.close(); reader.join_ok()
+    }
+    if !passed { fail .Archive("Background spectrum window differs from replay or crossed runs") }
 }
 
 priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std.sync.Channel<library.Update>,

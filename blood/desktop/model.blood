@@ -7,7 +7,7 @@ pub const PAGES: [Page; 8] = [.Overview,.Signal,.Acquisition,.Tracking,.Navigati
 pub const SIGNALS: [radio.Family; 5] = [.L1Ca,.L1C,.L2C,.L5,.B1I]
 
 @derive(Copy, Eq, std.Json)
-pub enum Chart { Time, Power, Grid, Strength, Frequency, Range, Phase, Error, Path, Position, Velocity, Clock, Residual, Lock, Code, Sigma, Rms, Pdop }
+pub enum Chart { Time, Power, Grid, Strength, Frequency, Range, Phase, Error, Path, Position, Velocity, Clock, Residual, Lock, Code, Sigma, Rms, Pdop, Waterfall }
 
 @derive(Copy, Eq, std.Json)
 pub struct Pane {
@@ -16,6 +16,7 @@ pub struct Pane {
     scan: u64 = 0, frequency_zoom: u64 = 1, frequency_bin: u64 = 512,
     matrix: Option<u64> = .None, bin: Option<u64> = .None,
     a: Option<u64> = .None, b: Option<u64> = .None,
+    waterfall: bool = false, hold: bool = false, history: u64 = 0, contrast: u64 = 0,
 }
 
 @derive(Copy, Eq, std.Json)
@@ -87,7 +88,8 @@ pub struct Analysis {
     playing: bool = false, follow: bool = false, speed: u64 = 1,
     played_ns: u64 = 0, play_sample: u64 = 0,
     scans: Vec<ScanCache> = [],
-    held: Vec<f64> = [], hold: bool = false,
+    spectra: analysis.Spectra = analysis.Spectra {}, resets: [u64; 2] = [0; 2],
+    spectrum_error: str = "",
     event_kind: Option<receiver.Kind> = .None,
 }
 
@@ -140,10 +142,8 @@ pub fn Analysis.seek(mut a: Analysis, index: u64) needs { std.sys.Fs } fails { r
     let at = std.num.min(index,a.last())
     if a.current.total == 0 || a.current.sample != a.file.marks[at].sample {
         let e = a.file.load(at)?
-        if a.hold {
-            if a.held.len() != e.spectrum.len() { a.held = e.spectrum.clone() }
-            else { for i in 0..a.held.len() { a.held[i] = a.held[i].max(e.spectrum[i]) } }
-        }
+        for i in 0..2u64 { a.resets[i] = std.num.min(a.resets[i],at) }
+        a.spectrum_error = ""
         a.current = move e
     }
     a.location.epoch = at
@@ -184,6 +184,7 @@ pub struct Desk {
     experiment: Experiment = Experiment {}, study: Option<analysis.Preview> = .None, studying: bool = false,
     catalog: Catalog = Catalog {}, pending: Option<library.Run> = .None, browsing: bool = false,
     heatmaps: [Texture; 2] = [Texture {}; 2],
+    waterfalls: [WaterImage; 2] = [WaterImage {}; 2], reading_spectra: bool = false,
 }
 
 pub fn Desk.index(s: Desk, id: i64) -> Option<u64> {
