@@ -69,6 +69,48 @@ priv fn measure_page(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, page: Page, 
         p95_ms: timings[(n*95-1)/100].to_f64()*1e-6, missed }
 }
 
+// Exercise nested table routing with both panes actually visible. The chart
+// has a shorter placeholder when no residual was published (e.g. strict L5).
+priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    let handle = runner.window_handle(.Main)
+    let sv = s.analysis.current.rows[0].prn
+    s.focus = true
+    let pane = Pane { page: .Observations, prn: sv }
+    s.analysis.location = Location { epoch: before.epoch, split: true, panes: Panes { left: pane, right: pane } }
+    runner.invalidate(.Main)
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    let measured = false
+    for mark in s.analysis.file.marks {
+        if mark.traces is .Some(rows) { for t in rows { if measure(t,.Residual).is_some() { measured = true; break } } }
+        if measured { break }
+    }
+    let extra = (s.analysis.current.rows.len()-1)/12
+    let y = (if measured { 513i64 } else { 446i64 })+extra.to_i64()*26
+    click(mut runner,mut s,826,y)?
+    let sorted = s.analysis.location.panes.right.table ?? SatelliteTable {}
+    if sorted.key != .Strength || !sorted.descending { fail .Archive("Table header did not sort by C/N₀") }
+    click(mut runner,mut s,826,y)?
+    if (s.analysis.location.panes.right.table ?? SatelliteTable {}).descending { fail .Archive("Sort order did not reverse") }
+    post(handle,ui.engine.EV_MOVE,888*16,(y+30)*16)?
+    post(handle,ui.engine.EV_SCROLL,-16000,0)?
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+    let l = s.analysis.location
+    let scrolled = l.panes.right.table ?? SatelliteTable {}
+    if scrolled.offset <= 0.0 || l.side != 0 || l.panes.right.prn != sv || l.panes.left != pane || l.epoch != before.epoch {
+        fail .Archive("Horizontal wheel missed the table or changed replay state")
+    }
+    click(mut runner,mut s,1375,y-28)?
+    let back = s.analysis.location.panes.right.table ?? SatelliteTable {}
+    if back.offset >= scrolled.offset { fail .Archive("Table column control did not pan back") }
+    click(mut runner,mut s,1409,y-28)?
+    if s.analysis.location != l { fail .Archive("Table column control did not restore the viewport") }
+    s.focus = false; s.analysis.location = before
+    runner.invalidate(.Main)
+    turn(mut runner,mut s)?; turn(mut runner,mut s)?
+}
+
 pub fn probe(mut s: Desk, args: [str])
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Stdio, ui.desktop.Host } fails { receiver.Error } {
     let id = std.num.parse_i64(args[2]) ?? 0
@@ -84,6 +126,7 @@ pub fn probe(mut s: Desk, args: [str])
     defer runner.close()
     runner.set_idle_wait_ms(0)
     for _ in 0..3u64 { turn(mut runner,mut s)? }
+    probe_tables(mut runner,mut s)?
     for i in 0..8u64 {
         click(mut runner,mut s,298+116*i.to_i64(),71)?
         if s.analysis.location.active().page != PAGES[i] { fail .Archive("Page hit testing failed at tab ${i+1}") }

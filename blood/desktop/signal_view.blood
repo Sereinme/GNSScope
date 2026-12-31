@@ -232,7 +232,7 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
             if r.pilot is .Some(pilot) { loop_detail(mut v,k,pilot,w,imported) }
         }
     }
-    v.col("channels",ui.Box {}) { mut v => satellites(mut v,k,e,run,p,side,w) }
+    satellites(mut v,k,a,run.config.family,side,w)
 }
 
 pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
@@ -244,7 +244,7 @@ pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run,
     legend(mut v,k,e,p,run.config.family,side,w)
     traces(mut v,k,a,run,side,metric,w,173.0)
     anchors(mut v,k,a,side,s.rate(),metric)
-    v.col("observations",ui.Box {}) { mut v => satellites(mut v,k,e,run,p,side,w) }
+    satellites(mut v,k,a,run.config.family,side,w)
     let prn = focused(e,p)
     if e.row(prn) is .Some(j) {
         let r = e.rows[j]

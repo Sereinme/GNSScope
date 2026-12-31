@@ -107,6 +107,7 @@ pub fn probe_jobs(path: str, config: receiver.Config)
     if move failure is .Some(e) { fail move e }
     let restored = Desk.new(store,false)?
     if restored.selected != 4 || restored.analysis.location != s.analysis.location || restored.prefs != s.prefs ||
+        restored.analysis.levels != s.analysis.levels || restored.analysis.levels.epochs != restored.analysis.length() ||
         restored.analysis.current != s.analysis.current || restored.editing || !restored.drafts.is_empty() || restored.draft.modified {
         fail .Archive("Checkpoint or preferences changed on restart")
     }
@@ -258,7 +259,7 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
         let .Ok(change) = notices.recv_timeout(30_000_000_000) else { fail .Archive("Receiver did not publish") }
         s.notice(move change)?
         if s.analysis.length() == 0 || s.active != 4 { continue }
-        if s.analysis.length() != s.runs[0].summary.epochs || s.analysis.current.sample != s.analysis.file.marks[s.analysis.last()].sample {
+        if s.analysis.levels.epochs != s.analysis.length() || s.analysis.length() != s.runs[0].summary.epochs || s.analysis.current.sample != s.analysis.file.marks[s.analysis.last()].sample {
             fail .Archive("Live marks are not synchronized")
         }
         let count = s.analysis.length()
@@ -269,6 +270,8 @@ priv fn exercise(mut s: Desk, queue: std.sync.Channel<library.Run>, notices: std
     if !streamed || s.runs[0].phase != .Complete || s.runs[0].summary.epochs != s.analysis.length() { fail .Archive("Missing live replay") }
     let snapshot = s.runs[0].clone()
     s.apply(.Seek(1))?; s.apply(.Pin)?; s.apply(.Step(1))?; s.apply(.Split)?; s.apply(.Page(1,.Navigation))?
+    s.apply(.SortSatellites(1,.Strength))?; s.apply(.ScrollSatellites(1,54.0,2))?
+    if s.analysis.location.panes.left.table.is_some() { fail .Archive("Satellite table changed the opposite pane") }
     s.apply(.Note("测量 · #4"))?; s.apply(.Annotate)?; s.apply(.Theme)?; s.apply(.Language)?
     let checkpoint = s.analysis.location
     let path = "${s.store.path}.csv"

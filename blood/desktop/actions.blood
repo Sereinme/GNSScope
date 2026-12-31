@@ -8,6 +8,7 @@ pub enum Msg {
     Record(i64), Favorite(i64), Hide(i64), Entry(str), Note(str), Group(str), SaveInfo, Annotate, RemoveNote(u64),
     SavePreset, LoadPreset(u64), PresetFile(PresetAction), SaveLayout, LoadLayout(u64), Export(library.Table), Reveal,
     Page(u64,Page), Satellite(u64,u64), Side(u64), Split, Back, Forward, Seek(u64), Step(i64),
+    SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Events, EventFilter(Option<receiver.Kind>),
     NextEvent(bool), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
     Figure(FigureEdit), WriteFigure,
@@ -67,6 +68,7 @@ pub fn Desk.navigate(mut s: Desk, side: u64, page: Page) needs { std.sys.Fs } fa
     s.analysis.remember()
     let p = s.analysis.location.panes.at(side)
     if (page == .Signal) != (p.page == .Signal) { p.a = .None; p.b = .None }
+    if page != p.page { p.reset_columns(page) }
     p.page = page
     s.analysis.location.side = side; s.analysis.location.log = false
     s.analysis.location.panes.set(side,p)
@@ -325,6 +327,20 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         },
         .Page(i,page) => s.navigate(i,page)?,
         .Satellite(i,prn) => s.analysis.choose(i,prn),
+        .SortSatellites(i,column) => {
+            let p = s.analysis.location.panes.at(i)
+            let table = p.table ?? SatelliteTable {}
+            table.sort(column)
+            p.table = .Some(table)
+            s.analysis.location.panes.set(i,p)
+        },
+        .ScrollSatellites(i,dx,limit) => {
+            let p = s.analysis.location.panes.at(i)
+            let table = p.table ?? SatelliteTable {}
+            table.shift(dx,limit)
+            p.table = .Some(table)
+            s.analysis.location.panes.set(i,p)
+        },
         .Side(i) => { s.analysis.location.side = i; s.analysis.scan_cache()? },
         .Split => {
             s.panel = .Closed

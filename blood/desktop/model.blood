@@ -17,6 +17,7 @@ pub struct Pane {
     matrix: Option<u64> = .None, bin: Option<u64> = .None,
     a: Option<u64> = .None, b: Option<u64> = .None,
     waterfall: bool = false, hold: bool = false, history: u64 = 0, contrast: u64 = 0,
+    @std.Json(omit_empty) table: Option<SatelliteTable> = .None,
 }
 
 @derive(Copy, Eq, std.Json)
@@ -91,6 +92,7 @@ pub struct Analysis {
     spectra: analysis.Spectra = analysis.Spectra {}, resets: [u64; 2] = [0; 2],
     spectrum_error: str = "",
     event_kind: Option<receiver.Kind> = .None,
+    levels: LevelHistory = LevelHistory {},
 }
 
 pub fn Analysis.length(a: Analysis) -> u64 { a.file.marks.len() }
@@ -251,6 +253,7 @@ pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.E
     next.file = library.Replay { id, folder: s.store.folder(id), phase: r.phase }
     if r.phase == .Complete || r.summary.epochs > 0 || (r.phase == .Interrupted && r.summary.history.is_none() && (std.sys.Fs.exists("${next.file.folder}/index") ?? false)) {
         next.file = s.store.replay(r)?
+        next.levels.extend(next.file.marks)
         next.location = s.prefs.restore(id,next.last())
         next.seek(next.location.epoch)?
     }

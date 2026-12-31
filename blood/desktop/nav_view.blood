@@ -136,7 +136,7 @@ pub fn navigation_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
         if nav.rinex_week_source is .Some(src) { pair(mut v,k,k.t("Week source","周号来源"),src) }
     }
     legend(mut v,k,e,p,f,side,w)
-    v.col("navigation",ui.Box {}) { mut v => satellites(mut v,k,e,run,p,side,w) }
+    satellites(mut v,k,a,f,side,w)
     let .Some(j) = e.row(prn) else { return }
     let r = e.rows[j]
     line(mut v,k,"message-rule")

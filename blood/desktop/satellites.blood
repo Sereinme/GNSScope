@@ -1,0 +1,300 @@
+namespace gnsscope
+
+// Derive statistics from the same readings as the strength chart. Count a
+// satellite at most once in each publication, including a short final one.
+@derive(Copy, Eq)
+pub struct LevelStats { n: u64 = 0, sum: f64 = 0.0, peak: f64 = 0.0, last: u64 = 0 }
+@derive(Eq)
+pub struct LevelHistory { epochs: u64 = 0, by_prn: [LevelStats; 64] = [LevelStats {}; 64] }
+
+priv fn LevelHistory.add(mut h: LevelHistory, prn: u64, value: f64) {
+    if prn == 0 || prn >= 64 || !value.is_finite() { return }
+    let s = h.by_prn[prn]
+    if s.last == h.epochs { return }
+    s.peak = if s.n == 0 { value } else { s.peak.max(value) }
+    s.n += 1; s.sum += value; s.last = h.epochs
+    h.by_prn[prn] = s
+}
+
+pub fn LevelHistory.extend(mut h: LevelHistory, marks: [library.Mark]) {
+    for m in marks {
+        h.epochs += 1
+        if m.traces is .Some(rows) {
+            for t in rows { if measure(t,.Strength) is .Some(x) { h.add(t.prn,x) } }
+        } else {
+            for j in 0..m.levels.len()/2 { h.add(m.levels[2*j].to_u64(),m.levels[2*j+1].to_f64()/4.0) }
+        }
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum SatColumn { Prn, State, Strength, Doppler, Frames, Range, Sigma, Residual, Status, Used,
+    Azimuth, Elevation, Mean, Peak, Seen, Message, Week, Health }
+
+@derive(Copy, Eq, std.Json)
+pub struct SatelliteTable { key: SatColumn = .Prn, descending: bool = false, offset: f32 = 0.0 }
+
+priv fn columns(page: Page) -> Vec<SatColumn> {
+    match page {
+        .Navigation | .Position => [.State,.Strength,.Doppler,.Message,.Week,.Health,.Status,.Used],
+        .Observations => [.Strength,.Doppler,.Range,.Sigma,.Residual,.Azimuth,.Elevation,.Used,.Mean,.Peak,.Seen,.Status,.State],
+        .Tracking => [.State,.Strength,.Doppler,.Frames,.Range,.Residual,.Status,.Used,.Azimuth,.Elevation],
+        _ => [.State,.Strength,.Doppler,.Range,.Azimuth,.Elevation,.Used,.Frames,.Residual,.Status],
+    }
+}
+
+pub fn Pane.reset_columns(mut p: Pane, page: Page) {
+    if p.table is .Some(saved) {
+        let t = saved
+        t.offset = 0.0
+        if t.key != .Prn && !columns(page).contains(t.key) { p.table = .None }
+        else { p.table = .Some(t) }
+    }
+}
+
+pub fn SatelliteTable.sort(mut t: SatelliteTable, column: SatColumn) {
+    t.descending = if t.key == column { !t.descending }
+        else { column is .Strength | .Elevation | .Used | .Mean | .Peak | .Seen | .Frames | .Health }
+    t.key = column
+}
+
+// Snap to whole columns so a clipped leading digit can never change a value.
+// Retain small trackpad movements until they add up to a step.
+priv const STEP: f32 = 54.0
+pub fn SatelliteTable.shift(mut t: SatelliteTable, dx: f32, limit: u64) {
+    let end = limit.to_f32()*STEP
+    t.offset = (t.offset.clamp(0.0,end)+dx).clamp(0.0,end)
+}
+
+priv fn SatColumn.title(c: SatColumn, k: Ink) -> str {
+    match c {
+        .Prn => "SV", .State => k.t("State","状态"), .Strength => "C/N₀", .Doppler => k.t("Doppler · Hz","多普勒 · Hz"),
+        .Frames => k.t("Frames","帧数"), .Range => k.t("Pseudorange · m","伪距 · m"), .Sigma => "σρ · m",
+        .Residual => k.t("Residual · m","残差 · m"), .Status => k.t("Range status","测距状态"), .Used => k.t("Used","入解"),
+        .Azimuth => k.t("Az · °","方位 · °"), .Elevation => k.t("El · °","高度 · °"),
+        .Mean => k.t("Mean","均值"), .Peak => k.t("Peak","峰值"), .Seen => k.t("Seen %","可见 %"),
+        .Message => k.t("Message","电文"), .Week => k.t("Week","周号"), .Health => k.t("Health","健康"),
+    }
+}
+
+priv fn SatColumn.width(c: SatColumn, zh: bool) -> f32 {
+    match c {
+        .Prn => 48.0, .State => if zh { 62.0 } else { 88.0 }, .Strength => 62.0, .Doppler => 91.0,
+        .Frames => 62.0, .Range => 118.0, .Sigma => 65.0, .Residual => 91.0,
+        .Status => if zh { 109.0 } else { 144.0 }, .Used => 54.0, .Azimuth | .Elevation => 60.0,
+        .Mean | .Peak => 58.0, .Seen => 66.0, .Message => 75.0, .Week => 62.0, .Health => 80.0,
+    }
+}
+
+priv fn SatColumn.number(c: SatColumn, r: receiver.Row, h: LevelHistory) -> Option<f64> {
+    match c {
+        .Prn => .Some(r.prn.to_f64()),
+        .Strength => if r.reading() is .Some(v) && v.fields().cn0 { .Some(v.cn0) } else { .None },
+        .Doppler => r.doppler, .Range => r.range, .Sigma => r.sigma, .Residual => r.residual,
+        .Frames => .Some(r.frames.to_f64()), .Used => .Some(if r.used { 1.0 } else { 0.0 }),
+        .Azimuth => if r.az is .Some(x) { .Some(x.rem_euclid(radio.TAU)/navigation.DEG) } else { .None },
+        .Elevation => if r.el is .Some(x) { .Some(x/navigation.DEG) } else { .None },
+        .Mean | .Peak | .Seen => {
+            if r.prn >= 64 { return .None }
+            let s = h.by_prn[r.prn]
+            if s.n == 0 { return .None }
+            if c == .Seen { .Some(100.0*s.n.to_f64()/h.epochs.to_f64()) }
+            else if c == .Mean { .Some(s.sum/s.n.to_f64()) } else { .Some(s.peak) }
+        },
+        .Message => if r.message is .Some(m) { .Some(m.id.to_f64()) } else { .None },
+        .Week => if r.week is .Some(x) { .Some(x.to_f64()) } else { .None },
+        .Health => if r.health is .Some(good) { .Some(if good { 1.0 } else { 0.0 }) } else { .None },
+        .State | .Status => .None,
+    }
+}
+
+priv fn SatColumn.value(c: SatColumn, k: Ink, f: radio.Family, r: receiver.Row, h: LevelHistory) -> str {
+    match c {
+        .Prn => f.sv(r.prn), .State => state_name(k,r.state()), .Status => reason(k,r.status),
+        .Used => if r.used { "●" } else { "—" }, .Health => health(k,r.health),
+        .Message | .Frames | .Week => opt(c.number(r,h),0),
+        .Range | .Sigma => opt(c.number(r,h),2), .Residual => opt(c.number(r,h),3),
+        _ => opt(c.number(r,h),1),
+    }
+}
+
+priv fn SatColumn.ink(c: SatColumn, k: Ink, r: receiver.Row) -> ui.Color {
+    match c {
+        .Prn => k.series(r.prn), .Used => if r.used { k.ok } else { k.faint },
+        .State => if r.state() == .Locked { k.ok } else if r.state() is .Weak | .Trial { k.amber } else { k.faint },
+        .Status => if r.range.is_some() { k.accent } else { k.faint },
+        .Mean | .Peak | .Seen => k.sky, .Health | .Frames | .Message | .Residual | .Sigma => k.muted,
+        _ => k.text,
+    }
+}
+
+priv struct SatOrder { index: u64, prn: u64, number: f64, text: str = "" }
+
+priv fn SatOrder.before(x: SatOrder, y: SatOrder, desc: bool) -> bool {
+    if x.text != y.text { return if desc { y.text < x.text } else { x.text < y.text } }
+    if x.number.is_finite() != y.number.is_finite() { return x.number.is_finite() }
+    if x.number.is_finite() && x.number != y.number { return if desc { x.number > y.number } else { x.number < y.number } }
+    x.prn < y.prn
+}
+
+priv fn SatelliteTable.order(t: SatelliteTable, k: Ink, rows: [receiver.Row], h: LevelHistory) -> Vec<SatOrder> {
+    // At most 63 entries. Move indices, never the archived channel records.
+    let order = Vec.with_capacity<SatOrder>(rows.len())
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let item = SatOrder { index: i, prn: r.prn, number: t.key.number(r,h) ?? std.f64.NAN }
+        if t.key == .State { item.text = state_name(k,r.state()) }
+        if t.key == .Status { item.text = reason(k,r.status) }
+        let j = order.len()
+        while j > 0 && item.before(order[j-1],t.descending) { j -= 1 }
+        order.insert(j,move item) catch { _ => assert false }
+    }
+    move order
+}
+
+priv struct VisibleColumns { keys: Vec<SatColumn> = [.Prn], first: u64 = 0, limit: u64 = 0, extra: f32 = 0.0 }
+
+priv fn SatelliteTable.visible(t: SatelliteTable, all: [SatColumn], zh: bool, width: f32) -> VisibleColumns {
+    let layout = VisibleColumns {}
+    let room = width-14.0-SatColumn.Prn.width(zh)
+    let end = all.len()
+    let taken = 0.0f32
+    while end > 0 && taken+all[end-1].width(zh) <= room { end -= 1; taken += all[end].width(zh) }
+    layout.limit = std.num.min(end,all.len()-1)
+    layout.first = std.num.min(layout.limit,(t.offset/STEP).round().max(0.0).to_u64())
+    for j in layout.first..all.len() {
+        let w = all[j].width(zh)
+        if w > room && j > layout.first { break }
+        layout.keys.push(all[j]); room -= w
+    }
+    layout.extra = room.max(0.0)/(layout.keys.len()-1).to_f32()
+    move layout
+}
+
+pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, w: f32) {
+    let p = a.location.panes.at(side)
+    let t = p.table ?? SatelliteTable {}
+    let all = columns(p.page)
+    let layout = t.visible(all,k.zh,w)
+    let limit = layout.limit
+    let row = ui.Box { h: fixed(30.0), pad: ui.Insets.xy(7.0,0.0), align: .Center }
+    v.col("satellites",ui.Box { w: fixed(w) }) { mut v =>
+        if limit > 0 || p.page == .Observations {
+            v.row("navigation",ui.Box { h: fixed(27.0), gap: 5.0, align: .Center }) { mut v =>
+                let caption = if p.page == .Observations { k.t("Run C/N₀ · dB-Hz","全程载噪比 · dB-Hz") } else { "C/N₀ · dB-Hz" }
+                cell(mut v,"unit",caption,.Fill,k.faint,11.5)
+                if limit > 0 {
+                    let first = layout.first+1
+                    let last = layout.first+layout.keys.len()-1
+                    label(mut v,"$first–$last / ${all.len()}",k.muted,11.0)
+                    button(mut v,k,"previous","‹",.ScrollSatellites(side,-STEP,limit),.Normal,fixed(29.0),23.0,14.0)
+                    v.describe_label(k.t("Previous column","上一列"))
+                    button(mut v,k,"next","›",.ScrollSatellites(side,STEP,limit),.Normal,fixed(29.0),23.0,14.0)
+                    v.describe_label(k.t("Next column","下一列"))
+                }
+            }
+        }
+        v.row("labels",row) { mut v =>
+            for c in layout.keys {
+                let active = c == t.key
+                let arrow = if !active { "" } else if t.descending { " ↓" } else { " ↑" }
+                let title = c.title(k)
+                let width = if c == .Prn { c.width(k.zh) } else { c.width(k.zh)+layout.extra }
+                let style = v.style(ui.Style { bg: .Some(if active { k.active } else { ui.Color.clear() }), hover_bg: .Some(k.hover), radius: 4.0, clip_children: true,
+                    font: font(11.0,ui.FACE_MEDIUM), color: .Some(if active { k.accent } else { k.muted }),
+                    pad: ui.Insets.xy(4.0,5.0), text_align: .Some(if c == .Prn { .Left } else { .Right }) })
+                v.button_box(library.name(c),"$title$arrow",fixed(width),fixed(25.0),style,.SortSatellites(side,c))
+                v.describe_label(k.t("Sort by $title$arrow","按${title}排序$arrow"))
+            }
+        }
+        line(mut v,k,"separator")
+        let order = t.order(k,a.current.rows,a.levels)
+        for j in 0..order.len() {
+            let r = a.current.rows[order[j].index]
+            let on = p.prn == r.prn
+            let bg = if on { k.active } else if j%2 == 0 { k.panel.with_alpha(0.48) } else { ui.Color.clear() }
+            let style = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(k.hover), radius: 4.0 })
+            v.row_ix(r.prn,ui.Box { style, gap: 4.0, ..row }) { mut v =>
+                for c in layout.keys {
+                    let width = if c == .Prn { c.width(k.zh) } else { c.width(k.zh)+layout.extra }
+                    let value = c.value(k,f,r,a.levels)
+                    cell(mut v,library.name(c),value,fixed(width-4.0),c.ink(k,r),12.0,
+                        if c == .Prn { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },if c == .Prn { .Left } else { .Right })
+                }
+            }
+            v.on_click(.Satellite(side,if on { 0 } else { r.prn }))
+            v.describe_click_label("${f.sv(r.prn)} ${state_name(k,r.state())} ${reason(k,r.status)}")
+        }
+    }
+    if limit > 0 {
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
+            if e.kind is .Wheel { dx, dy, .. } {
+                let delta = if e.mods.shift && dx == 0.0 { dy } else { dx }
+                if delta != 0.0 && (e.mods.shift || dx.abs() >= dy.abs()) { return .Send(.ScrollSatellites(side,delta,limit)) }
+            }
+            .Pass
+        }
+    }
+}
+
+test "run strength counts valid chart samples once across weak locks, absent fields and short tails" {
+    let trace = library.Trace { prn: 28, part: .Q5, segment: 2, weak: true, cn0: 33.25, hz: 0.0, dll: 0.0,
+        pll: 0.0, code: 0.0, lock: 0.5, range: .None, residual: .None, sigma: .None }
+    let marks: Vec<library.Mark> = []
+    for sample in [100u64,200,300,400,401] { marks.push(library.mark(receiver.Epoch { sample, total: 401 })) }
+    marks[0].traces = .Some([trace,trace,library.Trace { prn: 0, ..trace },library.Trace { prn: 64, ..trace }])
+    marks[1].traces = .Some([library.Trace { reported: .Some(receiver.Reported { cn0: false }), ..trace }])
+    marks[2].traces = .Some([library.Trace { cn0: std.f64.NAN, ..trace }])
+    marks[3].traces = .None; marks[3].levels = [28,160]
+    marks[4].traces = .Some([library.Trace { cn0: 46.75, weak: false, ..trace }])
+    let all = LevelHistory {}; all.extend(marks)
+    let live = LevelHistory {}; live.extend(marks[0..2]); live.extend(marks[2..])
+    assert live == all && all.epochs == 5 && all.by_prn[0].n == 0
+    let r = receiver.Row { prn: 28, data: receiver.Component { key: radio.Key { part: .I5, prn: 28 } } }
+    assert SatColumn.Mean.number(r,all) == .Some(40.0) && SatColumn.Peak.number(r,all) == .Some(46.75)
+    assert SatColumn.Seen.number(r,all) == .Some(60.0) && SatColumn.Seen.number(r,LevelHistory {}).is_none()
+}
+
+test "satellite order keeps missing data last and PRN breaks ties in either direction" {
+    let rows: Vec<receiver.Row> = []
+    for prn in [12u64,11,8,7,3] {
+        let el: Option<f64> = if prn == 11 { .None } else if prn == 7 { .Some(std.f64.NAN) }
+            else if prn == 8 { .Some(0.8) } else { .Some(0.2) }
+        rows.push(receiver.Row { prn, el, data: receiver.Component { key: radio.Key { prn, part: .Ca } } })
+    }
+    let t = SatelliteTable {}
+    let k = colors(Preferences {})
+    t.sort(.Elevation)
+    assert t.descending
+    for expected in [[8u64,3,12,7,11],[3,12,8,7,11]] {
+        let sorted = t.order(k,rows,LevelHistory {})
+        for j in 0..5u64 { assert sorted[j].prn == expected[j] && rows[sorted[j].index].prn == expected[j] }
+        t.sort(.Elevation)
+    }
+    assert rows[0].prn == 12 && rows[4].prn == 3
+    t.sort(.Range); assert !t.descending
+    let other = t.order(k,rows,LevelHistory {})
+    assert other[0].prn == 3 && other[4].prn == 12
+}
+
+test "every satellite column is reachable with intact values and a frozen identifier" {
+    for page in [Page.Overview,.Tracking,.Observations,.Navigation,.Position] {
+        let all = columns(page)
+        for zh in [true,false] {
+            for w in [468.0f32,508.0,630.0,914.0,1042.0,1900.0] {
+                let t = SatelliteTable {}
+                let reach = t.visible(all,zh,w).limit
+                for i in 0..=reach {
+                    let layout = t.visible(all,zh,w)
+                    assert layout.first == i && layout.keys[0] == .Prn && layout.keys[1] == all[i]
+                    let width = 14.0f32+SatColumn.Prn.width(zh)
+                    for j in 1..layout.keys.len() { width += layout.keys[j].width(zh)+layout.extra }
+                    assert (width-w).abs() < 0.01
+                    if i == reach { assert layout.keys[layout.keys.len()-1] == all[all.len()-1] }
+                    t.shift(STEP,reach)
+                }
+                t.shift(-5000.0,reach); assert t.offset == 0.0
+            }
+        }
+    }
+}
