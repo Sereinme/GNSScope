@@ -110,7 +110,18 @@ pub fn Channel.advance(mut ch: Channel, c: Config, buf: [radio.IQ], base: u64, d
             }
             ch.state = t.state
         }
-        if ch.key.part == .Ca && t.count > c.sync_start_ms { ch.lnav.feed(mut ch.broadcast,ch.key.prn,t.count,soft) }
+        if ch.key.part == .Ca && t.count > c.sync_start_ms && t.reading is .Some(v) {
+            ch.lnav.feed(mut ch.broadcast,ch.key.prn,t.count,soft,v.origin)
+            for bit in ch.lnav.pending {
+                ch.symbol_count += 1
+                ch.symbols.push(Symbol { key: ch.key, segment: ch.segment, origin: bit.origin, index: bit.end, soft: bit.soft })
+            }
+            ch.lnav.pending.clear()
+            if ch.broadcast.frames > previous && ch.broadcast.last is .Some(m) {
+                ch.frame_origin = .Some(ch.lnav.origin)
+                ch.frames.push(Frame { key: ch.key, segment: ch.segment, origin: ch.lnav.origin, end: sample, message: m, bits: bit_string(ch.lnav.raw) })
+            }
+        }
         if ch.key.part == .Cm && !c.preview && t.reading is .Some(v) { ch.symbol(c,v.origin,sample,t.count,soft) }
         if c.family == .B1I && (t.state == .Locked || t.state == .Weak) && t.reading is .Some(v) && ch.b1.take() is .Some(d) {
             d.feed(mut ch.broadcast,ch.key,t.count,v.origin,v.secondary,if t.state == .Weak { 0.0 } else { soft })

@@ -315,6 +315,10 @@ def verify(name, case, epochs):
                   symbols=sum(e['symbols'] for e in epochs), events=dict(Counter(m['kind'] for e in epochs for m in e['events'])))
     if name == 'cttc':
         require(len(epochs) == 1000 and len(fixes) == 750 and first == 25.1, 'CTTC fix coverage')
+        require(len(frames) == sum(r['frames'] for r in epochs[-1]['rows']) > 0, 'archived LNAV frames')
+        for f in frames:
+            require(len(f['bits']) == 300 and f['bits'][:8] in ('10001011', '01110100'), 'LNAV preamble')
+            require(abs((f['end']-f['origin'])/case.rate-6) < 0.0001, 'LNAV measured edges')
         require(all(e['gps']['week'] == 1734 for e in fixes), 'wrong LNAV week')
     elif name == 's4':
         require((len(epochs), len(fixes), ranges, first) == (549, 334, 2672, 43.2), 'S4 coverage')

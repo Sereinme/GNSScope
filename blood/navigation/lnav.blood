@@ -26,10 +26,15 @@ pub fn lnav_words(symbols: [u8]) -> Option<Bits> {
     .Some(move bits)
 }
 
+@derive(Copy)
+pub struct NavBit { origin: f64, end: u64, soft: f64 }
+
 pub struct Lnav {
     priv sum: f64 = 0.0, priv phase: Option<u64> = .None, priv start: u64 = 0,
     priv warmup: Vec<f64> = [], priv symbols: Vec<u8> = [],
     priv one: Option<Bits> = .None, priv two: Option<Bits> = .None, priv three: Option<Bits> = .None,
+    priv origins: Vec<f64> = [], priv first: u64 = 0,
+    raw: Vec<u8> = [], origin: f64 = 0.0, pending: Vec<NavBit> = [],
 }
 
 pub fn Lnav.new() -> Lnav { Lnav {} }
@@ -56,7 +61,7 @@ priv fn lnav_orbit(one: Bits, two: Bits, three: Bits, prn: u64) -> Option<Orbit>
 
 priv fn Lnav.page(mut d: Lnav, mut b: Broadcast, prn: u64, index: u64, move bits: Bits) {
     let id = bits.u(50,3)
-    let m = Message { id, anchor: Anchor { index, tow: bits.u(31,17).to_f64()*6.0 } }
+    let m = Message { id, anchor: Anchor { index, tow: bits.u(31,17).to_f64()*6.0 }, inverted: d.raw[0] == 0 }
     if id >= 4 { m.page = bits.u(63,6) }
     if id == 1 { m.week = .Some(bits.u(61,10).to_i64()); m.healthy = .Some(bits.u(77,6) == 0) }
     b.accept(m,0.001)
@@ -80,6 +85,8 @@ priv fn Lnav.push(mut d: Lnav, mut b: Broadcast, prn: u64, end: u64, soft: f64) 
     d.sum += soft
     if end%20 != (d.phase ?? 0) { return }
     if end-d.start < 20 { d.sum = 0.0; return }
+    let start = d.origins[(end-19-d.first)%6000]
+    d.pending.push(NavBit { origin: start, end, soft: d.sum })
     d.symbols.push(if d.sum > 0.0 { 1 } else { 0 })
     d.sum = 0.0
     if d.symbols.len() < 300 { return }
@@ -87,6 +94,8 @@ priv fn Lnav.push(mut d: Lnav, mut b: Broadcast, prn: u64, end: u64, soft: f64) 
     let pattern = 0u64
     for j in pos..pos+8 { pattern = (pattern<<1)|d.symbols[j].to_u64() }
     if (pattern == 0x8b || pattern == 0x74) && lnav_words(d.symbols[pos..]) is .Some(bits) {
+        d.origin = d.origins[(end-5999-d.first)%6000]
+        d.raw = d.symbols[pos..].to_vec()
         d.page(mut b,prn,end,move bits)
         d.symbols.clear()
     } else if pos >= 300 { d.symbols = d.symbols[pos+1..].to_vec() }
@@ -94,7 +103,11 @@ priv fn Lnav.push(mut d: Lnav, mut b: Broadcast, prn: u64, end: u64, soft: f64) 
 
 // The integration follows a measured code period, not a fixed millisecond
 // of file time. A 20-period transition still contains exactly 20 prompts.
-pub fn Lnav.feed(mut d: Lnav, mut b: Broadcast, prn: u64, end: u64, soft: f64) {
+pub fn Lnav.feed(mut d: Lnav, mut b: Broadcast, prn: u64, end: u64, soft: f64, origin: f64) {
+    // The NCO moves the code edge by fractions of a sample per period. Keep
+    // exactly one subframe of measured edges, including the bit-sync window.
+    if d.origins.is_empty() { d.first = end }
+    if d.origins.len() == 6000 { d.origins[(end-d.first)%6000] = origin } else { d.origins.push(origin) }
     if d.phase.is_some() { d.push(mut b,prn,end,soft); return }
     if d.warmup.is_empty() { d.start = end-1 }
     d.warmup.push(soft)
