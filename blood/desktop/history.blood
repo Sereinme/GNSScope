@@ -48,7 +48,7 @@ pub fn Desk.dump_rune(mut s: Desk, id: i64, events: bool, tasks: std.sync.Channe
 pub fn history_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     let cat = s.catalog
     v.row("files",ui.Box { gap: 7.0, align: .Center }) { mut v =>
-        let title = std.path.file_name(cat.path) ?? "rune-runs.sqlite3"
+        let title = std.path.file_name_in(std.path.host_flavor(),cat.path) ?? "rune-runs.sqlite3"
         cell(mut v,"source",title,.Fill,k.accent,13.0,ui.FACE_MEDIUM)
         if s.saving { button(mut v,k,"stop",k.t("Cancel operation","取消操作"),.StopExport,.Normal) }
         else { button(mut v,k,"open",k.t("Choose library…","选择任务库…"),.BrowseRune,.Primary) }
@@ -66,7 +66,7 @@ pub fn history_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
         let r = cat.entries[j]
         let id = r.id
         let tag = if r.config.preview { "GPS-L2CM" } else { r.config.family.id() }
-        let name = std.path.file_name(r.config.file) ?? "—"
+        let name = std.path.file_name_in(std.path.host_flavor(),r.config.file) ?? "—"
         v.col("record-$id",ui.Box { gap: 5.0 }) { mut v =>
             line(mut v,k,"divider")
             v.row("title",ui.Box { align: .Center, gap: 8.0 }) { mut v =>

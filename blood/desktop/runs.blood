@@ -98,7 +98,7 @@ pub fn library_dock(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 button(mut v,k,"current-draft",k.t("Continue draft","继续草稿"),.Draft,.Normal,.Fill)
             }
             for i in 0..s.drafts.len() {
-                let title = std.path.file_name(s.drafts[i].read("file")) ?? signal(s.drafts[i].family)
+                let title = std.path.file_name_in(std.path.host_flavor(),s.drafts[i].read("file")) ?? signal(s.drafts[i].family)
                 button(mut v,k,"draft-$i","${k.t("Draft","草稿")} · $title",.Resume(i),.Normal,.Fill)
             }
             if s.index(s.active) is .Some(at) {

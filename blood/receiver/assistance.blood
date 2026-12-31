@@ -26,13 +26,13 @@ priv fn nav_header(path: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn adjacent(file: str) -> Vec<str> needs { std.sys.Fs } {
-    let parent = std.path.parent(file) ?? ""
-    let dir = if parent.is_empty() { "." } else { parent.clone() }
+    let flavor = std.path.host_flavor()
+    let dir = recording_dir(file,flavor)
     let paths: Vec<str> = []
     let entries = std.sys.Fs.list(dir) catch { _ => return move paths }
     for entry in entries {
         if !nav_name(entry.name) { continue }
-        let path = std.path.join(dir,entry.name)
+        let path = std.path.join_in(flavor,dir,entry.name)
         if nav_header(path) { paths.push(move path) }
     }
     paths.sort()
@@ -40,7 +40,7 @@ priv fn adjacent(file: str) -> Vec<str> needs { std.sys.Fs } {
 }
 
 priv fn read_nav(path: str, automatic: bool) -> navigation.Catalog needs { std.sys.Fs } fails { Error } {
-    let ext = std.text.ascii_lower_str(std.path.extension(path) ?? "")
+    let ext = std.text.ascii_lower_str(std.path.extension_in(std.path.host_flavor(),path) ?? "")
     if ext is "gz" | "z" { fail .Invalid("Choose an uncompressed RINEX navigation file") }
     let bytes = if automatic {
         std.sys.Fs.read_regular_bounded_nofollow(path,16777216) catch { _ => fail .Read(path.clone()) }

@@ -48,15 +48,15 @@ priv fn ls4_header(text: str) -> bool {
 // Some LabSat 3W exports used a shared INI name. A second legacy layout,
 // any LS4 header or a conflicting matching name makes this ambiguous.
 priv fn adjacent_legacy(file: str) -> Option<Legacy> needs { std.sys.Fs } {
-    let dir = std.path.parent(file) ?? "."
-    let folder = if dir.is_empty() { "." } else { dir.clone() }
-    let name = std.path.with_extension(std.path.file_name(file) ?? "", "ini") catch { _ => return .None }
+    let flavor = std.path.host_flavor()
+    let folder = recording_dir(file,flavor)
+    let name = ini_name(file,flavor) catch { _ => return .None }
     let entries = std.sys.Fs.list(folder) catch { _ => return .None }
     let found: Option<Legacy> = .None
     for e in entries {
         if !std.text.eq_ignore_ascii_case(std.path.extension(e.name) ?? "","ini") { continue }
         if std.text.eq_ignore_ascii_case(e.name,name) { return .None }
-        let .Some(text) = read_ini(std.path.join(folder,e.name)) else { continue }
+        let .Some(text) = read_ini(std.path.join_in(flavor,folder,e.name)) else { continue }
         if ls4_header(text) { return .None }
         if legacy_ini(text) is .Some(input) {
             if found.is_some() { return .None }
@@ -75,7 +75,7 @@ pub fn Recording.read(file: str) -> Recording needs { std.sys.Fs } {
     let info = Recording { bytes: .Some(stat.len) }
     if sidecar(file) is .Some(text) {
         info.stamp = parse_time(text)
-        if is_packed(file) || std.text.eq_ignore_ascii_case(std.path.extension(file) ?? "","dat") {
+        if is_packed(file) || std.text.eq_ignore_ascii_case(std.path.extension_in(std.path.host_flavor(),file) ?? "","dat") {
             info.labsat = parse_ini(text)
             info.unsupported = ls4_header(text) && info.labsat.is_none()
         }
@@ -116,7 +116,7 @@ pub fn Recording.samples(info: Recording, c: Config) -> u64 fails { Error } {
     let why = c.validation()
     if !why.is_empty() { fail .Invalid(move why) }
     if c.example.is_some() { return c.duration_ms*(c.rate/1000) }
-    if std.text.eq_ignore_ascii_case(std.path.extension(c.file) ?? "","ini") { fail .Invalid("Choose the recording beside the INI") }
+    if std.text.eq_ignore_ascii_case(std.path.extension_in(std.path.host_flavor(),c.file) ?? "","ini") { fail .Invalid("Choose the recording beside the INI") }
     let .Some(size) = info.bytes else { fail .Read("Cannot read recording ${c.file}") }
     if size == 0 || size % c.layout.bytes() != 0 { fail .Invalid("Empty or incomplete recording") }
     if info.unsupported { fail .Invalid("Unsupported LabSat 4 channel or quantization in INI") }

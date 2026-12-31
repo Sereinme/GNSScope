@@ -54,24 +54,45 @@ pub fn read_ini(path: str) -> Option<str> needs { std.sys.Fs } {
     .Some(bytes.to_str() catch { _ => return .None })
 }
 
+// Match sidecars next to the selected path, including UNC and drive roots.
+// Do not canonicalize links or treat a literal POSIX backslash as a separator.
+pub fn recording_dir(file: str, flavor: std.path.PathFlavor) -> str {
+    let folder = std.path.parent_in(flavor,file) ?? ""
+    if folder.is_empty() { "." } else { move folder }
+}
+
+pub fn ini_name(file: str, flavor: std.path.PathFlavor) -> str fails { std.NotFound } {
+    std.path.with_extension_in(flavor,std.path.file_name_in(flavor,file)?,"ini")?
+}
+
+test "recording neighbors follow the path syntax of the file dialog" {
+    for file in ["C:\\sky\\北斗 03.LS4","C:/sky/北斗 03.LS4","\\\\station\\folder\\北斗 03.LS4"] {
+        assert ini_name(file,.Windows)? == "北斗 03.ini"
+        assert recording_dir(file,.Windows) != "."
+    }
+    assert recording_dir("D:\\capture.LS4",.Windows) == "D:\\"
+    assert recording_dir("capture.dat",.Posix) == "."
+    assert ini_name("/iq/a\\b.dat",.Posix)? == "a\\b.ini"
+}
+
 pub fn sidecar(file: str) -> Option<str> needs { std.sys.Fs } {
     if file.is_empty() || file.starts_with("gnsscope://") || file.starts_with("rune://") { return .None }
-    let dir = std.path.parent(file) ?? "."
-    let folder = if dir.is_empty() { "." } else { dir.clone() }
-    let name = std.path.with_extension(std.path.file_name(file) ?? "", "ini") catch { _ => return .None }
+    let flavor = std.path.host_flavor()
+    let folder = recording_dir(file,flavor)
+    let name = ini_name(file,flavor) catch { _ => return .None }
     let entries = std.sys.Fs.list(folder) catch { _ => return .None }
     let path: Option<str> = .None
     for entry in entries {
         if std.text.eq_ignore_ascii_case(entry.name,name) {
             if path.is_some() { return .None }
-            path = .Some(std.path.join(folder,entry.name))
+            path = .Some(std.path.join_in(flavor,folder,entry.name))
         }
     }
     let .Some(p) = path else { return .None }
     read_ini(p)
 }
 
-pub fn is_packed(file: str) -> bool { std.text.eq_ignore_ascii_case(std.path.extension(file) ?? "", "ls4") }
+pub fn is_packed(file: str) -> bool { std.text.eq_ignore_ascii_case(std.path.extension_in(std.path.host_flavor(),file) ?? "", "ls4") }
 
 pub fn inspect(c: Config) -> u64 needs { std.sys.Fs } fails { Error } {
     let why = c.validation()

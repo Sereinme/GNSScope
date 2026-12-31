@@ -117,10 +117,10 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
     if e.week_conflict { label(mut v,k.t("Week conflict","周号冲突"),k.red,12.0) }
     if f == .L1Ca && e.nav_global is .Some(nav) {
         if nav.rinex_week_source is .Some(path) {
-            pair(mut v,k,k.t("Week match","周号核对"),std.path.file_name(path) ?? path.clone())
+            pair(mut v,k,k.t("Week match","周号核对"),std.path.file_name_in(std.path.host_flavor(),path) ?? path.clone())
         }
         if nav.rinex_source is .Some(path) {
-            pair(mut v,k,k.t("Navigation aid","导航辅助"),std.path.file_name(path) ?? path.clone())
+            pair(mut v,k,k.t("Navigation aid","导航辅助"),std.path.file_name_in(std.path.host_flavor(),path) ?? path.clone())
         }
     }
     let prn = focused(e,pane)

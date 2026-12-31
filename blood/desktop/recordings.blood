@@ -83,14 +83,18 @@ pub fn Desk.input_io(mut s: Desk, reads: std.sync.Channel<InputRead>, replies: s
 // A .dat or .LS4 and its adjacent INI describe one input, in either order.
 // Until the user submits the draft no path obtained here can start a job.
 pub fn recording_choice(paths: [str]) -> Option<(u64,bool)> {
+    choice_in(paths,std.path.host_flavor())
+}
+
+priv fn choice_in(paths: [str], flavor: std.path.PathFlavor) -> Option<(u64,bool)> {
     if paths.len() == 0 { return .None }
     if paths.len() == 2 {
         for i in 0..2u64 {
             let file = paths[i]; let ini = paths[1-i]
-            let ext = std.text.ascii_lower_str(std.path.extension(file) ?? "")
-            if !(ext is "ls4" | "dat") || (std.path.parent(file) ?? "") != (std.path.parent(ini) ?? "") { continue }
-            let expected = std.path.with_extension(std.path.file_name(file) ?? "","ini") ?? ""
-            if std.text.eq_ignore_ascii_case(expected,std.path.file_name(ini) ?? "") { return .Some((i,false)) }
+            let ext = std.text.ascii_lower_str(std.path.extension_in(flavor,file) ?? "")
+            if !(ext is "ls4" | "dat") || receiver.recording_dir(file,flavor) != receiver.recording_dir(ini,flavor) { continue }
+            let expected = receiver.ini_name(file,flavor) catch { _ => continue }
+            if std.text.eq_ignore_ascii_case(expected,std.path.file_name_in(flavor,ini) ?? "") { return .Some((i,false)) }
         }
     }
     .Some((0u64,paths.len() > 1))
@@ -121,6 +125,8 @@ test "drop pairs require the same folder and stem and are independent of order" 
     assert recording_choice([b.clone(),"北斗 03/接收 #1.DAT"]) == .Some((1u64,false))
     assert recording_choice([b.clone(),"北斗 04/接收 #1.dat"]) == .Some((0u64,true))
     assert recording_choice([a,b,"another.iq"]) == .Some((0u64,true))
+    assert choice_in(["D:\\raw\\测量.INI","D:\\raw\\测量.LS4"],.Windows) == .Some((1u64,false))
+    assert choice_in(["C:\\raw\\测量.INI","D:\\raw\\测量.LS4"],.Windows) == .Some((0u64,true))
 }
 
 test "automatic band and layout follow the INI while manual parameters survive" {

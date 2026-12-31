@@ -7,7 +7,7 @@ priv fn inspect_now(mut s: Desk) needs { std.sys.Clock, std.sys.Fs } fails { rec
 }
 
 priv fn probe_inputs(mut s: Desk, c: receiver.Config) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.desktop.Host } fails { receiver.Error } {
-    let files: Vec<str> = [std.path.with_extension(c.file,"ini") ?? "",c.file.clone()]
+    let files: Vec<str> = [std.path.with_extension_in(std.path.host_flavor(),c.file,"ini") ?? "",c.file.clone()]
     s.apply(.Show(.Examples))?; s.apply(.Files([c.file.clone()]))?
     if s.panel != .Examples || s.input.request.is_some() { fail .Archive("File drop behind a modal") }
     s.apply(.Show(.Closed))?
