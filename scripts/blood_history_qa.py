@@ -227,6 +227,35 @@ class Checks:
                 require(not f.read(1), 'unexpected data')
             dest.unlink()
 
+    def grid_index(self, n):
+        # Emulate a pre-bitmap V2 writer on independent copies. A null value
+        # is different from an old writer which never emitted the field.
+        for mode in ('missing', 'null', 'other'):
+            db = self.root/f'grid-{mode}.sqlite3'
+            with sqlite3.connect(self.db) as src, sqlite3.connect(db) as dest:
+                src.backup(dest)
+            src, out = Path(f'{self.db}.run-{n}'), Path(f'{db}.run-{n}')
+            out.mkdir()
+            (out/'records').write_bytes((src/'records').read_bytes())
+            header, *lines = (src/'index').read_bytes().splitlines(keepends=True)
+            marks = [json.loads(x) for x in lines]
+            require(marks[0]['saved_grids'] == 1 << 4, 'grid bitmap')
+            for m in marks:
+                if mode == 'null':
+                    m['saved_grids'] = None
+                else:
+                    del m['saved_grids']
+            if mode == 'other':
+                marks[0]['events'] += 1
+            index = header + b''.join((json.dumps(m)+'\n').encode() for m in marks)
+            (out/'index').write_bytes(index)
+            with sqlite3.connect(db) as c:
+                result = json.loads(c.execute('SELECT result FROM jobs WHERE id=?', (n,)).fetchone()[0])
+                result['index_crc'] = zlib.crc32(index)
+                c.execute('UPDATE jobs SET result=? WHERE id=?', (json.dumps(result), n))
+            self.call('verify', db, n, bad=mode != 'missing')
+            require((out/'index').read_bytes() == index, 'historical timeline modified on read')
+
     def fixtures(self):
         db = self.root/'旧版.sqlite3'
         epochs = legacy(db)
@@ -249,6 +278,7 @@ class Checks:
         require(json.loads(self.call('jobs', worker))[0]['phase'] == 'Interrupted', 'import restart')
         self.call('verify', worker, 4, bad=True)
         n = self.copy(db, 1, dict(epochs=7, fixes=2, pvt_epochs=4, grids=1, simulated=True))
+        self.grid_index(n)
         replay = list(records(self.db, n))
         require([e['start_sample'] for e in epochs] == [e['sample'] for e in replay], 'zero-based clock')
         require(replay[3]['held_age_ms'] == 50 and replay[3]['candidates']['selected'] is None, 'stale position')

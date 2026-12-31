@@ -196,6 +196,17 @@ priv fn upgrade(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fails { r
     move full
 }
 
+// Early V2 Rune imports contain the grids in the epoch and predate the
+// bitmap in the timeline. Only an absent key selects this compatibility
+// path. An explicit null or incorrect bitmap remains an integrity error.
+priv fn upgrade_grids(m: Mark, file: std.os.Fd) -> Mark needs { std.sys.Fs } fails { receiver.Error } {
+    let full = mark(m.read(file)?)
+    full.offset = m.offset; full.size = m.size; full.plain = m.plain; full.crc = m.crc
+    let check = full.clone(); check.saved_grids = .None
+    if m != check { fail .Archive("Invalid historical timeline at sample ${m.sample}") }
+    move full
+}
+
 pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { receiver.Error } {
     let folder = s.folder(run.id)
     let closed = run.phase == .Complete
@@ -232,7 +243,10 @@ pub fn Store.replay(s: Store, run: Run) -> Replay needs { std.sys.Fs } fails { r
         if legacy { replay.marks.push(upgrade(m,file)?) }
         else {
             if m.scans.is_none() || m.traces.is_none() { fail .Archive("Missing indexed telemetry") }
-            replay.marks.push(move m)
+            if historical && run.config.family == .L1Ca && (m.scans ?? 0) > 0 && m.saved_grids.is_none() &&
+                (try std.json.Cursor.new(raw[start..i]).field("saved_grids")) is .Err(_) {
+                replay.marks.push(upgrade_grids(m,file)?)
+            } else { replay.marks.push(move m) }
         }
         start = i+1
     }
