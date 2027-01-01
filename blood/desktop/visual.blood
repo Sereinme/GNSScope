@@ -5,6 +5,7 @@ pub struct Ink {
     base: ui.Color, bar: ui.Color, panel: ui.Color, field: ui.Color, line: ui.Color,
     text: ui.Color, muted: ui.Color, faint: ui.Color, hover: ui.Color, active: ui.Color,
     accent: ui.Color, inverse: ui.Color, ok: ui.Color, amber: ui.Color, red: ui.Color, sky: ui.Color,
+    control: ui.Color, plot: ui.Color, focus: ui.Color,
     dark: bool, zh: bool,
 }
 
@@ -13,27 +14,29 @@ pub fn rgb(code: u32) -> ui.Color { ui.Color.from_rgb(code,1.0) }
 pub fn colors(p: Preferences) -> Ink {
     let dark = p.dark
     let blue = p.classic
-    let accents: [u32; 5] = if dark { [0x51d3bc,0x78aeff,0xdfa6ff,0xf7b863,0xf590a1] } else { [0x007965,0x245eb9,0x8143af,0x995400,0xb53654] }
+    let accents: [u32; 5] = if dark { [0x69e2cd,0x85baff,0xdfa6ff,0xf7b863,0xf590a1] } else { [0x006e60,0x245eb9,0x8143af,0x995400,0xb53654] }
     let accent = rgb(accents[p.accent%5])
-    let base = if dark { rgb(if blue { 0x101925 } else { 0x14171b }) } else { rgb(if blue { 0xf4f8fc } else { 0xfafafa }) }
-    let panel = if dark { rgb(if blue { 0x162436 } else { 0x1b1f24 }) } else { rgb(if blue { 0xeaf2fa } else { 0xf1f3f5 }) }
+    let base = if dark { rgb(if blue { 0x101925 } else { 0x17181a }) } else { rgb(if blue { 0xf7faff } else { 0xffffff }) }
+    let panel = if dark { rgb(if blue { 0x162436 } else { 0x1d1e21 }) } else { rgb(if blue { 0xeaf2fa } else { 0xf3f3f5 }) }
     Ink {
         dark, zh: p.zh, accent, base, panel,
-        bar: if dark { rgb(if blue { 0x17293e } else { 0x20242a }) } else { rgb(0xffffff) },
-        line: rgb(if dark { 0x333a42 } else { 0xd6dce2 }),
-        field: rgb(if dark { 0x101316 } else { 0xffffff }), text: rgb(if dark { 0xeff2f5 } else { 0x17232c }),
-        muted: rgb(if dark { 0xa7b1be } else { 0x4d5a68 }), faint: rgb(if dark { 0x8b97a6 } else { 0x616f7c }),
-        hover: rgb(if dark { 0x323942 } else { 0xe0e6ed }), active: ui.Color.mix_srgb(panel,accent,if dark { 0.19 } else { 0.12 }),
-        inverse: rgb(if dark { 0x0a2024 } else { 0xffffff }), ok: rgb(if dark { 0x6bdb99 } else { 0x157638 }),
-        amber: rgb(if dark { 0xf5bd68 } else { 0x985805 }), red: rgb(if dark { 0xff8284 } else { 0xac273c }),
-        sky: rgb(if dark { 0x81b8ff } else { 0x2a60b2 }),
+        bar: if dark { panel } else { rgb(if blue { 0xeff6fc } else { 0xf9f9fa }) },
+        control: if dark { rgb(if blue { 0x20344c } else { 0x262729 }) } else { rgb(0xffffff) },
+        plot: if dark { rgb(if blue { 0x0b1420 } else { 0x101113 }) } else { rgb(if blue { 0xeff5fc } else { 0xf7f7f9 }) },
+        line: rgb(if dark { 0x353639 } else { 0xdcdde2 }),
+        field: rgb(if dark { 0x131417 } else { 0xffffff }), text: rgb(if dark { 0xf4f5f7 } else { 0x202329 }),
+        muted: rgb(if dark { 0xc5c8d1 } else { 0x444853 }), faint: rgb(if dark { 0xa7acb9 } else { 0x5c6270 }),
+        hover: rgb(if dark { 0x34363b } else { 0xe8e9ee }), active: ui.Color.mix_srgb(base,accent,if dark { 0.13 } else { 0.105 }),
+        inverse: rgb(if dark { 0x0b2021 } else { 0xffffff }), ok: rgb(if dark { 0x72dfbb } else { 0x007159 }),
+        amber: rgb(if dark { 0xf7c06e } else { 0x935504 }), red: rgb(if dark { 0xff8892 } else { 0xb02641 }),
+        sky: rgb(if dark { 0x91bcff } else { 0x295ab6 }), focus: rgb(if dark { 0xffb079 } else { 0xaa410e }),
     }
 }
 
 pub fn Ink.t(k: Ink, en: str, cn: str) -> str { tr(k.zh,en,cn) }
 pub fn Ink.series(k: Ink, prn: u64) -> ui.Color {
-    let a: [u32; 10] = if k.dark { [0x69d4bf,0x78afff,0xf2ba6e,0xc6a0f8,0xe8859c,0x64c5e1,0x92cd79,0xe88b63,0xa1a8ff,0xe4d875] }
-        else { [0x097866,0x365ac8,0x905400,0x733ba5,0xaf214e,0x006d9f,0x4b7416,0xa3410e,0x5948ae,0x7c6811] }
+    let a: [u32; 10] = if k.dark { [0x69d4bf,0x78afff,0xe4d875,0xc6a0f8,0xe8859c,0x64c5e1,0x92cd79,0xc2c8d6,0xa1a8ff,0xf098e4] }
+        else { [0x097866,0x365ac8,0x806109,0x733ba5,0xaf214e,0x006d9f,0x4b7416,0x515c76,0x5948ae,0x9a327f] }
     rgb(a[prn%10])
 }
 
@@ -70,34 +73,41 @@ pub fn line(mut v: ui.View<Msg>, k: Ink, key: str, vertical: bool = false) {
 @derive(Copy, Eq)
 pub enum Tone { Quiet, Normal, Selected, Primary, Danger }
 
+pub fn Tone.ink(tone: Tone, k: Ink) -> ui.Color {
+    match tone { .Quiet => k.muted, .Selected => k.accent, .Normal => k.text, .Primary | .Danger => k.inverse }
+}
+
+pub fn Tone.style(tone: Tone, k: Ink) -> ui.Style {
+    let bg = match tone { .Quiet => ui.Color.clear(), .Selected => k.active, .Normal => k.control, .Primary => k.accent, .Danger => k.red }
+    let solid = tone == .Primary || tone == .Danger
+    let raised = tone == .Normal
+    let over = if solid { ui.Color.mix_srgb(bg,k.text,0.10) } else if tone == .Selected { ui.Color.mix_srgb(bg,k.accent,0.07) } else { k.hover }
+    ui.Style { bg: .Some(bg), color: .Some(tone.ink(k)), hover_bg: .Some(over),
+        pressed_bg: .Some(ui.Color.mix_srgb(over,k.text,0.08)), hover_border: .Some(k.faint.with_alpha(0.5)), pressed_border: .Some(k.accent),
+        border: .Some(k.line), border_w: if raised { 1.0 } else { 0.0 }, radius: 6.0, clip_children: true,
+        shadow_dy: 1.0, shadow_blur: if raised { 1.6 } else { 0.0 }, shadow_alpha: if raised && !k.dark { 0.055 } else { 0.0 } }
+}
+
 pub fn button(mut v: ui.View<Msg>, k: Ink, id: str, title: str, move msg: Msg, tone: Tone = .Quiet,
     w: ui.Sizing = .Hug, h: f32 = 28.0, size: f32 = 12.0) {
-    let bg = match tone { .Quiet => ui.Color.clear(), .Selected => k.active, .Normal => k.bar, .Primary => k.accent, .Danger => k.red }
-    let ink = match tone { .Quiet => k.muted, .Selected => k.accent, .Normal => k.text, .Primary | .Danger => k.inverse }
-    let over = if tone == .Primary || tone == .Danger { ui.Color.mix_srgb(bg,k.text,0.12) } else { k.hover }
-    let style = v.style(ui.Style { bg: .Some(bg), color: .Some(ink), hover_bg: .Some(over), pressed_bg: .Some(over),
-        border: .Some(k.line), border_w: if tone == .Normal { 1.0 } else { 0.0 }, radius: 6.0, clip_children: true,
-        pad: ui.Insets.xy(7.0,((h-size*1.29)*0.5).max(0.0)), text_align: .Some(.Center), font: font(size,ui.FACE_MEDIUM) })
+    let style = v.style(ui.Style { pad: ui.Insets.xy(7.0,((h-size*1.29)*0.5).max(0.0)), text_align: .Some(.Center),
+        font: font(size,if tone is .Selected | .Primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), ..tone.style(k) })
     v.button_box(id,title,w,fixed(h),style,move msg)
 }
 
 pub fn chosen(on: bool) -> Tone { if on { .Selected } else { .Quiet } }
-pub fn field_style(mut v: ui.View<Msg>, k: Ink) -> ui.FieldSpec {
-    let style = v.style(ui.Style { bg: .Some(k.field), color: .Some(k.text), border: .Some(k.line), border_w: 1.0,
-        pressed_border: .Some(k.accent), radius: 5.0, pad: ui.Insets.xy(8.0,6.0), font: font(13.0,ui.FACE_REGULAR) })
-    ui.FieldSpec { style, h: fixed(30.0), font: .Some(font(13.0,ui.FACE_REGULAR)) }
+
+pub fn badge(mut v: ui.View<Msg>, k: Ink, id: str, title: str, ink: ui.Color) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(k.bar,ink,0.115)), radius: 5.0 })
+    v.row(id,ui.Box { style, w: .Hug, h: fixed(20.0), pad: ui.Insets.xy(6.0,0.0), align: .Center }) { mut v =>
+        label(mut v,title,ink,11.5,ui.FACE_SEMIBOLD)
+    }
 }
 
-pub fn logo(mut v: ui.View<Msg>, k: Ink, size: f32) {
-    v.canvas_static("dial",ui.Size.new(size,size)) { mut c =>
-        let q = ui.canvas.Pt { x: size*0.5, y: size*0.5 }
-        for i in 0..3u64 {
-            let r = (0.16+0.13*i.to_f32())*size
-            c.arc(q,r,-0.53,5.08,ui.canvas.StrokeStyle { ink: k.accent.with_alpha(1.0-i.to_f32()*0.19), width: size*0.052 })
-        }
-        c.line(q,ui.canvas.Pt { x: size*0.79, y: size*0.13 },ui.canvas.StrokeStyle { width: size*0.058, ink: k.accent })
-        c.arc(ui.canvas.Pt { x: size*0.79, y: size*0.13 },size*0.053,0.0,6.283185,ui.canvas.StrokeStyle { width: size*0.075, ink: k.amber })
-    }
+pub fn field_style(mut v: ui.View<Msg>, k: Ink, empty: bool = false) -> ui.FieldSpec {
+    let style = v.style(ui.Style { bg: .Some(k.field), color: .Some(if empty { k.faint } else { k.text }), border: .Some(k.line), border_w: 1.0,
+        pressed_border: .Some(k.accent), radius: 5.0, pad: ui.Insets.xy(8.0,6.0), font: font(13.0,ui.FACE_REGULAR) })
+    ui.FieldSpec { style, h: fixed(30.0), font: .Some(font(13.0,ui.FACE_REGULAR)) }
 }
 
 pub fn draw(window: Window, s: Desk, mut v: ui.View<Msg>, mut plots: PlotCache) {

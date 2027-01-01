@@ -1,9 +1,9 @@
 namespace gnsscope
 
 pub fn pair(mut v: ui.View<Msg>, k: Ink, title: str, value: str, highlight: bool = false) {
-    v.row(title,ui.Box { h: fixed(22.0), gap: 4.0, align: .Center }) { mut v =>
-        label(mut v,title,k.faint,11.5)
-        cell(mut v,"value",value,.Fill,if highlight { k.accent } else { k.text },12.0,ui.FACE_MEDIUM,.Right)
+    v.row(title,ui.Box { h: fixed(20.0), gap: 4.0, align: .Center }) { mut v =>
+        label(mut v,title,k.muted,12.0)
+        cell(mut v,"value",value,.Fill,if highlight { k.accent } else { k.text },12.5,ui.FACE_SEMIBOLD,.Right)
     }
 }
 
@@ -17,13 +17,15 @@ pub fn state_name(k: Ink, state: receiver.State) -> str {
 }
 
 pub fn reason(k: Ink, status: receiver.Status) -> str {
-    if !k.zh { return library.name(status) }
     match status {
-        .NoLock => "未锁定", .NoTime => "无时间", .AwaitingMt10 => "等待 MT10", .UnhealthyMt10 => "L5 不健康",
-        .UnhealthyL1Mt10 => "L1 不健康", .Unhealthy => "不健康", .MissingOrbit => "缺星历", .MissingBias => "缺分量偏差",
-        .Stale => "已过期", .Quality => "质量不足", .Available => "合格", .Preview => "仅诊断", .WeekConflict => "周号冲突",
-        .NoAccuracy => "无精度", .TimeMismatch => "时标不符", .AwaitingFrame => "等待电文", .ComponentMismatch => "分量不符", .InvalidOrbit => "星历无效",
-        .NotSampled => "未记录",
+        .NoLock => k.t("No lock","未锁定"), .NoTime => k.t("No time","无时间"), .AwaitingMt10 => k.t("Awaiting MT10","等待 MT10"),
+        .UnhealthyMt10 => k.t("L5 unhealthy","L5 不健康"), .UnhealthyL1Mt10 => k.t("L1 unhealthy","L1 不健康"),
+        .Unhealthy => k.t("Unhealthy","不健康"), .MissingOrbit => k.t("No ephemeris","缺星历"), .MissingBias => k.t("Missing bias","缺分量偏差"),
+        .Stale => k.t("Expired","已过期"), .Quality => k.t("Low quality","质量不足"), .Available => k.t("Qualified","合格"),
+        .Preview => k.t("Diagnostics only","仅诊断"), .WeekConflict => k.t("Week conflict","周号冲突"), .NoAccuracy => k.t("No accuracy data","无精度"),
+        .TimeMismatch => k.t("Time mismatch","时标不符"), .AwaitingFrame => k.t("Awaiting frame","等待电文"),
+        .ComponentMismatch => k.t("Component mismatch","分量不符"), .InvalidOrbit => k.t("Invalid ephemeris","星历无效"),
+        .NotSampled => k.t("Not sampled","未采样"),
     }
 }
 
@@ -138,12 +140,14 @@ pub fn Detail.slot(d: Detail) -> u64 {
 
 priv fn disclosure(mut v: ui.View<Msg>, k: Ink, s: Desk, group: Detail, title: str, closed: bool = false) -> bool {
     let fold = s.folds[group.slot()] ?? closed
-    let color = if group == .Satellite { k.accent } else { k.text }
-    let style = v.style(ui.Style { hover_bg: .Some(k.hover), pressed_bg: .Some(k.active), radius: 4.0, clip_children: true,
-        color: .Some(color), text_align: .Some(.Left), pad: ui.Insets.xy(2.0,4.0), font: font(12.0,ui.FACE_SEMIBOLD) })
-    let sign = if fold { "▸" } else { "▾" }
-    v.button_box("fold-${library.name(group)}","$sign  $title",.Fill,fixed(24.0),style,.Fold(group,!fold))
-    v.describe_label(if fold { k.t("Expand $title","展开$title") } else { k.t("Collapse $title","折叠$title") })
+    let color = if group == .Satellite { k.focus } else { k.text }
+    let style = v.style(Tone.Quiet.style(k))
+    v.row("fold-${library.name(group)}",ui.Box { h: fixed(25.0), align: .Center, gap: 4.0, style }) { mut v =>
+        glyph(mut v,if fold { .Next } else { .Down },k.faint)
+        cell(mut v,"title",title,.Fill,color,13.0,ui.FACE_SEMIBOLD)
+    }
+    v.on_click(.Fold(group,!fold)); v.describe_click_label(if fold { k.t("Expand $title","展开$title") } else { k.t("Collapse $title","折叠$title") })
+    v.describe_switch(!fold); hint(mut v,title)
     !fold
 }
 
@@ -177,14 +181,14 @@ priv fn inspect_scan(mut v: ui.View<Msg>, k: Ink, s: Desk, r: library.Run) {
 pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f32, docked: bool = false) {
     let bg = paint(mut v,k.panel)
     let inset = if docked { GRIP-1.0 } else { 0.0f32 }
-    let pad = ui.Insets.all(12.0); pad.left -= inset
-    v.col("inspector",ui.Box { w: fixed(width-inset), h: .Fill, gap: 9.0, style: bg, pad }) { mut v =>
-        v.row("tabs",ui.Box { gap: 3.0, h: fixed(28.0) }) { mut v =>
-            choice(mut v,k,"details",k.t("Inspector","检查器"),.Inspect(false),!s.config_open)
-            choice(mut v,k,"config",k.t("Configuration","配置"),.Inspect(true),s.config_open)
+    let pad = ui.Insets.xy(12.0,9.0); pad.left -= inset
+    v.col("inspector",ui.Box { w: fixed(width-inset), h: .Fill, gap: 7.0, style: bg, pad }) { mut v =>
+        v.row("tabs",ui.Box { gap: 2.0, h: fixed(28.0), align: .Center }) { mut v =>
+            let group = v.scope_id()
+            tab_button(mut v,k,"details",.Inspector,k.t("Inspector","检查器"),.Inspect(false),!s.config_open,group,4.0,12.5,.Fill)
+            tab_button(mut v,k,"config",.Sliders,k.t("Config","配置"),.Inspect(true),s.config_open,group,4.0,12.5,.Fill)
         }
-        line(mut v,k,"bar")
-        v.scroll("scroll-${s.config_open}",ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        v.scroll("scroll-${s.config_open}",ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
             if s.config_open {
                 cap(mut v,k,if r.id == library.PREVIEW { k.t("PREVIEW SETTINGS","预览参数") } else { k.t("SAVED SETTINGS","已保存的参数") })
                 if r.config.example is .Some(example) { label(mut v,example_name(example,k.zh),k.amber,12.0) }
@@ -207,8 +211,8 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
                 }
             } else {
                 let a = s.analysis
-                let run = if r.id == library.PREVIEW { k.t("Preview  ·  GPS-L1CA","预览  ·  GPS-L1CA") }
-                    else { "${k.t("Run","任务")}  #${r.id}  ·  ${r.config.signal_id()}" }
+                let run = if r.id == library.PREVIEW { k.t("Preview  ·  GPS L1 C/A","预览  ·  GPS L1 C/A") }
+                    else { "${k.t("Run","任务")}  #${r.id}  ·  ${short_signal(r.config)}" }
                 if disclosure(mut v,k,s,.Run,run,a.length() > 0) {
                     pair(mut v,k,k.t("State","状态"),phase_name(k,r.phase),true)
                     pair(mut v,k,k.t("Sampling","采样率"),"${fmt(r.config.rate.to_f64()/1e6,3)} Msps")
@@ -244,8 +248,8 @@ pub fn inspector(mut v: ui.View<Msg>, s: Desk, k: Ink, r: library.Run, width: f3
         line(mut v,k,"actions")
         v.row("tools",ui.Box { gap: 5.0 }) { mut v =>
             if r.id == library.PREVIEW {
-                button(mut v,k,"new",k.t("New analysis","新建分析"),.New,.Primary,.Fill)
-                button(mut v,k,"save",k.t("Save demo","保存演示"),.Example(.Demo),.Normal,.Fill)
+                action_button(mut v,k,"save",.Save,k.t("Save demo run","保存演示任务"),.Example(.Demo),.Normal,.Fill,29.0)
+                hint(mut v,k.t("Create an independent run for export and annotations","创建可导出和添加注释的独立仿真任务"))
                 return
             }
             if r.config.example != .Some(.Demo) { button(mut v,k,"copy",k.t("To draft","复制到草稿"),.Copy(r.id),.Normal,.Fill) }
@@ -259,10 +263,11 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
     let pinned = a.pinned.is_some()
     let at = a.location.pin ?? a.location.epoch
     let expanded = !(s.folds[Detail.Epoch.slot()] ?? false)
-    v.row("cursor",ui.Box { gap: 6.0, align: .Center, h: fixed(24.0) }) { mut v =>
+    v.row("cursor",ui.Box { gap: 6.0, align: .Center, h: fixed(28.0) }) { mut v =>
         let title = if pinned { k.t("Pinned","已固定") } else { k.t("Epoch","历元") }
         let _ = disclosure(mut v,k,s,.Epoch,"$title  #${at+1}")
-        button(mut v,k,"pin",if pinned { k.t("Unpin","取消固定") } else { k.t("Pin","固定") },.Pin,chosen(pinned),.Hug,24.0)
+        tool(mut v,k,"pin",.Pin,if pinned { k.t("Unpin epoch and satellite","取消固定历元和卫星") } else { k.t("Pin epoch and satellite","固定历元和卫星") },.Pin,if pinned { .Selected } else { .Normal },26.0)
+        v.describe_switch(pinned)
     }
     if expanded { epoch_summary(mut v,k,run,e) }
     let selection = if e.candidates.selected is .Some(candidate) { candidate_name(k,candidate) }
@@ -270,7 +275,7 @@ priv fn inspect_epoch(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver
         else if e.pvt_due == .Some(false) { k.t("Tracking only","仅跟踪") } else { k.t("No fix","未定位") }
     if !run.config.preview {
         line(mut v,k,"solution-rule")
-        if disclosure(mut v,k,s,.Solution,"PVT  ·  $selection",true) { inspect_solution(mut v,k,e) }
+        if disclosure(mut v,k,s,.Solution,"${k.t("Position","定位解")}  ·  $selection",true) { inspect_solution(mut v,k,e) }
     }
     let prn = a.inspected_prn()
     if prn > 0 {
@@ -314,7 +319,7 @@ priv fn inspect_solution(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch) {
 
 priv fn epoch_summary(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: receiver.Epoch) {
     let f = run.config.family
-    pair(mut v,k,k.t("Elapsed","相对时间"),"${fmt(e.sample.to_f64()/run.config.rate.to_f64(),3)} s")
+    pair(mut v,k,k.t("Elapsed","相对时间"),"${fmt(e.sample.to_f64()/run.config.rate.to_f64(),3)} s",true)
     pair(mut v,k,k.t("Samples","采样点"),"${e.sample}")
     pair(mut v,k,k.t("Locked","锁定卫星"),"${e.locks} / ${e.rows.len()}")
     if e.system is .Some(t) { pair(mut v,k,if f == .B1I { "BDT" } else { "GPS" },"${t.week}  ·  ${fmt(t.tow,3)}") }
@@ -334,7 +339,7 @@ priv fn inspect_satellite(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: rece
     let f = run.config.family
     if e.row(prn) is .Some(i) {
         let row = e.rows[i]
-        pair(mut v,k,library.component(row.data.key.part),state_name(k,row.data.state))
+        if row.pilot.is_some() || run.config.preview { pair(mut v,k,library.component(row.data.key.part),state_name(k,row.data.state)) }
         if run.config.preview { cm_prompt(mut v,k,row); return }
         if row.pilot is .Some(p) { pair(mut v,k,library.component(p.key.part),state_name(k,p.state)) }
         let (part,_) = row.tracking_key()
@@ -351,7 +356,7 @@ priv fn inspect_satellite(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: rece
                     }
                 }
             }
-            else { pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary)) }
+            else if f != .L1Ca || d.secondary.is_some() { pair(mut v,k,k.t("Secondary code","二级码"),show_val(d.secondary)) }
         }
         pair(mut v,k,k.t("Health","健康"),health(k,row.health))
         if f == .L5 { pair(mut v,k,"L1 · MT10",health(k,row.l1_healthy)) }
@@ -363,7 +368,9 @@ priv fn inspect_satellite(mut v: ui.View<Msg>, k: Ink, run: library.Run, e: rece
             return
         }
         pair(mut v,k,k.t("Range status","测距状态"),reason(k,row.status))
-        pair(mut v,k,k.t("Used","参与解算"),if row.used { k.t("Yes","是") } else { k.t("No","否") })
+        pair(mut v,k,k.t("Used","参与解算"),if row.used { k.t("Yes","是") } else { k.t("No","否") },row.used)
+        if row.az is .Some(x) { pair(mut v,k,k.t("Azimuth","方位角"),"${fmt(x.rem_euclid(radio.TAU)/navigation.DEG,1)}°") }
+        if row.el is .Some(x) { pair(mut v,k,k.t("Elevation","仰角"),"${fmt(x/navigation.DEG,1)}°") }
         pair(mut v,k,"ρ · m",opt(row.range,3)); pair(mut v,k,"σρ · m",opt(row.sigma,3))
         if row.range_shift_ms is .Some(shift) { pair(mut v,k,k.t("Code correction · ms","整毫秒改正 · ms"),"$shift") }
         pair(mut v,k,k.t("Residual · m","残差 · m"),opt(row.residual,3))

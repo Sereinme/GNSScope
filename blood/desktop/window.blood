@@ -100,9 +100,9 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.
                     s.analysis.location.event_page = .None
                 },
                 "loss" | "loss-split" | "loss-picker" => s.navigate(0,.Tracking)?,
-                "overview-rows" | "overview-bars" => {
+                "overview-rows" | "overview-overlay" | "overview-bars" => {
                     s.navigate(0,.Overview)?
-                    s.analysis.level_mode(0,if requested == "overview-rows" { .Rows } else { .Bars })
+                    s.analysis.level_mode(0,match requested { "overview-rows" => .Rows, "overview-bars" => .Bars, _ => .Overlay })
                 },
                 "drop" => s.dragging = true,
                 "delete" => { s.panel = .Delete; s.target = s.selected },
@@ -201,7 +201,7 @@ priv fn render(mut s: Desk, args: [str]) needs { ui.WindowHost, std.sys.Fs, std.
     if args.len() >= 10 {
         let prn = parse_prn(args[9],s.display_family(),true)?
         if prn != 0 && !s.analysis.knows_prn(prn) { fail .Invalid("Unknown satellite in this run") }
-        s.analysis.choose(0,prn)
+        s.analysis.select_satellite(0,prn)?
     }
     if args.len() == 15 && args[10] == "--epoch" && args[12] == "--markers" {
         let p = s.analysis.location.panes.left

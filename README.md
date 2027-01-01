@@ -4,7 +4,7 @@
 
 GNSScope processes recorded GPS and BeiDou samples on your computer. Follow one satellite from its first correlation peak through tracking and message decoding to the measurements used for position, velocity and time.
 
-The `rewrite/blood` branch builds **0.8.9-blood.1** with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28). The receiver, archive, analysis tools and native desktop run in one executable. The [stable Rust and Rune version](https://github.com/Sereinme/GNSScope/tree/main), [downloads](https://github.com/Sereinme/GNSScope/releases/latest) and [stable user guide](GUIDE.md) remain available separately.
+The `rewrite/blood` branch builds **0.8.9-blood.2** with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28). The receiver, archive, analysis tools and native desktop run in one executable. The [stable Rust and Rune version](https://github.com/Sereinme/GNSScope/tree/main), [downloads](https://github.com/Sereinme/GNSScope/releases/latest) and [stable user guide](GUIDE.md) remain available separately.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/blood/images/overview-en-light.png">
@@ -24,7 +24,9 @@ cd ..
 target/gnsscope-blood --ui target/preview.sqlite3
 ```
 
-An empty library opens a 12-second simulation at **4.000 s**. In **Key events**, choose **G16 Confirmed loss**. At **5.200 s** the locked count drops to seven. Compare G16 with G03 in split view, then jump to **Lock restored** at **6.400 s**. In Acquisition you can inspect the search at **6.398 s** that preceded the new lock. The demo scripts the outage and computes the correlation grid, spectrum and solution candidates. Choose **Save demo** to create a run you can annotate and export.
+An empty library opens a 12-second simulation with **G16** selected at **4.000 s**. Overview shows the position and sky plot alongside the horizontal path. Each row aligns one satellite's C/N₀ history with its measurements at the cursor. G03 has a qualified range, but only the other seven satellites enter the fix.
+
+Open **Acquisition** to inspect G16's **0.998 s** search while the cursor stays at 4.000 s. In **Key events**, select **G16 Confirmed loss** at **5.200 s**, then **Compare satellite…** and G03. The gap in G16 lasts **1.200 s**. Jump to **Lock restored** at **6.400 s** to inspect the new **6.398 s** search. The demo scripts the outage and computes the correlation grid, spectrum and solution candidates. Choose **Save demo run** in the inspector to create a run you can annotate and export.
 
 | [Tracking during the outage](blood/README.md#inspect-a-run) | [Acquisition at recovery](blood/README.md#inspect-a-run) |
 | --- | --- |

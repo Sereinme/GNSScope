@@ -147,8 +147,6 @@ pub struct Hover {
     level_prn: u64 = 0,
 }
 
-pub struct ScanCache { epoch: Option<u64> = .None, peaks: Vec<radio.Peak> = [] }
-
 pub struct Analysis {
     file: library.Replay = library.Replay { id: 0, folder: "", phase: .Queued },
     cm: Option<library.CmSource> = .None,
@@ -162,7 +160,7 @@ pub struct Analysis {
     box_side: Option<u64> = .None, brush: Option<Brush> = .None, expanded: bool = false,
     playing: bool = false, follow: bool = false, speed: u64 = 1,
     played_ns: u64 = 0, play_sample: u64 = 0,
-    scans: Vec<ScanCache> = [],
+    searches: ScanIndex = ScanIndex {}, scans: Vec<ScanCache> = [],
     spectra: analysis.Spectra = analysis.Spectra {},
     spectrum_error: str = "",
     channels: Vec<ChannelHistory> = [], next_channel: u64 = 0,
@@ -183,40 +181,15 @@ pub fn Analysis.range(a: Analysis) -> (u64,u64) {
     (lo,lo+size)
 }
 
-pub fn Analysis.remember(mut a: Analysis) {
-    if a.length() == 0 { return }
-    if a.back.len() == 64 { let _ = a.back.remove(0) ?? Location {} }
-    if a.back.is_empty() || a.back[a.back.len()-1] != a.location { a.back.push(a.location) }
-    a.ahead.clear()
-}
-
-pub fn Analysis.scan_cache(mut a: Analysis) needs { std.sys.Fs } fails { receiver.Error } {
-    if a.length() == 0 { return }
-    let l = a.location
-    if l.panes.left.page != .Acquisition && (!l.split || l.panes.right.page != .Acquisition) { return }
-    while a.scans.len() < 2 { a.scans.push(ScanCache {}) }
-    for side in 0..2u64 {
-        let p = l.panes.at(side)
-        if p.page != .Acquisition || (side == 1 && !l.split) { continue }
-        let pos = l.epoch+1
-        let skip = p.scan
-        let at: Option<u64> = .None
-        while pos > 0 {
-            pos -= 1
-            if (a.file.marks[pos].scans ?? 0) == 0 { continue }
-            at = .Some(pos)
-            if skip == 0 { break }
-            skip -= 1
-        }
-        p.scan -= skip
-        if a.scans[side].epoch == at { a.location.panes.set(side,p); continue }
-        let next = ScanCache { epoch: at }
-        if at is .Some(j) { let e = a.file.load(j)?; next.peaks = move e.peaks }
-        a.scans[side] = move next
-        if p.grid_epoch != at { p.clear_grid() }
-        if a.grid_drag is .Some(d) && d.side == side { a.grid_drag = .None }
-        a.location.panes.set(side,p)
+// Commit one visit after its page, satellite and cursor have settled. Choosing
+// the current value again must preserve both Back and Forward, even at capacity.
+pub fn Analysis.remember(mut a: Analysis, previous: Location) {
+    if a.length() == 0 || previous == a.location { return }
+    if a.back.is_empty() || a.back[a.back.len()-1] != previous {
+        if a.back.len() == 64 { let _ = a.back.remove(0) ?? Location {} }
+        a.back.push(previous)
     }
+    a.ahead.clear()
 }
 
 pub fn Analysis.seek(mut a: Analysis, index: u64) needs { std.sys.Fs } fails { receiver.Error } {
@@ -256,10 +229,29 @@ pub fn Analysis.seek(mut a: Analysis, index: u64) needs { std.sys.Fs } fails { r
     a.scan_cache()?
 }
 
-pub fn Analysis.jump(mut a: Analysis, at: u64) needs { std.sys.Fs } fails { receiver.Error } {
-    a.remember()
+pub fn Analysis.pause_at(mut a: Analysis, at: u64) needs { std.sys.Fs } fails { receiver.Error } {
     a.follow = false; a.playing = false
     a.seek(at)?
+}
+
+pub fn Analysis.jump(mut a: Analysis, at: u64) needs { std.sys.Fs } fails { receiver.Error } {
+    let previous = a.location
+    a.pause_at(at)?
+    a.remember(previous)
+}
+
+test "reselecting a location preserves forward history and the oldest of 64 visits" {
+    let a = Analysis {}
+    for i in 0..66u64 { a.file.marks.push(library.mark(receiver.Epoch { sample: i+1, total: 66 })) }
+    for i in 1..65u64 {
+        let previous = a.location; a.location.epoch = i; a.remember(previous)
+    }
+    a.ahead.push(Location { epoch: 65 })
+    let same = a.location
+    a.remember(same)
+    assert a.back.len() == 64 && a.back[0].epoch == 0 && a.ahead.len() == 1
+    a.location.panes.left.prn = 16; a.remember(same)
+    assert a.back.len() == 64 && a.back[0].epoch == 1 && a.back[63] == same && a.ahead.is_empty()
 }
 
 pub fn Analysis.history(mut a: Analysis, forward: bool) needs { std.sys.Fs } fails { receiver.Error } {
@@ -286,6 +278,7 @@ pub struct Desk {
     key_steps: Vec<KeyStep> = [],
     calendar: Calendar = Calendar {},
     panel: Panel = .Closed, settings: bool = false, focus: bool = false, config_open: bool = false,
+    panel_origin: ui.Id = ui.Id.none(),
     settings_page: SettingsPage = .General, settings_size: ui.Size = ui.Size.new(744.0,488.0),
     theme_due: u64 = 0, theme_unknown: bool = false,
     folds: [Option<bool>; 7] = [.None; 7],
@@ -369,6 +362,7 @@ pub fn Desk.select(mut s: Desk, id: i64) needs { std.sys.Fs } fails { receiver.E
     }
     let r = s.runs[i]
     let next = Analysis { cm: r.cm_source() }
+    next.start_overview()
     next.file = library.Replay { id, folder: s.store.folder(id), phase: r.phase }
     let request: Option<std.Box<IndexRead>> = .None
     if r.phase == .Complete || r.summary.epochs > 0 || (r.phase == .Interrupted && r.summary.history.is_none() && (std.sys.Fs.exists("${next.file.folder}/index") ?? false)) {

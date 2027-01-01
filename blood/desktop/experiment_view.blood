@@ -1,18 +1,19 @@
 namespace gnsscope
 
+pub fn experiment_footer(mut v: ui.View<Msg>, s: Desk, k: Ink) {
+    v.row("choose",ui.Box { h: fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
+        cell(mut v,"count",k.t("${s.experiment.selection.ids.len()} / 8 runs","已选 ${s.experiment.selection.ids.len()} / 8 个任务"),.Fill,k.muted,12.0,ui.FACE_MEDIUM)
+        action_button(mut v,k,"reset",.Reset,k.t("Reset","重置"),.Experiment(.Reset),.Quiet)
+        if s.saving { button(mut v,k,"stop",k.t("Cancel operation","取消操作"),.StopExport,.Normal) }
+        else { action_button(mut v,k,"apply",.Compare,k.t("Calculate","开始对比"),.Calculate,.Primary,fixed(118.0),32.0) }
+    }
+}
+
 pub fn experiment_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
-    let spec = field_style(mut v,k)
     let e = s.experiment
     let p = e.selection
     let gps = p.clock == .Gps
     let fifth = s.has_family(.L5)
-    v.row("choose",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        label(mut v,"${p.ids.len()} / 8    ${k.t("Completed runs","已完成任务")}",k.accent,13.0,ui.FACE_MEDIUM)
-        v.space()
-        button(mut v,k,"reset",k.t("Reset","重置"),.Experiment(.Reset))
-        if s.saving { button(mut v,k,"stop",k.t("Cancel operation","取消操作"),.StopExport,.Normal) }
-        else { button(mut v,k,"apply",k.t("Calculate","开始对比"),.Calculate,.Primary,fixed(106.0)) }
-    }
     label(mut v,k.t("Choose 2–8 runs or one run with an independent reference.","选择 2–8 个任务，或为单个任务指定独立真值。"),k.muted,12.0)
     let n = 0u64
     for r in s.runs {
@@ -22,8 +23,13 @@ pub fn experiment_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
         let selected = p.find(id)
         let name = s.title(r)
         v.row("run-$id",ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            let tag = if selected.is_some() { "✓  #$id" } else { "#${id}" }
-            button(mut v,k,"select","$tag   ${r.config.signal_id()}   $name",.Experiment(.Toggle(id)),if selected.is_some() { .Selected } else { .Normal },.Fill,31.0)
+            let title = "#$id   ${r.config.signal_id()}   $name"
+            let style = v.style((if selected.is_some() { Tone.Selected } else { Tone.Normal }).style(k))
+            v.row("select",ui.Box { style, h: fixed(31.0), pad: ui.Insets.xy(8.0,0.0), gap: 6.0, align: .Center }) { mut v =>
+                glyph(mut v,if selected.is_some() { .Check } else { .Plus },if selected.is_some() { k.accent } else { k.muted })
+                cell(mut v,"label",title,.Fill,if selected.is_some() { k.accent } else { k.text },12.0,ui.FACE_MEDIUM)
+            }
+            v.on_click(.Experiment(.Toggle(id))); v.describe_switch(selected.is_some()); v.describe_label(title); hint(mut v,title)
             if selected is .Some(j) {
                 button(mut v,k,"base",k.t("Baseline","基线"),.Experiment(.Baseline(id)),chosen(p.base == id),fixed(79.0))
                 let source = match p.origins[j] { .Unknown => k.t("Unknown","来源未知"), .Recorded => k.t("Recorded","实录"), .Synthetic => k.t("Synthetic","仿真") }
@@ -37,11 +43,13 @@ pub fn experiment_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     v.row("time",ui.Box { gap: 6.0, align: .Center }) { mut v =>
         if fifth { label(mut v,k.t("Elapsed · s","文件相对时间 · s"),k.accent,12.0) }
         else { button(mut v,k,"basis",if gps { "GPS" } else { k.t("Elapsed · s","相对时间 · s") },.Experiment(.Time),.Normal,fixed(110.0)) }
-        v.field("start",if gps { k.t("Start week:s","起始周:秒") } else { k.t("Start · s","起始 · s") },p.start,spec) { move text => .Experiment(.Start(move text)) }
-        v.field("end",if gps { k.t("End week:s","结束周:秒") } else { k.t("End · s","结束 · s") },p.end,spec) { move text => .Experiment(.End(move text)) }
+        let start = field_style(mut v,k,p.start.is_empty()); let end = field_style(mut v,k,p.end.is_empty())
+        v.field("start",if gps { k.t("Start week:s","起始周:秒") } else { k.t("Start · s","起始 · s") },p.start,start) { move text => .Experiment(.Start(move text)) }
+        v.field("end",if gps { k.t("End week:s","结束周:秒") } else { k.t("End · s","结束 · s") },p.end,end) { move text => .Experiment(.End(move text)) }
     }
     if fifth { label(mut v,k.t("L5 uses each file’s own start. Static reference only.","L5 按各自文件起点对齐，仅支持静态真值。"),k.amber,12.0) }
     v.row("prn",ui.Box { gap: 9.0, align: .Center }) { mut v =>
+        let spec = field_style(mut v,k,e.prn.is_empty())
         v.field("prn",k.t("PRN · blank for all satellites","PRN · 留空选择全部卫星"),e.prn,spec) { move text => .Experiment(.Prn(move text)) }
         if s.has_family(.L2C) {
             let mode = match p.locks { .Data => "CM", .Pilot => "CL", .Both => "CM + CL" }
@@ -53,13 +61,14 @@ pub fn experiment_picker(mut v: ui.View<Msg>, s: Desk, k: Ink) {
         label(mut v,k.t("Independent truth · WGS84 ECEF (m)","独立真值 · WGS84 ECEF（米）"),k.text,13.0,ui.FACE_MEDIUM)
         v.space(); button(mut v,k,"clear",k.t("Clear","清除"),.Experiment(.Clear))
     }
+    let spec = field_style(mut v,k,e.fixed.is_empty())
     v.field("ecef",k.t("Static position · X, Y, Z","静态位置 · X, Y, Z"),e.fixed,spec) { move text => .Experiment(.Ecef(move text)) }
     v.row("reference",ui.Box { gap: 6.0 }) { mut v =>
-        v.field("path",k.t("Reference CSV path","真值 CSV 路径"),e.csv,spec) { move text => .Experiment(.Csv(move text)) }
-        button(mut v,k,"file",k.t("Browse…","浏览…"),.Experiment(.Browse),.Normal)
+        let path = field_style(mut v,k,e.csv.is_empty())
+        v.field("path",k.t("Reference CSV path","真值 CSV 路径"),e.csv,path) { move text => .Experiment(.Csv(move text)) }
+        action_button(mut v,k,"file",.Folder,k.t("Browse…","浏览…"),.Experiment(.Browse))
     }
     label(mut v,if fifth { "x_m, y_m, z_m" } else { "[gps_week, gps_sow,] x_m, y_m, z_m" },k.muted,12.0)
-    if !s.saving { button(mut v,k,"calculate",k.t("Calculate comparison","开始对比"),.Calculate,.Primary,.Fill,32.0) }
 }
 
 priv fn metric_title(k: Ink, m: analysis.Metric) -> str {
@@ -117,7 +126,8 @@ pub fn experiment_view(mut v: ui.View<Msg>, s: Desk, k: Ink, study: analysis.Pre
         if !s.saving {
             if w > 640.0 { label(mut v,k.t("Full report","完整报告"),k.muted,11.0) }
             for ext in ["html","csv","json"] { button(mut v,k,ext,std.text.ascii_upper_str(ext),.Publish(ext.clone()),.Normal) }
-            button(mut v,k,"figure",k.t("Figure…","图表…"),.Show(.Figure),.Primary)
+            let origin = v.scope_id().child("figure")
+            button(mut v,k,"figure",k.t("Figure…","图表…"),.Dialog(.Figure,origin),.Primary)
         }
     }
     let columns = if w >= 710.0 { 10u64 } else { 5u64 }

@@ -91,11 +91,13 @@ priv fn pair_source(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, firs
 
 priv fn pair_jump(mut v: ui.View<Msg>, k: Ink, side: u64, forward: bool, target: Option<u64>) {
     let id = if forward { "next" } else { "previous" }
-    let arrow = if forward { "›" } else { "‹" }
-    if target.is_none() { cell(mut v,id,arrow,fixed(28.0),k.faint,15.0,ui.FACE_REGULAR,.Center); return }
+    let icon: Icon = if forward { .Next } else { .Previous }
+    if target.is_none() {
+        v.row(id,ui.Box { w: fixed(26.0), h: fixed(26.0), justify: .Center, align: .Center }) { mut v => glyph(mut v,icon,k.line) }
+        return
+    }
     let name = if forward { k.t("Next matched snapshot","下一个匹配快照") } else { k.t("Previous matched snapshot","上一个匹配快照") }
-    button(mut v,k,id,arrow,.Matched(side,forward),.Normal,fixed(28.0),24.0,15.0)
-    v.describe_label(name); hint(mut v,name)
+    tool(mut v,k,id,icon,name,.Matched(side,forward),.Normal,26.0)
 }
 
 priv fn pair_table(mut v: ui.View<Msg>, k: Ink, a: InstantValues, b: InstantValues, position: bool, start: u64, end: u64, w: f32) {
@@ -103,7 +105,8 @@ priv fn pair_table(mut v: ui.View<Msg>, k: Ink, a: InstantValues, b: InstantValu
     let labels = [k.t("Locked satellites","锁定卫星数"),k.t("Mean C/N₀ · dB-Hz","平均 C/N₀ · dB-Hz"),
         k.t("Qualified ranges","合格伪距"),k.t("Used in fix","参与定位"),k.t("Height · m","高程 · m"),
         k.t("Speed · m/s","速度 · m/s"),"PDOP",k.t("Residual RMS · m","残差 RMS · m")]
-    let col = ((w-160.0)/3.0).clamp(78.0,119.0)
+    // Even in a 340 pt half-table this leaves 121 pt for the metric label.
+    let col = ((w-160.0)/3.0).clamp(67.0,119.0)
     v.col("part-$start",ui.Box { w: fixed(w), gap: 1.0 }) { mut v =>
         v.row("head",ui.Box { h: fixed(21.0), gap: 6.0, align: .Center }) { mut v =>
             cell(mut v,"metric",k.t("Metric","指标"),.Fill,k.faint,11.5)
@@ -147,13 +150,11 @@ priv fn pair_field(mut v: ui.View<Msg>, k: Ink, key: str, field: Field) {
     if !raw.is_empty() { v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }; hint(mut v,raw) }
 }
 
-priv fn pair_settings(mut v: ui.View<Msg>, k: Ink, s: Desk, w: f32) {
+priv fn pair_settings(mut v: ui.View<Msg>, k: Ink, s: Desk, w: f32, changed: [u64]) {
     let a = s.baseline.settings; let b = s.saved
-    let changed = changes(a,b)
     if changed.is_empty() { label(mut v,k.t("Same displayed settings","所示参数相同"),k.muted,11.5); return }
-    let arrow = if s.analysis.changes_open { "▾" } else { "▸" }
     let label = k.t("Input and receiver changes","输入和接收机参数差异")
-    button(mut v,k,"changes","$arrow  $label   ${changed.len()}",.ChangedSettings,.Quiet,.Hug,24.0,11.5)
+    action_button(mut v,k,"changes",if s.analysis.changes_open { .Down } else { .Next },"$label   ${changed.len()}",.ChangedSettings,.Quiet,.Hug,24.0,11.5)
     if !s.analysis.changes_open { return }
     for i in changed {
         let field = b.fields[i]
@@ -166,27 +167,33 @@ priv fn pair_settings(mut v: ui.View<Msg>, k: Ink, s: Desk, w: f32) {
     }
 }
 
-pub fn elapsed_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+// Return the space needed above the candidate table, including its divider
+// and gaps. A pinned comparison can grow by a row per changed field.
+pub fn elapsed_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) -> f32 {
     let pin = s.baseline
     let source = s.index(pin.id)
+    let changed: Vec<u64> = if source.is_some() { changes(pin.settings,s.saved) } else { [] }
+    let position = if source is .Some(j) { run.config.family != .L5 && s.runs[j].config.family != .L5 } else { false }
+    let hit = s.analysis.aligned.at(s.analysis.location.epoch)
     v.col("elapsed",ui.Box { gap: 4.0 }) { mut v =>
         v.row("tools",ui.Box { h: fixed(28.0), gap: 6.0, align: .Center }) { mut v =>
-            cell(mut v,"title",k.t("File time comparison","按文件时间对照"),.Fill,k.text,13.5,ui.FACE_SEMIBOLD)
+            glyph(mut v,.Clock,k.muted)
+            cell(mut v,"title",if w < 550.0 && source.is_some() { k.t("File time","文件时间") } else { k.t("File time comparison","按文件时间对照") },.Fill,k.text,13.5,ui.FACE_SEMIBOLD)
+            if source.is_none() && w >= 700.0 { label(mut v,k.t("Pin a run, then open Compare in a second run.","固定参考任务，再打开另一任务的对比页。"),k.muted,11.5) }
             let title = if source.is_some() { k.t("Replace reference","替换参考") } else { k.t("Pin this run","设为参考") }
-            button(mut v,k,"pin",title,.PinRun(true),.Normal,.Hug,26.0)
+            action_button(mut v,k,"pin",.Pin,title,.PinRun(true),.Normal,.Hug,26.0,12.0)
             if source.is_some() {
                 button(mut v,k,"open",k.t("Runs…","选任务…"),.Show(.Library),.Normal,.Hug,26.0)
                 button(mut v,k,"clear",k.t("Clear","清除"),.PinRun(false),.Quiet,.Hug,26.0)
             }
         }
         let .Some(j) = source else {
-            label(mut v,k.t("Pin a run, then open Compare in a second run.","固定参考任务，再打开另一任务的对比页。"),k.muted,11.5); return
+            if w < 700.0 { label(mut v,k.t("Pin a run, then open Compare in a second run.","固定参考任务，再打开另一任务的对比页。"),k.muted,11.5) }
+            return
         }
         let a = s.analysis; let at = a.location.epoch; let current = a.file.marks[at]
-        let hit = a.aligned.at(at)
         let reference = if hit.reference is .Some(i) { pin.rows[i] } else { InstantValues {} }
         let reading = InstantValues.from_mark(current)
-        let position = run.config.family != .L5 && s.runs[j].config.family != .L5
         pair_source(mut v,s,k,s.runs[j],true,pin.rows.len()); pair_source(mut v,s,k,run,false,a.length())
         v.row("time",ui.Box { gap: 7.0, h: fixed(28.0), align: .Center }) { mut v =>
             pair_jump(mut v,k,side,false,hit.previous)
@@ -201,16 +208,24 @@ pub fn elapsed_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side
         }
         if hit.reference.is_none() { label(mut v,k.t("No reference snapshot at this file time.","此文件时刻没有参考快照。"),k.amber,12.0) }
         if !position { label(mut v,k.t("L5 excludes cross-run position pairing.","含 L5 的任务不配对跨任务位置。"),k.amber,11.5) }
-        if w >= 868.0 {
+        if w >= COMPARE_COLUMNS {
             v.row("metrics",ui.Box { gap: 20.0 }) { mut v =>
                 pair_table(mut v,k,reference,reading,position,0,4,(w-20.0)*0.5)
                 pair_table(mut v,k,reference,reading,position,4,8,(w-20.0)*0.5)
             }
         } else { pair_table(mut v,k,reference,reading,position,0,8,w) }
         label(mut v,k.t("Each file starts at zero. GPS times can differ.","分别从各自文件起点计时，GPS 时刻可能不同。"),k.faint,11.5)
-        pair_settings(mut v,k,s,w)
+        pair_settings(mut v,k,s,w,changed)
     }
     line(mut v,k,"elapsed-rule")
+    if source.is_none() { return if w >= 700.0 { 43.0 } else { 63.0 } }
+    // Tools, two sources, timestamp, metric rows, note, disclosure, gaps and rule.
+    let height = 28.0f32+38.0+28.0+117.0+18.0+24.0+24.0+15.0
+    if w < COMPARE_COLUMNS { height += if position { 96.0f32 } else { 72.0f32 } }
+    if !position { height += 20.0 }
+    if hit.reference.is_none() { height += 20.0 }
+    if s.analysis.changes_open { height += 23.0*changed.len().to_f32() }
+    height
 }
 
 test "snapshot deltas distinguish an empty list, zero locks and held solutions" {

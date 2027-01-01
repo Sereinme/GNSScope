@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Overview](../README.md) · [Architecture](../docs/adr/0007-blood-workbench.md) · [Tests and benchmarks](../docs/blood/validation.md)
 
-This guide covers `rewrite/blood` and `GNSScope 0.8.9-blood.1`. The receiver, queue, replay, plots and native window share one executable. Rust and Rune are needed only for the [reference implementation](https://github.com/Sereinme/GNSScope/tree/main) and comparisons against it.
+This guide covers `rewrite/blood` and `GNSScope 0.8.9-blood.2`. The receiver, queue, replay, plots and native window share one executable. Rust and Rune are needed only for the [reference implementation](https://github.com/Sereinme/GNSScope/tree/main) and comparisons against it.
 
 ## Build
 
@@ -35,14 +35,21 @@ macOS may ask for permission when you first open recordings and companion files 
 
 ## Inspect a run
 
-An empty library shows a simulated sky with eight satellites. In an existing library, open **Commands** and choose **Show simulated receiver example**. The initial cursor is at 4.000 s. The preview stays in memory. **Save demo** runs the same scenario through the queue and creates a permanent record.
+An empty library shows a simulated sky with eight satellites. In an existing library, open **Commands** and choose **Show simulated receiver example**. The preview stays in memory. **Save demo run** in the inspector runs the same scenario through the queue and creates a permanent record.
 
-1. Select **G16** in **Overview**. At 4.000 s, all eight satellites are locked and seven enter the solution. The table distinguishes a qualified range from a measurement used by the solver.
-2. Under **Key events**, open **G16 Confirmed loss**. In **Tracking** the previous confirmed reading is at 5.100 s. The gap begins at 5.200 s. Use **Split** to follow G03 alongside it. Pin the inspector to keep a reading while moving the shared cursor.
-3. Jump to **Lock restored** at 6.400 s. Open **Acquisition** and select G16. The scan at 6.398 s found a peak at −750 Hz and lag 3,178 samples with a peak-to-mean ratio of 137.4. A detected peak and a confirmed lock are separate events.
-4. In **Navigation**, check message and orbit availability. In **Observations**, inspect range status and residuals. **Position** shows the selected solution. **Compare** shows its raw WLS, Hatch and Kalman candidates. Viewing a candidate leaves the archived selection unchanged.
+1. **Overview** opens with **G16** selected at 4.000 s. All eight satellites have lock and qualified ranges. Seven enter the fix. G03 has no residual or recorded direction, so it appears in the table only. The horizontal path uses the same scale east and north.
+2. Open **Acquisition**. G16's latest search at the cursor started at 0.998 s. The arrows browse earlier and later searches for this satellite up to the cursor. **All SVs** returns to the full search history. Neither action moves the replay cursor.
+3. Under **Key events**, open **G16 Confirmed loss**. The last confirmed reading is at 5.100 s. At 5.200 s all four tracking traces break. Choose **Compare satellite…** and G03 to follow both channels on the same clock. In a narrow window, select a pane by its title.
+4. Jump to **Lock restored** at 6.400 s. Return to **Acquisition** for G16. The 6.398 s search found a peak at −750 Hz and lag 3,178 samples with a peak-to-mean ratio of 137.4. A detected peak and a confirmed lock are separate events.
+5. In **Navigation**, check messages and ephemerides. In **Observations**, check range status. **Position** shows the selected solution, its history and signed residuals. **Compare** shows the paths and coverage of the raw WLS, Hatch and Kalman candidates. Viewing a candidate leaves the archived selection unchanged.
 
 The outage is scripted. The example computes the acquisition grid, spectrum, correlators and solution candidates. Use **Built-in examples** for a single reference signal or a zero-input control. Examples reject external assistance.
+
+### Read the satellite table
+
+New runs start in **Rows**, except for CM diagnostics. Hover over a trace to preview the time, satellite and C/N₀. The table stays at the replay cursor until you click. Select a column heading to sort or use the arrows above the table to reveal other columns. Press **G** to enlarge the history and set A/B markers. **Overlay** puts traces on a single plot. **Bars** compares the current level with the run mean and peak. Each pane restores its saved mode, including the overlay used by older runs.
+
+A dash marks a missing reading. A weak C/N₀ carries an asterisk. Between scheduled fixes, **Last fix** gives the age of the last solution. The quality strip reports only measurements and solutions at the current epoch. Pin the inspector to retain one epoch and satellite while moving the shared cursor.
 
 ### Keyboard and measurements
 
@@ -122,7 +129,9 @@ db="$out/demo.sqlite3"
 "$g" --render "$db" "$out/loss.png" 1 loss-split 1568 1000 en dark G16 --epoch 51
 ```
 
-The run contains 120 epochs and 100 fixes. The G16 loss at sample 20,800,000 has epoch index 51 and event slot 0. Its adjacent confirmed readings have indices 50 and 63. Use `--export` for observations, solutions, frames, events, symbols, acquisition or the full `jsonl` stream. `--plot` and `--figure` select SVG, vector PDF, 300 dpi PNG, CSV or JSON by extension. Use a new destination on a filesystem that supports hard links. `--help` lists the available plot and metric names.
+The run contains 120 epochs and 100 fixes. The window numbers epochs from 1. The archive and CLI use indices from 0. The G16 loss at sample 20,800,000 appears as **Epoch #52** and has index 51 and event slot 0. Its adjacent confirmed readings have indices 50 and 63. For `--render`, use `overview` for the saved mode or select `overview-rows`, `overview-overlay` or `overview-bars` explicitly.
+
+Use `--export` for observations, solutions, frames, events, symbols, acquisition or the full `jsonl` stream. `--plot` and `--figure` select SVG, vector PDF, 300 dpi PNG, CSV or JSON by extension. Use a new destination on a filesystem that supports hard links. `--help` lists the available plot and metric names.
 
 Choose **Experiment comparison** to study two to eight completed runs, or one with independent truth. To check reproducibility, run the same demo a second time and compare both archives.
 
@@ -138,7 +147,7 @@ cmp "$out/study.html" "$out/checked.html"
 
 File time is the default. `--gps` selects GPS time. For a fixed position use `--ecef X,Y,Z` in metres or `--truth` with a CSV headed `x_m,y_m,z_m` and one row. A moving reference uses `gps_week,gps_sow,x_m,y_m,z_m` in strictly increasing time order. The reader accepts up to 128 MiB and interpolates gaps of at most two seconds. If any run uses L5, use file time and static truth only. Cross-run height and position differences are unavailable for L5.
 
-The HTML is readable offline. Recalculation needs the archived runs and, for a moving reference, the original CSV as the last argument. It checks the record and reference digests and requires byte-identical HTML. Reports contain recording names, settings and coordinates. Review them before sharing.
+The HTML is readable offline. Recalculation needs the archived runs and, for a moving reference, the original CSV as the last argument. It checks the record and reference digests and requires byte-identical HTML. Reports from `0.8.9-blood.1` retain their original version when recomputed. Reports contain recording names, settings and coordinates. Review them before sharing.
 
 ## History and backup
 

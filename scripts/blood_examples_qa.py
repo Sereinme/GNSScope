@@ -201,6 +201,16 @@ def check(binary, root, threads):
             tagged = root/'G16.png'
             call('--render', db, tagged, 1, 'overview', 1440, 900, 'zh', 'dark', 'g16', '--epoch', 51)
             require(tagged.read_bytes() == captures[1], 'prefixed PRN selected a different satellite')
+            modes = []
+            for mode in ('rows', 'overlay', 'bars'):
+                image = root/f'{mode}.png'
+                call('--render', db, image, 1, 'overview-'+mode, 1440, 900, 'zh', 'dark', 'G16', '--epoch', 51)
+                modes.append(image.read_bytes())
+            require(modes[0] == captures[1] and len(set(modes)) == 3, 'fresh overview or a C/N0 mode changed')
+            preview, chosen = root/'preview.png', root/'preview-selected.png'
+            call('--render', db, preview, 0, 'preview', 1280, 800, 'en', 'light')
+            call('--render', db, chosen, 0, 'preview', 1280, 800, 'en', 'light', 'G16', '--epoch', 39)
+            require(preview.read_bytes() == chosen.read_bytes(), 'default preview or empty Back history changed')
             call('--render', db, root/'loss.png', 1, 'loss', 1440, 900, 'zh', 'dark', 'G16', '--epoch', 51)
             require(json.loads(call('--jobs', db)) == [run], 'rendering changed the replay')
         elif source == 'reference':

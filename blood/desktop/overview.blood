@@ -1,0 +1,152 @@
+namespace gnsscope
+
+// Always count the *current* qualification and solution independently. A held
+// solution is labelled separately and cannot supply DOP or RMS to this strip.
+pub fn quality_values(e: receiver.Epoch) -> [str; 5] {
+    let used = if e.pvt_due == .Some(false) { "—" } else { "0" }
+    let ranges = if e.range_snapshot() { "${e.ranges}" } else { "—" }
+    let pdop = "—"; let rms = "—"
+    if e.candidates.choice() is .Some(f) {
+        used = "${f.count}"
+        if f.fields().pdop { pdop = fmt(f.dop.pdop,2) }
+        if f.fields().rms { rms = "${fmt(f.rms,3)} m" }
+    }
+    ["${e.locks} / ${e.rows.len()}",ranges,used,pdop,rms]
+}
+
+test "tracking between positions distinguishes an unsampled range from zero qualified ranges" {
+    let e = receiver.Epoch { sample: 100, total: 500, pvt_due: .Some(false) }
+    assert quality_values(e) == ["0 / 0","—","—","—","—"]
+    e.pvt_due = .Some(true)
+    assert quality_values(e) == ["0 / 0","0","0","—","—"]
+}
+
+priv fn quality(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, w: f32) {
+    let short = w < 620.0
+    let names = [k.t("Locked","锁定卫星"),k.t("Qualified","合格伪距"),k.t("In fix","参与定位"),"PDOP",if short { "RMS" } else { k.t("Residual RMS","残差 RMS") }]
+    let values = quality_values(e)
+    v.row("metrics",ui.Box { h: fixed(60.0), pad: ui.Insets.xy(0.0,8.0), gap: if short { 6.0 } else { 14.0 }, align: .Center }) { mut v =>
+        for i in 0..5u64 {
+            if i > 0 { line(mut v,k,"rule-$i",true) }
+            let ink = if values[i] == "—" { k.faint } else if i == 2 && values[i] != "0" { k.accent } else { k.text }
+            v.col_ix(i,ui.Box { gap: 1.0 }) { mut v =>
+                cell(mut v,"name",names[i],.Fill,k.muted,11.5,ui.FACE_MEDIUM)
+                cell(mut v,"value",values[i],.Fill,ink,if short { 16.0 } else { 19.5 },ui.FACE_SEMIBOLD)
+            }
+        }
+    }
+}
+
+pub fn plot_title(mut v: ui.View<Msg>, k: Ink, icon: Icon, title: str, info: str = "", accent: bool = false) {
+    v.row("title",ui.Box { h: fixed(32.0), gap: 5.0, align: .Center }) { mut v =>
+        glyph(mut v,icon,k.muted)
+        label(mut v,title,k.text,14.0,ui.FACE_SEMIBOLD); v.describe_heading()
+        cell(mut v,"info",info,.Fill,if accent { k.accent } else { k.faint },11.5,ui.FACE_MEDIUM,.Right)
+    }
+}
+
+pub fn solution_summary(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, family: radio.Family, side: u64, w: f32, h: f32) {
+    let fix = e.candidates.choice()
+    let held = fix.is_none() && e.held_fix.is_some()
+    let title = if held { k.t("Last fix","上次定位") } else { k.t("Position","当前定位解") }
+    let method = if held { "${k.t("Age","解龄")} ${show_val(e.held_age_ms)} ms" }
+        else if fix.is_some() { candidate_name(k,e.candidates.selected ?? .Raw) } else { "" }
+    plot_title(mut v,k,.Position,title,method,!held)
+    if held { fix = e.held_fix }
+    let .Some(f) = fix else {
+        let why = if e.pvt_due == .Some(false) { k.t("Tracking only between fixes","定位间隔内的跟踪快照") }
+            else if e.ranges == 0 { k.t("No qualified ranges","当前历元无合格伪距") } else { k.t("No fix this epoch","当前历元无定位解") }
+        no_data(mut v,k,"no-position",why,h-80.0)
+        action_button(mut v,k,"navigation",.Navigation,k.t("Inspect navigation","查看导航电文"),.Page(side,.Navigation),.Quiet,.Fill)
+        return
+    }
+    let g = f.llh; let q = f.fields()
+    v.col("coordinates",ui.Box { gap: ((h-177.0)/7.0).clamp(0.0,8.0) }) { mut v =>
+        pair(mut v,k,k.t("Latitude","纬度"),"${fmt(g.lat/navigation.DEG,7)}°")
+        pair(mut v,k,k.t("Longitude","经度"),"${fmt(g.lon/navigation.DEG,7)}°")
+        pair(mut v,k,if w < 218.0 { k.t("Height","椭球高") } else { k.t("Ellipsoid height","椭球高") },"${fmt(g.height,2)} m")
+        pair(mut v,k,k.t("Speed","速度"),if f.speed() is .Some(x) { "${fmt(x,3)} m/s" } else { "—" })
+        if q.hdop || q.vdop {
+            let hdop = if q.hdop { fmt(f.dop.hdop,2) } else { "—" }; let vdop = if q.vdop { fmt(f.dop.vdop,2) } else { "—" }
+            pair(mut v,k,"HDOP / VDOP","$hdop  /  $vdop")
+        }
+        line(mut v,k,"time")
+        if held { label(mut v,k.t("No new fix this epoch","本历元未更新定位解"),k.amber,12.0) }
+        else if e.week_conflict { label(mut v,k.t("Conflicting weeks","周号来源冲突"),k.amber,12.0) }
+        else if e.system is .Some(t) {
+            let system = if family == .B1I { "BDT" } else { "GPS" }
+            pair(mut v,k,k.t("$system week","$system 周"),"${t.week}")
+            pair(mut v,k,k.t("TOW","周内秒"),"${fmt(t.tow,3)} s")
+        } else if e.short_week is .Some(week) {
+            pair(mut v,k,"WN mod 1024","$week"); pair(mut v,k,k.t("TOW","周内秒"),"${opt(e.tow,3)} s")
+        }
+    }
+}
+
+priv fn spatial(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, w: f32, h: f32) {
+    let wide = w >= 655.0
+    let sky = if wide { (w*0.278).clamp(173.0,352.0) } else { w*0.45 }
+    let solution = if wide { (w*0.30).clamp(204.0,338.0) } else { w-sky-25.0 }
+    let path = w-sky-solution-50.0
+    v.row("overview-plots",ui.Box { h: fixed(h), gap: 12.0 }) { mut v =>
+        v.col("geometry",ui.Box { w: fixed(sky) }) { mut v =>
+            plot_title(mut v,k,.Sky,k.t("Sky plot","天空图"),if sky < 186.0 { "" } else { k.t("Az / El","方位 / 仰角") })
+            let available = false
+            for row in a.current.rows { if library.direction(row).is_some() { available = true; break } }
+            if available { sky_view(mut v,k,a,side,run.config.family,sky,h-40.0) }
+            else { no_data(mut v,k,"no-sky",k.t("No sky positions","本历元无方位与仰角"),h-40.0) }
+        }
+        line(mut v,k,"first",true)
+        if wide {
+            v.col("path",ui.Box { w: fixed(path) }) { mut v =>
+                plot_title(mut v,k,.Path,k.t("Horizontal path","水平轨迹"),"E / N  ·  m")
+                path_chart(mut v,k,a,path,h-60.0,false,side)
+                path_origin(mut v,k,a,side,run.config.rate.to_f64(),path)
+            }
+            line(mut v,k,"second",true)
+        }
+        v.col("solution",ui.Box { w: fixed(solution) }) { mut v =>
+            solution_summary(mut v,k,a.current,run.config.family,side,solution,h)
+        }
+    }
+}
+
+pub fn overview(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, w: f32, h: f32, mut plots: PlotCache) {
+    let p = a.location.panes.at(side); let rate = run.config.rate.to_f64()
+    let row = (26.0+(h-589.0)/22.0).floor().clamp(24.0,34.0)
+    let spatial_h = (h-159.0-8.0*row).clamp(183.0,316.0)
+    quality(mut v,k,a.current,w)
+    line(mut v,k,"section")
+    if reference_xyz(a).is_some() || a.current.held_fix.is_some() {
+        spatial(mut v,k,a,run,side,w,spatial_h)
+        line(mut v,k,"history-rule")
+    } else {
+        v.row("qualification",ui.Box { h: fixed(38.0), gap: 7.0, align: .Center }) { mut v =>
+            glyph(mut v,.Position,k.muted)
+            let why = if a.current.pvt_due == .Some(false) { k.t("Tracking snapshot","跟踪快照") } else { k.t("Waiting for a position fix","尚未获得定位解") }
+            cell(mut v,"state",why,.Fill,k.muted,13.0,ui.FACE_MEDIUM)
+            label(mut v,k.t("${a.current.decoded} frames","已解码 ${a.current.decoded} 帧"),k.faint,12.0)
+            action_button(mut v,k,"navigation",.Navigation,k.t("Navigation","查看导航电文"),.Page(side,.Navigation),.Normal)
+        }
+        line(mut v,k,"history-rule")
+    }
+    if p.levels == .Some(.Rows) { overview_table(mut v,k,a,run,side,w,row,mut plots) }
+    else {
+        v.col("history",ui.Box { w: fixed(w), gap: 7.0, pad: ui.Insets.xy(0.0,10.0) }) { mut v =>
+            traces(mut v,k,a,run,side,.Strength,w,(h*0.32).clamp(124.0,244.0),mut plots)
+        }
+    }
+    if p.can_measure() && (p.window.is_some() || p.vertical.is_some() || p.a.is_some() || p.b.is_some() || a.box_side == .Some(side)) {
+        anchors(mut v,k,a,side,rate)
+    }
+    if p.levels != .Some(.Rows) { satellites(mut v,k,a,run.config.family,side,w) }
+    if w < 655.0 && reference_xyz(a).is_some() {
+        line(mut v,k,"spatial-rule")
+        plot_title(mut v,k,.Path,k.t("Horizontal path","水平轨迹"),"E / N  ·  m")
+        path_chart(mut v,k,a,w,196.0,false,side); path_origin(mut v,k,a,side,rate,w)
+    }
+    if a.current.candidates.choice().is_some() || a.current.held_fix.is_some() {
+        line(mut v,k,"detail-rule")
+        v.col("solution",ui.Box { gap: 4.0, pad: ui.Insets.xy(0.0,12.0) }) { mut v => fix_detail(mut v,k,a.current,run.config.family) }
+    }
+}

@@ -8,6 +8,15 @@ pub struct LevelStats { n: u64 = 0, sum: f64 = 0.0, peak: f64 = 0.0, last: u64 =
 pub struct LevelHistory {
     epochs: u64 = 0, by_prn: [LevelStats; 64] = [LevelStats {}; 64],
     present: u64 = 0, locked: u64 = 0, weak: u64 = 0,
+    priv palette: [u8; 64] = [0; 64],
+}
+
+// PRNs often share a last digit. Allocate colours on first appearance, so
+// sorting, hiding a curve or receiving a lower PRN cannot recolour a trace.
+pub fn LevelHistory.ink(h: LevelHistory, k: Ink, prn: u64) -> ui.Color {
+    if prn == 0 || prn >= 64 { return k.muted }
+    if (h.present&(1u64<<prn)) == 0 { return k.series(prn) }
+    k.series(h.palette[prn].to_u64())
 }
 
 priv fn LevelHistory.add(mut h: LevelHistory, prn: u64, value: f64) {
@@ -23,6 +32,13 @@ pub fn LevelHistory.extend(mut h: LevelHistory, marks: [library.Mark]) {
     for m in marks {
         h.epochs += 1
         if m.activity is .Some(q) {
+            let fresh = q.present & ~h.present
+            if fresh != 0 {
+                let index = h.present.popcount()
+                for prn in 1..64u64 {
+                    if (fresh&(1u64<<prn)) != 0 { h.palette[prn] = index.to_u8(); index += 1 }
+                }
+            }
             h.present |= q.present; h.locked |= q.locked; h.weak |= q.weak
         }
         if m.traces is .Some(rows) {
@@ -44,6 +60,20 @@ pub fn Analysis.satellites(a: Analysis) -> Vec<u64> {
     for prn in 1..64u64 { if (a.levels.present&(1u64<<prn)) != 0 { ids.push(prn) } }
     if ids.is_empty() { for r in a.current.rows { ids.push(r.prn) } }
     move ids
+}
+
+test "the palette separates equal last digits and stays stable when lower PRNs appear later" {
+    let m = library.mark(receiver.Epoch { sample: 1, total: 2 })
+    m.activity = .Some(library.Activity { present: (1u64<<11)|(1u64<<31)|(1u64<<63) })
+    let later = library.mark(receiver.Epoch { sample: 2, total: 2 })
+    later.activity = .Some(library.Activity { present: (1u64<<1)|(1u64<<11) })
+    let records = [m,later]
+    let live = LevelHistory {}; live.extend(records[0..1])
+    assert live.palette[11] != live.palette[31] && live.palette[31] != live.palette[63]
+    let slot = live.palette[11]
+    live.extend(records[1..])
+    let replay = LevelHistory {}; replay.extend(records)
+    assert live == replay && live.palette[11] == slot && live.palette[1] != slot
 }
 
 test "the legend retains a missing satellite and selection never seeks a replacement" {
@@ -72,7 +102,7 @@ priv fn columns(page: Page) -> Vec<SatColumn> {
         .Navigation | .Position => [.State,.Strength,.Doppler,.Message,.Week,.Health,.Status,.Used],
         .Observations => [.Strength,.Doppler,.Range,.Sigma,.Residual,.Azimuth,.Elevation,.Used,.Mean,.Peak,.Seen,.Status,.State],
         .Tracking => [.State,.Strength,.Doppler,.Lock,.Dll,.Balance,.Code,.Bit,.Frames,.Range,.Residual,.Status,.Used,.Azimuth,.Elevation],
-        _ => [.State,.Strength,.Doppler,.Range,.Azimuth,.Elevation,.Used,.Frames,.Residual,.Status],
+        _ => [.Strength,.Doppler,.Range,.Status,.Used,.Residual,.State,.Azimuth,.Elevation,.Frames],
     }
 }
 
@@ -106,10 +136,10 @@ pub fn SatelliteTable.shift(mut t: SatelliteTable, dx: f32, limit: u64) {
 
 priv fn SatColumn.title(c: SatColumn, k: Ink) -> str {
     match c {
-        .Prn => "SV", .State => k.t("State","状态"), .Strength => "C/N₀", .Doppler => k.t("Doppler · Hz","多普勒 · Hz"),
+        .Prn => "PRN", .State => k.t("State","状态"), .Strength => "C/N₀", .Doppler => k.t("Doppler · Hz","多普勒 · Hz"),
         .Frames => k.t("Frames","帧数"), .Range => k.t("Pseudorange · m","伪距 · m"), .Sigma => "σρ · m",
         .Residual => k.t("Residual · m","残差 · m"), .Status => k.t("Range status","测距状态"), .Used => k.t("Used","入解"),
-        .Azimuth => k.t("Az · °","方位 · °"), .Elevation => k.t("El · °","高度 · °"),
+        .Azimuth => k.t("Az · °","方位 · °"), .Elevation => k.t("El · °","仰角 · °"),
         .Mean => k.t("Mean","均值"), .Peak => k.t("Peak","峰值"), .Seen => k.t("Seen %","可见 %"),
         .Message => k.t("Message","电文"), .Week => k.t("Week","周号"), .Health => k.t("Health","健康"),
         .Lock => k.t("Lock","锁定度"), .Dll => "DLL · chip", .Balance => "E−L %", .Code => k.t("Code · chip","码相位 · chip"), .Bit => k.t("Bit · ms","比特 · ms"),
@@ -118,9 +148,9 @@ priv fn SatColumn.title(c: SatColumn, k: Ink) -> str {
 
 priv fn SatColumn.width(c: SatColumn, zh: bool) -> f32 {
     match c {
-        .Prn => 48.0, .State => if zh { 62.0 } else { 88.0 }, .Strength => 62.0, .Doppler => 91.0,
-        .Frames => 62.0, .Range => 118.0, .Sigma => 65.0, .Residual => 91.0,
-        .Status => if zh { 109.0 } else { 144.0 }, .Used => 54.0, .Azimuth | .Elevation => 60.0,
+        .Prn => 52.0, .State => if zh { 60.0 } else { 88.0 }, .Strength => 58.0, .Doppler => if zh { 82.0 } else { 95.0 },
+        .Frames => 59.0, .Range => if zh { 104.0 } else { 124.0 }, .Sigma => 65.0, .Residual => if zh { 76.0 } else { 96.0 },
+        .Status => if zh { 94.0 } else { 144.0 }, .Used => 51.0, .Azimuth | .Elevation => 62.0,
         .Mean | .Peak => 58.0, .Seen => 66.0, .Message => 75.0, .Week => 62.0, .Health => 80.0,
         .Lock => 64.0, .Dll => 82.0, .Balance => 69.0, .Code => 99.0, .Bit => 76.0,
     }
@@ -172,7 +202,7 @@ priv fn SatColumn.value(c: SatColumn, k: Ink, f: radio.Family, r: receiver.Row, 
     match c {
         .Prn => f.sv(r.prn), .State => channel_state(k,r,raw), .Status => if r.unaged_range.is_some() { k.t("Age unknown","龄期未知") } else { reason(k,r.status) },
         .Strength => if r.state() == .Weak && c.number(r,h,raw) is .Some(v) { "${fmt(v,1)}*" } else { opt(c.number(r,h,raw),1) },
-        .Used => if r.used { "●" } else { "—" }, .Health => health(k,r.health),
+        .Used => if r.used { k.t("Yes","是") } else { k.t("No","否") }, .Health => health(k,r.health),
         .Message | .Frames | .Week | .Bit => opt(c.number(r,h,raw),0),
         .Range => if r.unaged_range.is_some() && r.state() == .Locked { "${opt(c.number(r,h),2)}†" } else { opt(c.number(r,h),2) },
         .Sigma | .Lock => opt(c.number(r,h,raw),2), .Residual | .Code => opt(c.number(r,h,raw),3),
@@ -183,10 +213,10 @@ priv fn SatColumn.value(c: SatColumn, k: Ink, f: radio.Family, r: receiver.Row, 
 priv fn SatColumn.ink(c: SatColumn, k: Ink, r: receiver.Row, raw: bool) -> ui.Color {
     if raw && r.state() != .Locked && c is .Strength | .Doppler | .Lock | .Code | .Balance | .Dll | .Bit { return k.amber }
     match c {
-        .Prn => k.series(r.prn), .Used => if r.used { k.ok } else { k.faint },
+        .Prn => k.muted, .Used => if r.used { k.ok } else { k.faint },
         .Strength => if r.state() == .Weak { k.amber } else { k.text },
-        .State => if r.state() == .Locked { k.ok } else if r.state() is .Weak | .Trial { k.amber } else { k.faint },
-        .Status => if r.unaged_range.is_some() { k.amber } else if r.range.is_some() { k.accent } else { k.faint },
+        .State => if r.state() == .Locked { k.muted } else if r.state() == .Lost { k.red } else if r.state() is .Weak | .Trial { k.amber } else { k.faint },
+        .Status => if r.unaged_range.is_some() { k.amber } else if r.state() == .Lost { k.red } else if r.status == .Available { k.muted } else { k.faint },
         .Range => if r.unaged_range.is_some() { k.amber } else { k.text },
         .Mean | .Peak | .Seen => k.sky, .Health | .Frames | .Message | .Residual | .Sigma => k.muted,
         _ => k.text,
@@ -221,6 +251,27 @@ pub fn SatelliteTable.order(t: SatelliteTable, k: Ink, rows: [receiver.Row], h: 
 
 priv struct VisibleColumns { keys: Vec<SatColumn> = [.Prn], first: u64 = 0, limit: u64 = 0, extra: f32 = 0.0 }
 
+// Leave room for both qualification and actual use at laptop widths. Keep
+// the history width fixed while scrolling columns or toggling sort order.
+pub fn history_width(w: f32, zh: bool) -> f32 {
+    let reserved = 18.0+SatColumn.Prn.width(zh)
+    for c in columns(.Overview) {
+        reserved += c.width(zh)
+        if c == .Used && !zh || c == .Residual { break }
+    }
+    let desired = (w*0.33).clamp(150.0,495.0)
+    if w-reserved >= 190.0 { desired.min(w-reserved) } else { desired }
+}
+
+test "overview separates qualified and used at both standard widths in either language" {
+    for zh in [true,false] {
+        for w in [754.0f32,1042.0] {
+            let view = SatelliteTable {}.visible(columns(.Overview),zh,w-history_width(w,zh)-4.0)
+            assert view.keys.contains(.Strength) && view.keys.contains(.Status) && view.keys.contains(.Used)
+        }
+    }
+}
+
 priv fn SatelliteTable.visible(t: SatelliteTable, all: [SatColumn], zh: bool, width: f32) -> VisibleColumns {
     let layout = VisibleColumns {}
     let room = width-14.0-SatColumn.Prn.width(zh)
@@ -238,7 +289,37 @@ priv fn SatelliteTable.visible(t: SatelliteTable, all: [SatColumn], zh: bool, wi
     move layout
 }
 
-pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, w: f32) {
+// A missing satellite still owns a history. Use a sentinel only in the view
+// order, never a fabricated receiver row or a stale value from another epoch.
+priv fn SatelliteTable.with_history(t: SatelliteTable, mut order: Vec<SatOrder>, a: Analysis, side: u64) {
+    for prn in level_ids(a,side) {
+        if a.current.row(prn).is_some() { continue }
+        let at = order.len()
+        if t.key == .Prn {
+            while at > 0 && (if t.descending { order[at-1].prn < prn } else { order[at-1].prn > prn }) { at -= 1 }
+        }
+        order.insert(at,SatOrder { prn, index: std.u64.MAX, number: std.f64.NAN }) catch { _ => assert false }
+    }
+}
+
+priv fn level_axis(mut v: ui.View<Msg>, k: Ink, ax: Axes) {
+    let left = 7.0+SatColumn.Prn.width(k.zh)
+    v.row("axis",ui.Box { h: fixed(22.0) }) { mut v =>
+        let grid = TimeGrid.new(ax.start,ax.end,ax.w-ax.inset)
+        let next = 0.0f32
+        for i in 0..grid.count {
+            let t = grid.at(i); let label = "${fmt(t,grid.digits)} s"
+            let width = v.measure_text(label,font(11.0,ui.FACE_MEDIUM)).ceil()+2.0
+            let x = (ax.x(t)-width*0.5).clamp(0.0,ax.w-width)
+            if x < next { continue }
+            text_at(mut v,label,left+x,3.0,width,k.faint,11.0,.Center)
+            next = x+6.0
+        }
+    }
+}
+
+pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, w: f32,
+    time: Option<Axes> = .None, curves: [Polyline] = [], rate: f64 = 1.0) {
     let p = a.location.panes.at(side)
     let t = p.table ?? SatelliteTable {}
     let raw = p.raw_channels()
@@ -250,11 +331,55 @@ pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, sid
             if a.cm == .Some(.Blood) { all.push(.Dll); all.push(.Balance) }
         }
     }
-    let layout = t.visible(all,k.zh,w)
+    let reserved = if time is .Some(ax) { ax.w+4.0 } else { 0.0f32 }
+    let layout = t.visible(all,k.zh,w-reserved)
     let limit = layout.limit
-    let row = ui.Box { h: fixed(30.0), pad: ui.Insets.xy(7.0,0.0), align: .Center }
+    let height = if time is .Some(ax) { ax.h-22.0 } else if p.page == .Observations { 24.0f32 } else { 27.0f32 }
+    let row = ui.Box { h: fixed(height), pad: ui.Insets.xy(7.0,0.0), align: .Center }
     v.col("satellites",ui.Box { w: fixed(w) }) { mut v =>
-        if limit > 0 || p.page is .Observations | .Tracking {
+        if time.is_some() {
+            v.row("caption-Strength",ui.Box { h: fixed(40.0), gap: 6.0, align: .Center }) { mut v =>
+                glyph(mut v,.Signal,k.muted)
+                label(mut v,if w < 670.0 { "C/N₀" } else { k.t("Satellite history","卫星与载噪比历史") },k.text,14.0,ui.FACE_SEMIBOLD)
+                v.describe_heading()
+                let at = a.preview(side); let m = a.file.marks[at]
+                // Keep all table columns on the replay epoch. The hovered
+                // point has its own time, satellite and possibly empty value.
+                if a.hover is .Some(h) && h.side == side && h.level_prn != 0 {
+                    let (value,_) = current_level(m,h.level_prn)
+                    let text = "${f.sv(h.level_prn)}  $value"
+                    let t = "${fmt(m.sample.to_f64()/rate,3)} s"
+                    let preview = if w >= 740.0 { k.t("Preview  $t    $text dB-Hz","预览  $t    $text dB-Hz") } else { "$t   $text" }
+                    cell(mut v,"hover",preview,.Fill,k.amber,12.0,ui.FACE_MEDIUM)
+                } else if at != a.location.epoch {
+                    let text = "${fmt(m.sample.to_f64()/rate,3)} s"
+                    cell(mut v,"hover",k.t("Preview  $text","预览  $text"),.Fill,k.amber,12.0,ui.FACE_MEDIUM)
+                } else if w >= 695.0 && a.visible_gap(side) is .Some(ev) && ev.after is .Some(end) {
+                    let at = a.file.marks[end].sample
+                    let duration = fmt((at.to_f64()-ev.sample.to_f64())/rate,3)
+                    let sv = f.sv(ev.prn)
+                    let state = if a.location.epoch == end { k.t("Restored","恢复锁定") }
+                        else if a.location.epoch >= ev.row.epoch && a.location.epoch < end { k.t("Lost lock","确认失锁") } else { k.t("Gap","失锁间隔") }
+                    let time = "${fmt(ev.sample.to_f64()/rate,3)}–${fmt(at.to_f64()/rate,3)} s"
+                    let message = if w >= 860.0 { "$sv  ·  $state  $duration s    $time" } else { "$sv  ·  $state  $duration s" }
+                    let color = if a.location.epoch == end { k.ok } else if a.location.epoch >= ev.row.epoch && a.location.epoch < end { k.red } else { k.muted }
+                    cell(mut v,"gap",message,.Fill,color,12.0,ui.FACE_MEDIUM)
+                    v.on_click(.ReviewAt(side,ev.row)); v.describe_click_label(k.t("Inspect $message","查看诊断  $message"))
+                    hint(mut v,"${k.t("Lost lock","失锁")}  ${fmt(ev.sample.to_f64()/rate,3)} s    ${k.t("Restored","恢复")}  ${fmt(at.to_f64()/rate,3)} s")
+                } else if w >= 670.0 {
+                    let average = opt(strength(m,0),1)
+                    cell(mut v,"mean",k.t("Mean  $average dB-Hz","平均  $average dB-Hz"),.Fill,k.faint,12.0)
+                } else { v.space() }
+                tool(mut v,k,"expand",.Focus,k.t("Expand C/N₀ and measure A/B","放大载噪比曲线并测量 A/B"),.Plot(side,.Expand(.Strength)),.Quiet,24.0,"G",false)
+                level_buttons(mut v,k,p,side)
+                if limit > 0 {
+                    let first = layout.first+1; let last = layout.first+layout.keys.len()-1
+                    if w >= 620.0 { label(mut v,k.t("  Columns $first–$last / ${all.len()}","  第 $first–$last 列 / 共 ${all.len()} 列"),k.faint,11.5) }
+                    step_tool(mut v,k,"previous",.Previous,k.t("Previous column","上一列"),.ScrollSatellites(side,-STEP,limit),layout.first > 0,24.0)
+                    step_tool(mut v,k,"next",.Next,k.t("Next column","下一列"),.ScrollSatellites(side,STEP,limit),layout.first < limit,24.0)
+                }
+            }
+        } else if limit > 0 || p.page is .Observations | .Tracking {
             v.row("navigation",ui.Box { h: fixed(27.0), gap: 5.0, align: .Center }) { mut v =>
                 let caption = if p.page == .Observations { k.t("Run C/N₀ · dB-Hz","全程载噪比 · dB-Hz") } else { "C/N₀ · dB-Hz" }
                 if p.page == .Tracking {
@@ -265,58 +390,77 @@ pub fn satellites(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, sid
                     caption = if raw { k.t("Raw channels · unconfirmed in amber","原始通道 · 未确认读数以橙色显示") }
                         else { k.t("Rune CM · C/N₀ was not recorded","Rune CM 未记录载噪比") }
                 }
+                if p.page == .Observations { glyph(mut v,.Observations,k.muted) }
                 cell(mut v,"unit",caption,.Fill,if raw { k.amber } else { k.faint },11.5)
                 if limit > 0 {
                     let first = layout.first+1
                     let last = layout.first+layout.keys.len()-1
-                    label(mut v,"$first–$last / ${all.len()}",k.muted,11.0)
-                    button(mut v,k,"previous","‹",.ScrollSatellites(side,-STEP,limit),.Normal,fixed(29.0),23.0,14.0)
-                    v.describe_label(k.t("Previous column","上一列"))
-                    button(mut v,k,"next","›",.ScrollSatellites(side,STEP,limit),.Normal,fixed(29.0),23.0,14.0)
-                    v.describe_label(k.t("Next column","下一列"))
+                    label(mut v,k.t("Columns $first–$last / ${all.len()}","第 $first–$last 列 / 共 ${all.len()} 列"),k.muted,11.0)
+                    step_tool(mut v,k,"previous",.Previous,k.t("Previous column","上一列"),.ScrollSatellites(side,-STEP,limit),layout.first > 0,23.0)
+                    step_tool(mut v,k,"next",.Next,k.t("Next column","下一列"),.ScrollSatellites(side,STEP,limit),layout.first < limit,23.0)
                 }
             }
         }
-        v.row("labels",row) { mut v =>
+        let band = v.style(ui.Style { bg: .Some(if k.dark { k.control } else { k.plot }), radius: 5.0 })
+        v.row("labels",ui.Box { h: fixed(26.0), style: band, ..row }) { mut v =>
             for c in layout.keys {
                 let active = c == t.key
                 let arrow = if !active { "" } else if t.descending { " ↓" } else { " ↑" }
                 let title = c.title(k)
                 let width = if c == .Prn { c.width(k.zh) } else { c.width(k.zh)+layout.extra }
-                let style = v.style(ui.Style { bg: .Some(if active { k.active } else { ui.Color.clear() }), hover_bg: .Some(k.hover), radius: 4.0, clip_children: true,
-                    font: font(11.0,ui.FACE_MEDIUM), color: .Some(if active { k.accent } else { k.muted }),
-                    pad: ui.Insets.xy(4.0,5.0), text_align: .Some(if c == .Prn { .Left } else { .Right }) })
+                let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(k.hover), radius: 4.0, clip_children: true,
+                    font: font(11.5,if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(if active { k.text } else { k.muted }),
+                    pad: ui.Insets.xy(if c == .Prn { 0.0 } else { 4.0 },4.5), text_align: .Some(if c == .Prn { .Left } else { .Right }) })
                 v.button_box(library.name(c),"$title$arrow",fixed(width),fixed(25.0),style,.SortSatellites(side,c))
                 v.describe_label(k.t("Sort by $title$arrow","按${title}排序$arrow"))
                 if c == .Balance { hint(mut v,"100 × (|E| − |L|) / (|E| + |L|)") }
                 if c == .Lock { hint(mut v,metric_name(k,.Lock,a.cm)) }
+                if c == .Prn && time is .Some(ax) {
+                    cell(mut v,"history","${fmt(ax.lo,1)} – ${fmt(ax.hi,1)} dB-Hz",fixed(reserved),k.faint,11.5,ui.FACE_MEDIUM,.Center)
+                }
             }
         }
         line(mut v,k,"separator")
         let order = t.order(k,a.current.rows,a.levels,p)
+        if time.is_some() { t.with_history(mut order,a,side) }
         if order.is_empty() && p.page == .Tracking {
             no_data(mut v,k,"no-channels",if raw { k.t("No channels at this epoch","本历元没有通道记录") }
                 else { k.t("No tracked channels · try Raw channels (R)","暂无跟踪通道，可按 R 查看原始通道") },48.0)
         }
         let unaged = false
         for j in 0..order.len() {
-            let r = a.current.rows[order[j].index]
-            if r.unaged_range.is_some() && r.state() == .Locked { unaged = true }
-            let on = p.prn == r.prn
-            let bg = if on { k.active } else if j%2 == 0 { k.panel.with_alpha(0.48) } else { ui.Color.clear() }
+            let idx = order[j].index; let prn = order[j].prn
+            let present = idx < a.current.rows.len()
+            let on = p.prn == prn
+            let bg = if on { k.active } else if j%2 == 1 { k.panel.with_alpha(0.53) } else { ui.Color.clear() }
             let style = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(k.hover), radius: 4.0 })
-            v.row_ix(r.prn,ui.Box { style, gap: 4.0, ..row }) { mut v =>
+            v.row_ix(prn,ui.Box { style, gap: 4.0, ..row }) { mut v =>
+                if on { bar(mut v,0.0,2.0,3.0,height-4.0,k.focus,1.5) }
                 for c in layout.keys {
                     let width = if c == .Prn { c.width(k.zh) } else { c.width(k.zh)+layout.extra }
-                    let value = c.value(k,f,r,a.levels,raw)
-                    cell(mut v,library.name(c),value,fixed(width-4.0),c.ink(k,r,raw),12.0,
-                        if c == .Prn { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR },if c == .Prn { .Left } else { .Right })
+                    if c == .Prn {
+                        cell(mut v,"Prn",f.sv(prn),fixed(width-4.0),if on { k.focus } else { k.muted },12.5,ui.FACE_SEMIBOLD)
+                        if time is .Some(ax) && prn < curves.len() { level_lane(mut v,k,a,f,side,rate,prn,ax,curves[prn]) }
+                        continue
+                    }
+                    let value = "—"; let color = k.faint
+                    if present {
+                        let r = a.current.rows[idx]
+                        value = c.value(k,f,r,a.levels,raw); color = c.ink(k,r,raw)
+                        if c == .Strength && on && r.state() == .Locked { color = k.focus }
+                    }
+                    cell(mut v,library.name(c),value,fixed(width-4.0),color,12.5,if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM },.Right)
                 }
             }
-            v.on_click(.Satellite(side,if on { 0 } else { r.prn }))
-            v.describe_click_label("${f.sv(r.prn)} ${channel_state(k,r,raw)} ${reason(k,r.status)}")
-            context_trigger(mut v,side,.Satellite(r.prn))
+            v.on_click(.Satellite(side,if on { 0 } else { prn }))
+            if present {
+                let r = a.current.rows[idx]
+                if r.unaged_range.is_some() && r.state() == .Locked { unaged = true }
+                v.describe_click_label("${f.sv(prn)} ${channel_state(k,r,raw)} ${reason(k,r.status)}")
+            } else { v.describe_click_label("${f.sv(prn)} ${k.t("No reading","本历元无读数")}") }
+            context_trigger(mut v,side,.Satellite(prn))
         }
+        if time is .Some(ax) { level_axis(mut v,k,ax) }
         if unaged && layout.keys.contains(.Range) {
             label(mut v,k.t("† Range age unknown · excluded from PVT","† 伪距龄期未知，未计入定位统计"),k.amber,11.5)
         }

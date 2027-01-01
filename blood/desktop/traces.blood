@@ -68,7 +68,8 @@ pub fn decimals(m: Chart) -> u64 {
 }
 
 pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Chart], selected: Chart, narrow: bool = false, cm: Option<library.CmSource> = .None) {
-    v.row("measurements",ui.Box { gap: 3.0, align: .Center, h: fixed(28.0) }) { mut v =>
+    let style = v.style(ui.Style { bg: .Some(k.panel), radius: 7.0 })
+    v.row("measurements",ui.Box { style, gap: 2.0, pad: ui.Insets.xy(2.0,0.0), align: .Center, h: fixed(30.0) }) { mut v =>
         for m in metrics {
             let label = if m == .Lock { k.t("Lock","锁定度") } else if m == .Phase { "PLL" } else { metric_name(k,m) }
             if narrow {
@@ -79,13 +80,15 @@ pub fn metric_bar(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, metrics: [Cha
                 if m == .Profile && !k.zh { label = "Peak" }
             }
             let on = selected == m && (m != .Profile || p.channel_plot() == .Delay)
-            choice(mut v,k,library.name(m),label,.Metric(side,m),on,.Fill,27.0)
+            segment(mut v,k,library.name(m),label,.Metric(side,m),on)
             let title = metric_name(k,m,cm)
             v.describe_label(title)
             if label != title { hint(mut v,title) }
         }
         if p.page == .Tracking || p.page == .Observations {
-            button(mut v,k,"isolate",k.t("Solo","单星"),.Isolate(side),if p.single { .Primary } else { .Normal },.Hug,27.0)
+            button(mut v,k,"isolate",k.t("Solo","单星"),.Isolate(side),if p.single { .Primary } else { .Quiet },.Hug,26.0)
+            v.describe_switch(p.single)
+            hint(mut v,if p.single { k.t("Return to all visible satellites","返回多星叠加视图") } else { k.t("Show synchronized plots for one satellite","并列查看单星同步曲线") })
         }
     }
 }
@@ -129,7 +132,7 @@ pub fn time_axes(a: Analysis, side: u64, rate: f64, metric: Chart, width: f32, h
     if !wide && b.is_none() && metric is .Strength | .Frequency {
         while d > 1 && (characters(fmt(bounds.lo,d)) > 7 || characters(fmt(bounds.hi,d)) > 7) { d -= 1 }
     }
-    Axes { w: width, h, lo: bounds.lo, hi: bounds.hi, digits: d, start, end: if end > start { end } else { start+0.001 },
+    Axes { w: width, h, lo: bounds.lo, hi: bounds.hi, digits: d, start, end: if end > start { end } else { start+0.001 }, seconds: true,
         x_digits: if end-start < 0.01 { 5 } else if end-start < 4.0 { 3 } else { 1 },
         inset: if wide { 82.0 } else { 54.0 } }
 }
@@ -183,8 +186,9 @@ pub fn trace_lines(k: Ink, a: Analysis, ax: Axes, side: u64, metric: Chart, rate
     let step = 0u64
     for i in 0..64u64 {
         let focus = i == prn && (p.prn > 0 || p.single)
-        let alpha: f32 = if lanes || p.prn == 0 || focus { 0.93 } else { 0.40 }
-        lines.push(Polyline { color: k.series(i).with_alpha(alpha), width: if focus { 1.95 } else { 1.3 } })
+        let alpha: f32 = if focus { 1.0 } else if lanes { 0.82 } else if p.prn == 0 { 0.93 } else { 0.48 }
+        let ink = if focus { k.focus } else if lanes { k.faint } else { a.levels.ink(k,i) }
+        lines.push(Polyline { color: ink.with_alpha(alpha), width: if focus { 1.75 } else { 1.25 } })
     }
     for j in lo..hi {
         let m = a.file.marks[j]
@@ -211,7 +215,7 @@ pub fn trace_lines(k: Ink, a: Analysis, ax: Axes, side: u64, metric: Chart, rate
 priv struct PlotKey {
     run: i64, first: u64, end: u64, rate: f64, metric: Chart, w: f32, h: f32,
     focus: u64, selected: bool, single: bool, hidden: u64, vertical: Option<analysis.Bounds>,
-    observation: bool, lanes: bool, dark: bool,
+    observation: bool, lanes: bool, dark: bool, stacked: bool,
 }
 
 priv struct TracePlot {
@@ -223,12 +227,12 @@ pub struct PlotCache {
     priv layers: Vec<TracePlot> = [], priv triangles: u64 = 0,
 }
 
-priv fn PlotCache.prepare(mut c: PlotCache, k: Ink, a: Analysis, side: u64, metric: Chart, rate: f64, w: f32, h: f32, lanes: bool) -> u64 {
+priv fn PlotCache.prepare(mut c: PlotCache, k: Ink, a: Analysis, side: u64, metric: Chart, rate: f64, w: f32, h: f32, lanes: bool, stacked: bool = false) -> u64 {
     let (lo,hi) = a.plot_range(side)
     let p = a.location.panes.at(side)
     let prn = focused(a.current,p)
     let key = PlotKey { run: a.file.id, first: lo, end: hi, rate, metric, w, h, focus: prn, selected: p.prn != 0,
-        single: p.single, hidden: p.hidden, vertical: p.vertical_range(metric), observation: p.page == .Observations, lanes, dark: k.dark }
+        single: p.single, hidden: p.hidden, vertical: p.vertical_range(metric), observation: p.page == .Observations, lanes, dark: k.dark, stacked }
     for i in 0..c.layers.len() { if c.layers[i].key == key { return i } }
     let low = std.f64.INFINITY; let high = -std.f64.INFINITY
     for j in lo..hi {
@@ -243,6 +247,7 @@ priv fn PlotCache.prepare(mut c: PlotCache, k: Ink, a: Analysis, side: u64, metr
     if low.is_finite() {
         let ax = time_axes(a,side,rate,metric,w,h,low,high)
         if lanes { ax.inset = 3.0 }
+        if stacked { ax.inset = if p.page == .Observations { OBSERVATION_INSET } else { loop_inset(w) } }
         plot.axes = .Some(ax)
         plot.lines = trace_lines(k,a,ax,side,metric,rate,lanes)
         for line in mut plot.lines { line.flush(); plot.triangles += line.vertices.len() }
@@ -260,6 +265,31 @@ priv fn PlotCache.prepare(mut c: PlotCache, k: Ink, a: Analysis, side: u64, metr
 
 pub fn PlotCache.trim(mut c: PlotCache) {
     if c.triangles > 131072 { c.layers.clear(); c.triangles = 0 }
+}
+
+test "sorting or isolating a satellite does not transfer another curve's colour" {
+    let a = Analysis {}
+    let m = library.mark(receiver.Epoch { sample: 1, total: 2 })
+    m.activity = .Some(library.Activity { present: (1u64<<3)|(1u64<<11)|(1u64<<31) })
+    let t = library.Trace { prn: 3, part: .Ca, segment: 1, weak: false, cn0: 45.0, hz: 0.0, lock: 1.0, dll: 0.0,
+        pll: 0.0, code: 0.0, range: .None, residual: .None, sigma: .None }
+    m.traces = .Some([t,library.Trace { prn: 11, cn0: 41.0, ..t },library.Trace { prn: 31, cn0: 47.0, ..t }])
+    a.file.marks.push(move m); a.levels.extend(a.file.marks)
+    for dark in [false,true] {
+        let k = colors(Preferences { dark }); let cache = PlotCache {}
+        let i = cache.prepare(k,a,0,.Strength,1.0,600.0,120.0,false)
+        let original = cache.layers[i].lines[31].color; let other = cache.layers[i].lines[11].color
+        assert (original.r,original.g,original.b) != (other.r,other.g,other.b)
+        a.location.panes.left.table = .Some(SatelliteTable { key: .Strength, descending: true })
+        a.visibility(0,31,.Only)
+        let j = cache.prepare(k,a,0,.Strength,1.0,600.0,120.0,false)
+        let line = cache.layers[j].lines[31]
+        assert line.sample.is_some() && cache.layers[j].lines[11].sample.is_none()
+        assert (line.color.r,line.color.g,line.color.b) == (original.r,original.g,original.b)
+        a.visibility(0,31,.All)
+        assert cache.prepare(k,a,0,.Strength,1.0,600.0,120.0,false) == i
+        a.location.panes.left.table = .None
+    }
 }
 
 test "only geometry survives pointer motion and all data, visibility and axis changes invalidate it" {
@@ -298,7 +328,23 @@ test "only geometry survives pointer motion and all data, visibility and axis ch
     assert c.layers.is_empty() && c.triangles == 0
 }
 
-pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, metric: Chart, w: f32, h: f32, mut plots: PlotCache) {
+pub fn overview_table(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, w: f32, row: f32, mut plots: PlotCache) {
+    let rate = run.config.rate.to_f64()
+    let lane = history_width(w,k.zh)
+    let slot = plots.prepare(k,a,side,.Strength,rate,lane,row+22.0,true)
+    let plot = plots.layers[slot]
+    satellites(mut v,k,a,run.config.family,side,w,plot.axes,plot.lines,rate)
+}
+
+pub fn loop_inset(w: f32) -> f32 { if w < 560.0 { 149.0 } else { 171.0 } }
+
+// Reserve space for an eight-digit pseudorange on both sides of the axis.
+pub const OBSERVATION_INSET: f32 = 196.0
+
+// Single-satellite loop plots share an X origin and one row of tick labels.
+// The marker, box-zoom and hit-test coordinates use the same inset as the plot.
+pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, metric: Chart, w: f32, h: f32, mut plots: PlotCache,
+    stacked: bool = false, ticks: bool = true) {
     let p = a.location.panes.at(side)
     let prn = focused(a.current,p)
     let (lo,hi) = a.plot_range(side)
@@ -312,7 +358,7 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
     let tag = library.name(metric)
     let unit = units(metric)
     let modes = p.page == .Overview && !a.expanded && metric == .Strength
-    v.row("caption-$tag",ui.Box { h: fixed(23.0), gap: 9.0, align: .Center }) { mut v =>
+    if !stacked { v.row("caption-$tag",ui.Box { h: fixed(23.0), gap: 9.0, align: .Center }) { mut v =>
         label(mut v,metric_name(k,metric,a.cm),k.text,14.0,ui.FACE_SEMIBOLD)
         if !unit.is_empty() { label(mut v,unit,k.faint,11.5) }
         if modes { level_buttons(mut v,k,p,side) }
@@ -323,25 +369,57 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
         label(mut v,"${fmt(mark.sample.to_f64()/rate,3)} s",if at == a.location.epoch { k.faint } else { k.amber },11.5)
         if prn > 0 {
             let reading = "${run.config.family.sv(prn)}   ${opt(sample,decimals(metric))}"
-            label(mut v,if weak { "$reading  *" } else if unaged { "$reading  †" } else { reading.clone() },if weak || unaged { k.amber } else { k.series(prn) },12.0,ui.FACE_MEDIUM)
+            label(mut v,if weak { "$reading  *" } else if unaged { "$reading  †" } else { reading.clone() },if weak || unaged { k.amber } else if p.prn != 0 || p.single { k.focus } else { a.levels.ink(k,prn) },12.0,ui.FACE_SEMIBOLD)
             if weak && w > (if modes { 660.0f32 } else { 430.0f32 }) { label(mut v,k.t("Weak tracking","弱跟踪"),k.amber,11.5) }
             if unaged && w > 515.0 { label(mut v,k.t("Age unknown","龄期未知"),k.amber,11.5) }
         }
-    }
+    } }
     if modes && p.levels == .Some(.Bars) { level_bars(mut v,k,a,run.config.family,side,w); return }
     let lanes = modes && p.levels == .Some(.Rows)
     let ids = if lanes { level_ids(a,side) } else { [] }
     if lanes && ids.is_empty() { no_data(mut v,k,"no-rows",k.t("No visible C/N₀ readings","无可见载噪比读数")); return }
-    let height = if lanes { (168.0/ids.len().to_f32()).clamp(23.0,54.0)+22.0 } else { h }
-    let slot = plots.prepare(k,a,side,metric,rate,if lanes { w-104.0 } else { w },height,lanes)
+    let height = if lanes { (168.0/ids.len().to_f32()).clamp(23.0,54.0)+22.0 } else if !ticks { h+22.0 } else { h }
+    let slot = plots.prepare(k,a,side,metric,rate,if lanes { w-104.0 } else { w },height,lanes,stacked)
     let plot = plots.layers[slot]
     let .Some(ax) = plot.axes else {
-        no_data(mut v,k,"none-$tag",k.t("No measurements in this interval","此区间无有效观测"),h.min(106.0)); return
+        let reason = k.t("No measurements in this interval","此区间无有效观测")
+        if !stacked { no_data(mut v,k,"none-$tag",reason,h.min(106.0)); return }
+        // Even the last row can have no range or residual. Preserve the shared
+        // time grid, cursor and hit region without inventing a vertical scale.
+        let empty = time_axes(a,side,rate,metric,w,height,0.0,1.0)
+        empty.inset = if p.page == .Observations { OBSERVATION_INSET } else { loop_inset(w) }
+        let name = metric_name(k,metric,a.cm)
+        v.col("chart-$tag",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+            let y = (height-29.0)*0.5+5.0
+            bar(mut v,empty.inset,3.0,w-empty.inset,height-25.0,k.plot,4.0)
+            empty.time_grid(mut v,k,ticks)
+            a.paint_cursor(mut v,k,side,empty,rate)
+            text_at(mut v,name,0.0,y-19.0,empty.inset-8.0,if p.chart() == metric { k.accent } else { k.muted },12.0)
+            text_at(mut v,"—  $unit",0.0,y,empty.inset-8.0,k.faint,11.5)
+            text_at(mut v,reason,empty.inset,y-8.0,w-empty.inset,k.faint,11.5,.Center)
+        }
+        pointer(mut v,metric,side,empty.inset,if ticks { 22.0 } else { 0.0 },false,false,.None,false,a.armed.is_some())
+        v.describe_label("$name · $reason"); return
     }
     let lines = plot.lines
     if lanes { level_rows(mut v,k,a,run.config.family,side,rate,w,ids,ax,lines); return }
     v.col("chart-$tag",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
-        ax.background(mut v,k)
+        ax.background(mut v,k,stacked,ticks)
+        if stacked {
+            let y = (ax.h-29.0)*0.5+5.0
+            let available = ax.inset-if p.page == .Observations { 84.0f32 } else { 67.0f32 }
+            let title = metric_name(k,metric,a.cm)
+            let value = opt(sample,decimals(metric)); let star = if weak { "*" } else if unaged { "†" } else { "" }
+            let color = if weak || unaged { k.amber } else if sample.is_some() { k.focus } else { k.faint }
+            text_at(mut v,title,0.0,y-20.0,available,if p.chart() == metric { k.accent } else { k.muted },12.0)
+            let title_width = v.measure_text("$value$star  $unit",font(12.0,ui.FACE_MEDIUM))
+            if title_width <= available { text_at(mut v,"$value$star  $unit",0.0,y+1.0,available,color,12.0) }
+            else {
+                text_at(mut v,"$value$star",0.0,y-2.0,available,color,11.5)
+                text_at(mut v,unit,0.0,y+12.0,available,k.faint,10.5)
+            }
+        }
+        if p.single || (p.prn > 0 && (modes || p.page == .Tracking) && p.shows(p.prn,prn)) { a.shade_gap(mut v,k,side,ax,rate) }
         a.paint_cursor(mut v,k,side,ax,rate)
         for i in 1..64u64 { if i != prn && lines[i].sample.is_some() { v.tris(lines[i].vertices) } }
         if prn < 64 && lines[prn].sample.is_some() { v.tris(lines[prn].vertices) }
@@ -351,35 +429,49 @@ pub fn traces(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: 
                 if !(modes || t.prn == prn) || !p.shows(t.prn,prn) { continue }
                 if measure(t,metric) is .Some(y) && y >= ax.lo && y <= ax.hi {
                     let r = if t.prn == prn { 3.2f32 } else { 2.2f32 }
-                    bar(mut v,x-r,ax.y(y)-r,2.0*r,2.0*r,if t.weak { k.amber } else { k.series(t.prn) },r)
+                    bar(mut v,x-r,ax.y(y)-r,2.0*r,2.0*r,if t.weak { k.amber } else if t.prn == prn && (p.prn != 0 || p.single) { k.focus } else { a.levels.ink(k,t.prn) },r)
                 }
             }
         }
         a.draw_brush(mut v,k,ax,side,metric)
     }
-    graph_pointer(mut v,a,ax,side,metric)
-    v.describe_label("${metric_name(k,metric,a.cm)} · $unit")
+    pointer(mut v,metric,side,ax.inset,if ticks { 22.0 } else { 0.0 },false,false,.Some(analysis.Bounds { lo: ax.lo, hi: ax.hi }),a.box_side == .Some(side),a.armed.is_some())
+    v.describe_label("${metric_name(k,metric,a.cm)}  ${opt(sample,decimals(metric))} $unit")
+}
+
+// A label alone needs 38 pt. Multi-satellite legends also have a separate
+// visibility switch. Balance wrapped rows so a lone PRN does not spill over.
+pub fn legend_capacity(w: f32, curves: bool) -> u64 {
+    std.num.max(1u64,((w+3.0)/(if curves { 63.0f32 } else { 41.0f32 })).to_u64())
 }
 
 pub fn legend(mut v: ui.View<Msg>, k: Ink, a: Analysis, p: Pane, f: radio.Family, side: u64, w: f32) {
     let curves = !p.single && p.chart() != .Profile && p.page != .Navigation
-    let row_width = std.num.max(1u64,(w/(if curves { 63.0f32 } else { 55.0f32 })).to_u64())
     let prn = focused(a.current,p); let ids = a.satellites()
+    if ids.is_empty() { return }
+    let capacity = legend_capacity(w,curves)
+    let rows = (ids.len()+capacity-1)/capacity
+    let row_width = (ids.len()+rows-1)/rows
+    let width = if curves { 38.0f32 } else { ((w+3.0)/row_width.to_f32()-3.0).floor().min(51.0) }
     let m = a.file.marks[a.preview(side)]
     v.col("legend",ui.Box { gap: 3.0 }) { mut v =>
-        for r in 0..(ids.len()+row_width-1)/row_width {
+        for r in 0..rows {
             v.row_ix(r,ui.Box { gap: 3.0, h: fixed(23.0) }) { mut v =>
                 for j in r*row_width..std.num.min(ids.len(),(r+1)*row_width) {
                     let i = ids[j]
                     let shown = !curves || p.shows(i,prn)
                     let on = i == p.prn || (p.single && i == prn)
                     let missing = a.current.row(i).is_none()
-                    let color = if !shown || (missing && !on) { k.faint } else { k.series(i) }
+                    let color = if !shown || (missing && !on) { k.faint } else if on { k.focus } else if curves { a.levels.ink(k,i) } else { k.muted }
                     let label = f.sv(i)
                     if curves {
-                        let toggle = v.style(ui.Style { hover_bg: .Some(k.hover), radius: 4.0, color: .Some(color),
-                            pad: ui.Insets.xy(1.0,3.0), text_align: .Some(.Center), font: font(13.0,ui.FACE_SEMIBOLD) })
-                        v.button_box("show-$i",if shown { "━" } else { "○" },fixed(19.0),fixed(23.0),toggle,.Trace(side,i,.Toggle))
+                        let toggle = v.style(ui.Style { hover_bg: .Some(k.hover), radius: 4.0 })
+                        v.col("show-$i",ui.Box { style: toggle, w: fixed(19.0), h: fixed(23.0) }) { mut v =>
+                            if shown { bar(mut v,2.0,10.5,15.0,2.0,color,1.0) }
+                            bar(mut v,6.0,8.0,7.0,7.0,color,3.5)
+                            if !shown { bar(mut v,7.3,9.3,4.4,4.4,k.base,2.2) }
+                        }
+                        v.on_click(.Trace(side,i,.Toggle))
                         v.on_input_masked(ui.InputMask.of(.Down)) { move input =>
                             if input.kind is .Down { button: .Left, clicks } && clicks%2 == 0 { .Send(.Trace(side,i,.Only)) } else { .Pass }
                         }
@@ -388,10 +480,10 @@ pub fn legend(mut v: ui.View<Msg>, k: Ink, a: Analysis, p: Pane, f: radio.Family
                         v.describe_label(if shown { k.t("Hide $label curve","隐藏 $label 曲线") } else { k.t("Show $label curve","显示 $label 曲线") })
                         hint(mut v,k.t("Toggle $label. Double-click or Shift+Enter to isolate or restore all.","切换 $label 曲线显隐。双击或按 Shift+Enter 单独显示，再次操作恢复全部。"))
                     }
-                    let style = v.style(ui.Style { bg: .Some(if on { k.active } else { k.panel }), radius: 5.0,
+                    let style = v.style(ui.Style { bg: .Some(if on { ui.Color.mix_srgb(k.base,k.focus,0.11) } else { k.panel }), radius: 5.0,
                         hover_bg: .Some(k.hover), border: .Some(color), border_w: if on { 1.0 } else { 0.0 },
                         pad: ui.Insets.xy(3.0,4.0), color: .Some(color), text_align: .Some(.Center), font: font(11.5,ui.FACE_MEDIUM) })
-                    v.button_box(label,label,fixed(if curves { 38.0 } else { 51.0 }),fixed(23.0),style,.Satellite(side,if on && !p.single { 0 } else { i }))
+                    v.button_box(label,label,fixed(width),fixed(23.0),style,.Satellite(side,if on && !p.single { 0 } else { i }))
                     v.describe_radio(on)
                     let message = k.t("Inspect $label  ·  Menu Shift+F10","检查 $label  ·  菜单 Shift+F10")
                     if missing { message.push(k.t("\nNo sample at this epoch","\n本历元无采样")) }

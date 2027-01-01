@@ -20,12 +20,21 @@ pub fn edge(mut mesh: Vec<ui.engine.TriInst>, x: f32, y: f32, x1: f32, y1: f32, 
     if len < 0.001 { return }
     let u = dy*size*0.5/len
     let v = -dx*size*0.5/len
-    mesh.push(ui.engine.tri_solid(x+u,y+v,x-u,y-v,x1-u,y1-v,ink,1.0,0,0))
-    mesh.push(ui.engine.tri_solid(x+u,y+v,x1-u,y1-v,x1+u,y1+v,ink,1.0,0,0))
+    // Exact coverage on the shared diagonal prevents a pale seam through
+    // each short segment. Only the outside of the stroke needs antialiasing.
+    mesh.push(ui.engine.tri_solid(x+u,y+v,x-u,y-v,x1-u,y1-v,ink,1.0,0,ui.engine.TRI_SHARP_CA))
+    mesh.push(ui.engine.tri_solid(x+u,y+v,x1-u,y1-v,x1+u,y1+v,ink,1.0,0,ui.engine.TRI_SHARP_AB))
 }
 
 priv fn Polyline.vertex(mut p: Polyline, point: Vertex) {
-    if p.previous is .Some(prev) { edge(mut p.vertices,prev.x,prev.y,point.x,point.y,p.color,p.width) }
+    if p.previous is .Some(prev) {
+        if prev == point { return }
+        // Cover the join inside a continuous stroke only. Neither endpoint
+        // extends into a clipped interval or the next lock segment.
+        let x = point.x-prev.x; let y = point.y-prev.y
+        let overlap = (0.5/(x*x+y*y).sqrt().max(0.001)).min(0.5)
+        edge(mut p.vertices,prev.x-x*overlap,prev.y-y*overlap,point.x,point.y,p.color,p.width)
+    }
     else { edge(mut p.vertices,point.x-0.7,point.y,point.x+0.7,point.y,p.color,p.width) }
     p.previous = .Some(point)
 }
@@ -74,7 +83,44 @@ pub fn Polyline.add(mut p: Polyline, x: f32, y: f32) {
 pub fn Polyline.finish(mut p: Polyline, mut v: ui.View<Msg>) { p.flush(); v.tris(p.vertices) }
 
 @derive(Copy)
-pub struct Axes { w: f32, h: f32, lo: f64, hi: f64, start: f64, end: f64, digits: u64 = 1, x_digits: u64 = 1, inset: f32 = 56.0, frequency_step: f64 = 0.0 }
+pub struct Axes { w: f32, h: f32, lo: f64, hi: f64, start: f64, end: f64, digits: u64 = 1, x_digits: u64 = 1,
+    inset: f32 = 56.0, frequency_step: f64 = 0.0, seconds: bool = false, delay: bool = false, search: bool = false }
+
+// Tick spacing is expressed in recording seconds, independent of the spacing
+// between publications. Keep a stable grid when panning the same time span.
+@derive(Copy)
+pub struct TimeGrid { first: f64, count: u64, step: f64, digits: u64 }
+
+pub fn TimeGrid.new(start: f64, end: f64, width: f32) -> TimeGrid {
+    let span = (end-start).max(0.0)
+    let spacing = if start >= 1000.0 || span < 0.1 { 96.0f32 } else if width < 510.0 && end < 100.0 && span >= 1.0 { 50.0f32 } else { 72.0f32 }
+    TimeGrid.ticks(start,end,(width/spacing).clamp(2.0,64.0).to_f64())
+}
+
+priv fn TimeGrid.ticks(start: f64, end: f64, intervals: f64) -> TimeGrid {
+    let target = (end-start).max(0.0)/intervals
+    if !target.is_finite() { return TimeGrid { first: 0.0, count: 0, step: 1.0, digits: 0 } }
+    let step = 1.0f64; let digits = 0u64
+    while step > target && digits < 9 { step *= 0.1; digits += 1 }
+    while step*10.0 <= target { step *= 10.0 }
+    if step < target {
+        if step*5.0 < target && digits > 0 { digits -= 1 }
+        step *= if step*2.0 >= target { 2.0 } else if step*5.0 >= target { 5.0 } else { 10.0 }
+    }
+    let first = (start/step-1e-8).ceil()
+    let n = ((end/step+1e-8).floor()-first+1.0).clamp(0.0,66.0).to_u64()
+    TimeGrid { first, count: n, step, digits }
+}
+
+pub fn TimeGrid.at(t: TimeGrid, index: u64) -> f64 { (t.first+index.to_f64())*t.step }
+
+test "replay ticks follow elapsed seconds across uneven starts and millisecond zoom" {
+    let g = TimeGrid.new(0.1,12.0,1000.0)
+    assert g.count == 12 && g.at(0) == 1.0 && g.at(11) == 12.0 && g.digits == 0
+    let zoom = TimeGrid.new(6.3975,6.4021,520.0)
+    assert zoom.count == 5 && (zoom.at(0)-6.398).abs() < 1e-9 && zoom.digits == 3
+    assert TimeGrid.new(10.0,10.0,890.0).count <= 1
+}
 
 pub fn Axes.x(a: Axes, t: f64) -> f32 {
     let padding = if a.frequency_step > 0.0 { 0.0f32 } else { 3.0f32 }
@@ -84,17 +130,48 @@ pub fn Axes.y(a: Axes, value: f64) -> f32 {
     5.0+((a.hi-value)/(a.hi-a.lo).max(1e-15)).clamp(0.0,1.0).to_f32()*(a.h-29.0)
 }
 
-pub fn Axes.background(a: Axes, mut v: ui.View<Msg>, k: Ink) {
+pub fn Axes.time_grid(a: Axes, mut v: ui.View<Msg>, k: Ink, labels: bool) {
+    let grid = TimeGrid.new(a.start,a.end,a.w-a.inset)
+    for j in 0..grid.count {
+        let t = grid.at(j); let x = a.x(t)
+        bar(mut v,x,4.0,1.0,a.h-26.0,k.line.with_alpha(0.55))
+        if labels {
+            let text = "${fmt(t,grid.digits)} s"
+            let size = v.measure_text(text,font(10.5,ui.FACE_MEDIUM)).ceil()+2.0
+            text_at(mut v,text,(x-size*0.5).min(a.w-size),a.h-17.0,size,k.faint,10.5,.Center)
+        }
+    }
+}
+
+pub fn Axes.background(a: Axes, mut v: ui.View<Msg>, k: Ink, stacked: bool = false, labels: bool = true) {
     let width = a.w-a.inset
     bar(mut v,a.inset,3.0,width,a.h-25.0,k.field,4.0)
-    let rows = if a.h >= 140.0 { 4u64 } else { 2u64 }
-    for j in 0..rows+1 {
-        let t = a.lo+(a.hi-a.lo)*j.to_f64()/rows.to_f64()
+    let rows = if a.h >= 140.0 { 4u64 } else if a.h < 67.0 { 1u64 } else { 2u64 }
+    let ticks = TimeGrid.ticks(a.lo,a.hi,((a.h-29.0)/23.0).clamp(2.5,6.0).to_f64())
+    let rounded = (a.seconds || a.frequency_step > 0.0) && ticks.count >= 2 && ticks.digits <= a.digits
+    for j in 0..(if rounded { ticks.count } else { rows+1 }) {
+        let t = if rounded { ticks.at(j) } else { a.lo+(a.hi-a.lo)*j.to_f64()/rows.to_f64() }
         let y = a.y(t)
-        bar(mut v,a.inset,y,width,1.0,k.line.with_alpha(0.65))
-        text_at(mut v,fmt(t,a.digits),0.0,(y-7.0).max(0.0),a.inset-8.0,k.faint,10.5,.Right)
+        bar(mut v,a.inset,y,width,1.0,if t == 0.0 { k.faint.with_alpha(0.38) } else { k.line.with_alpha(0.65) })
+        let left = if stacked { a.inset-if a.inset == OBSERVATION_INSET { 82.0f32 } else { 65.0f32 } } else { 0.0f32 }
+        text_at(mut v,fmt(t,if rounded { ticks.digits } else { a.digits }),left,(y-7.0).max(0.0),a.inset-8.0-left,k.faint,10.5,.Right)
+    }
+    if a.seconds { a.time_grid(mut v,k,labels); return }
+    if a.search {
+        // Use round physical coordinates, including zero Doppler when visible.
+        // The crosshair remains at the centre of the exact archived bin.
+        let grid = TimeGrid.ticks(a.start,a.end,(width/58.0).clamp(2.0,16.0).to_f64())
+        for j in 0..grid.count {
+            let t = grid.at(j); let x = a.x(t)
+            bar(mut v,x,4.0,1.0,a.h-26.0,if t == 0.0 { k.faint.with_alpha(0.38) } else { k.line.with_alpha(0.5) })
+            let text = fmt(t,grid.digits)
+            let size = v.measure_text(text,font(10.5,ui.FACE_MEDIUM)).ceil()+2.0
+            text_at(mut v,text,(x-size*0.5).clamp(0.0,a.w-size),a.h-17.0,size,k.faint,10.5,.Center)
+        }
+        return
     }
     let cols = if width > 820.0 { 8u64 } else if width > 370.0 { 5u64 } else { 3u64 }
+    if a.delay { cols = if width >= 450.0 { 8 } else if width >= 188.0 { 4 } else { 2 } }
     if a.frequency_step > 0.0 {
         let n = ((a.end-a.start)/a.frequency_step).round().to_u64()
         cols = std.num.min(std.num.max(n,2u64)-1,if cols == 5 { 4u64 } else { cols })
@@ -108,8 +185,8 @@ pub fn Axes.background(a: Axes, mut v: ui.View<Msg>, k: Ink) {
         }
         let x = a.x(t)
         bar(mut v,x,4.0,1.0,a.h-26.0,k.line.with_alpha(0.5))
-        let pos = if j == cols { a.w-64.0 } else if j == 0 { a.inset } else { x-32.0 }
-        text_at(mut v,fmt(t,a.x_digits),pos,a.h-17.0,64.0,k.faint,10.5,if j == cols { .Right } else if j == 0 { .Left } else { .Center })
+        let pos = if j == cols { a.w-64.0 } else if j == 0 && !a.delay { a.inset } else { x-32.0 }
+        text_at(mut v,fmt(t,a.x_digits),pos,a.h-17.0,64.0,k.faint,10.5,if j == cols { .Right } else if j == 0 && !a.delay { .Left } else { .Center })
     }
 }
 

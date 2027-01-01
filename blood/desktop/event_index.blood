@@ -26,7 +26,7 @@ priv struct Continuity {
 // CM/CL have one tracking clock each. Slot zero holds no satellite state.
 pub struct EventIndex {
     entries: Vec<Logged> = [], epochs: u64 = 0,
-    highlights: Vec<u64> = [],
+    highlights: Vec<u64> = [], losses: Vec<u64> = [],
     priv tracks: [Continuity; 128] = [Continuity {}; 128],
     priv changes: Vec<LockChange> = [],
 }
@@ -207,6 +207,7 @@ pub fn EventIndex.extend(mut log: EventIndex, marks: [library.Mark]) {
         // locks. Retain only the six latest highlights for the sidebar.
         for j in start..log.entries.len() {
             let ev = log.entries[j]
+            if ev.incident == .Confirmed { log.losses.push(j) }
             if ev.incident is .Confirmed | .Restored || ev.kind is .Fix | .Outage {
                 if log.highlights.len() == 6 { let _ = log.highlights.remove(0) ?? 0 }
                 log.highlights.push(j)

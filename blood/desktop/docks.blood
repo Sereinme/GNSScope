@@ -7,6 +7,10 @@ pub const GRIP: f32 = 7.0
 @derive(Copy, Eq, std.Json)
 pub struct Widths { left: f32, right: f32 }
 
+pub fn Widths.body(d: Widths, width: f32) -> f32 {
+    width-d.left-d.right-(if d.left > 0.0 { 1.0f32 } else { 0.0f32 })-(if d.right > 0.0 { 1.0f32 } else { 0.0f32 })
+}
+
 @derive(Copy, Eq)
 pub struct Resize { left: bool, value: f32 }
 
@@ -121,8 +125,7 @@ pub fn Desk.load_layout(mut s: Desk, i: u64) needs { std.sys.Fs } fails { receiv
         s.prefs = move prefs; s.analysis.location = previous; s.analysis.scans = move scans
         fail move e
     } }
-    let current = s.analysis.location
-    s.analysis.location = previous; s.analysis.remember(); s.analysis.location = current
+    s.analysis.remember(previous)
     if s.analysis.length() != 0 { s.editing = false }
     s.focus = layout.focus ?? false; s.analysis.hover = .None; s.panel = .Closed
 }

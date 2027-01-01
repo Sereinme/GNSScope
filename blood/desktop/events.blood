@@ -89,7 +89,8 @@ pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool, target: Optio
     let .Some(event) = a.events.get(row) else { return }
     let prn = event.prn
     // One history item covers time, event, satellite and page together.
-    a.jump(row.epoch)?
+    let previous = a.location
+    a.pause_at(row.epoch)?
     if target is .Some(side) && side < 2 && (side == 0 || a.location.split) { a.location.side = side }
     a.location.event_slot = .Some(row.slot)
     a.sync_loss()?
@@ -97,8 +98,7 @@ pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool, target: Optio
     a.hover = .None
     let p = a.location.active()
     if prn > 0 && prn < 64 {
-        if p.prn != prn { p.clear_grid() }
-        p.prn = prn
+        p.select_prn(prn)
         if prn < 64 { p.hidden &= std.u64.MAX^(1u64<<prn) }
     }
     if open {
@@ -112,6 +112,7 @@ pub fn Analysis.review(mut a: Analysis, row: EventRow, open: bool, target: Optio
     }
     a.location.panes.set(a.location.side,p)
     a.scan_cache()?
+    a.remember(previous)
 }
 
 priv fn event_ink(k: Ink, kind: receiver.Kind) -> ui.Color {
@@ -197,7 +198,7 @@ pub fn events_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width
                 let style = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(k.hover), radius: 4.0 })
                 v.row_ix(j,ui.Box { h: fixed(28.0), style, align: .Center, gap: 8.0, pad: ui.Insets.xy(7.0,0.0) }) { mut v =>
                     cell(mut v,"time","$time s",fixed(101.0),k.text)
-                    cell(mut v,"sv",sat,fixed(38.0),k.series(ev.prn))
+                    cell(mut v,"sv",sat,fixed(38.0),if ev.prn != 0 && ev.prn == p.prn { k.focus } else { a.levels.ink(k,ev.prn) })
                     let title = incident_name(k,logged)
                     let color = if logged.incident is .Trial | .Unconfirmed | .Unverified | .UnknownAttempt { k.amber } else { event_ink(k,logged.kind) }
                     cell(mut v,"kind",title,fixed(if compact { 130.0 } else { 167.0 }),color,12.0,ui.FACE_MEDIUM)
@@ -270,22 +271,25 @@ pub fn loss_context(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
         let sv = key.part.family().sv(prn)
         let title = incident_name(k,item)
         if evidence.previous is .Some(row) {
-            button(mut v,k,"previous","‹",.ReviewAt(side,row),.Normal,fixed(27.0),25.0,16.0)
-            v.describe_label(k.t("Previous $sv event of this type","$sv 上一次同类事件"))
+            tool(mut v,k,"previous",.Previous,k.t("Previous $sv event of this type","$sv 上一次同类事件"),.ReviewAt(side,row),.Normal,25.0)
         }
-        label(mut v,"$sv  ·  $title  ·  $ms s",if item.incident == .Confirmed { k.red } else { k.amber },13.0,ui.FACE_SEMIBOLD)
+        badge(mut v,k,"status","$sv  ·  $title",if item.incident == .Confirmed { k.red } else { k.amber })
+        label(mut v,"$ms s",k.text,13.0,ui.FACE_SEMIBOLD)
+        if item.incident == .Confirmed && item.after is .Some(j) && j < a.length() && a.file.marks[j].sample > ev.sample && w >= 618.0 {
+            let dt = fmt((a.file.marks[j].sample-ev.sample).to_f64()/rate,3)
+            label(mut v,k.t("Gap  $dt s","间隔  $dt s"),k.red,12.0,ui.FACE_MEDIUM)
+        }
         if evidence.next is .Some(row) {
-            button(mut v,k,"next","›",.ReviewAt(side,row),.Normal,fixed(27.0),25.0,16.0)
-            v.describe_label(k.t("Next $sv event of this type","$sv 下一次同类事件"))
+            tool(mut v,k,"next",.Next,k.t("Next $sv event of this type","$sv 下一次同类事件"),.ReviewAt(side,row),.Normal,25.0)
         }
-        if w >= 680.0 { label(mut v,"${library.component(key.part)}  ·  ${ev.sample}",k.faint,11.5) }
+        if w >= 740.0 { label(mut v,"${library.component(key.part)}  ·  ${ev.sample}",k.faint,11.5) }
         if w >= 720.0 && ev.detail is .Some(line) {
             cell(mut v,"raw",line,.Fill,k.muted,11.5)
             v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }
             hint(mut v,line)
         }
         else { v.space() }
-        if !l.split && !run.config.preview { button(mut v,k,"compare-sv",k.t("Compare satellite…","对照另一颗卫星…"),.CompareSatellite,.Normal,.Hug,26.0) }
+        if !l.split && !run.config.preview { action_button(mut v,k,"compare-sv",.Split,k.t("Compare satellite…","对照另一颗卫星…"),.CompareSatellite,.Normal,.Hug,26.0,12.0) }
     }
     if evidence.prior is .Some(previous) { previous.raw_readings(mut v,k,evidence.sample,rate,w,metric_name(k,.Lock,a.cm)) }
     v.row("adjacent",ui.Box { h: fixed(35.0), gap: 8.0, pad, align: .Center }) { mut v =>

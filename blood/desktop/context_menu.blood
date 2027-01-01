@@ -72,18 +72,19 @@ pub fn Desk.choose_menu(mut s: Desk, row: Option<u64>) needs { std.sys.Fs } fail
         .Satellite(prn) => {
             let old = s.analysis.location.panes.at(m.side)
             match action {
-                .Select => s.analysis.choose(side,if old.prn == prn { 0 } else { prn }),
+                .Select => s.analysis.select_satellite(side,if old.prn == prn { 0 } else { prn })?,
                 .Toggle => s.analysis.visibility(side,prn,.Toggle),
                 .All => s.analysis.visibility(side,prn,.All),
                 .Track | .TrackOther => {
-                    // navigate() records the original pane pair once, before
-                    // opening the other side or changing the target PRN.
+                    // The target may already show Tracking for another PRN.
+                    let previous = s.analysis.location
                     s.navigate(side,.Tracking)?
                     let p = s.analysis.location.active()
-                    if p.prn != prn { p.clear_grid() }
-                    p.single = true; p.prn = prn; p.metric = s.analysis.tracking_metric()
+                    p.select_prn(prn)
+                    p.single = true; p.metric = s.analysis.tracking_metric()
                     p.hidden &= std.u64.MAX^(1u64<<prn)
                     s.analysis.location.panes.set(side,p); s.analysis.location.event_page = .None
+                    s.analysis.remember(previous)
                 },
                 _ => (),
             }

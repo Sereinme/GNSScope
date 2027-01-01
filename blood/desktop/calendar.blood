@@ -71,15 +71,14 @@ pub fn Desk.calendar_action(mut s: Desk, action: CalendarAction) needs { std.sys
     }
 }
 
-priv fn calendar_step(mut v: ui.View<Msg>, k: Ink, p: Calendar, delta: i64, title: str, hint_text: str) {
+priv fn calendar_step(mut v: ui.View<Msg>, k: Ink, p: Calendar, delta: i64, icon: Icon, hint_text: str) {
     let id = "month-$delta"
     let here = std.time.civil_from_days(p.day)
     let next = std.time.civil_from_days(p.shifted(delta))
     if here.month == next.month && here.year == next.year {
-        cell(mut v,id,title,fixed(38.0),k.faint,16.0,ui.FACE_MEDIUM,.Center)
+        v.row(id,ui.Box { w: fixed(29.0), h: fixed(29.0), justify: .Center, align: .Center }) { mut v => glyph(mut v,icon,k.line) }
     } else {
-        button(mut v,k,id,title,.Calendar(.Month(delta)),.Normal,fixed(38.0),29.0,16.0)
-        v.describe_label(hint_text); hint(mut v,hint_text)
+        tool(mut v,k,id,icon,hint_text,.Calendar(.Month(delta)),.Normal,29.0)
     }
 }
 
@@ -90,11 +89,11 @@ pub fn calendar_view(mut v: ui.View<Msg>, k: Ink, p: Calendar) {
     let start = sunday(first)
     let month = std.time.format_date(date)
     v.row("month",ui.Box { gap: 5.0, h: fixed(31.0), align: .Center }) { mut v =>
-        calendar_step(mut v,k,p,-12,"«",k.t("Previous year","上一年"))
-        calendar_step(mut v,k,p,-1,"‹",k.t("Previous month","上个月"))
+        calendar_step(mut v,k,p,-12,.First,k.t("Previous year","上一年"))
+        calendar_step(mut v,k,p,-1,.Previous,k.t("Previous month","上个月"))
         cell(mut v,"caption",month[..7],.Fill,k.text,16.0,ui.FACE_SEMIBOLD,.Center)
-        calendar_step(mut v,k,p,1,"›",k.t("Next month","下个月"))
-        calendar_step(mut v,k,p,12,"»",k.t("Next year","下一年"))
+        calendar_step(mut v,k,p,1,.Next,k.t("Next month","下个月"))
+        calendar_step(mut v,k,p,12,.Last,k.t("Next year","下一年"))
     }
     v.row("header",ui.Box { gap: 3.0, h: fixed(23.0), align: .Center }) { mut v =>
         cell(mut v,"week",k.t("GPS wk","GPS 周"),fixed(57.0),k.accent,11.5,ui.FACE_MEDIUM,.Center)

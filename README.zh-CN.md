@@ -4,7 +4,7 @@
 
 GNSScope 在本机处理 GPS 和北斗录制。选中一颗卫星，可以从捕获峰一直查到跟踪环路、导航电文、合格伪距和最终参与定位的观测量。
 
-`rewrite/blood` 分支使用 [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) 构建 **0.8.9-blood.1**。接收机、任务库、实验分析和原生桌面在同一程序中运行。[Rust 与 Rune 稳定分支](https://github.com/Sereinme/GNSScope/tree/main)、[正式版下载](https://github.com/Sereinme/GNSScope/releases/latest)和[稳定版手册](GUIDE.zh-CN.md)保留原入口。
+`rewrite/blood` 分支使用 [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) 构建 **0.8.9-blood.2**。接收机、任务库、实验分析和原生桌面在同一程序中运行。[Rust 与 Rune 稳定分支](https://github.com/Sereinme/GNSScope/tree/main)、[正式版下载](https://github.com/Sereinme/GNSScope/releases/latest)和[稳定版手册](GUIDE.zh-CN.md)保留原入口。
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/blood/images/overview-zh-light.png">
@@ -24,7 +24,9 @@ cd ..
 target/gnsscope-blood --ui target/preview.sqlite3
 ```
 
-空库会打开一段 12 秒的八星仿真，游标停在 **4.000 秒**。在左侧「关键事件」点击 **G16 确认失锁**，**5.200 秒**时锁定星数降到 7。分屏对照 G16 和 G03，再跳到 **6.400 秒**的「恢复锁定」。切到「捕获」页，可以看到恢复前 **6.398 秒**的搜索峰。演示预设了失锁时段，程序根据仿真数据计算捕获矩阵、频谱和候选定位解。点击「保存演示」后就能给任务添加注释和导出结果。
+空库会打开一段 12 秒的八星仿真，游标停在 **4.000 秒**，默认选中 **G16**。「总览」并排显示天空图、水平轨迹和当前定位解。卫星表把每颗卫星的载噪比历史与游标时刻的读数放在同一行。G03 的伪距合格，实际参与定位的是另外 7 颗卫星。
+
+切到「捕获」，游标仍在 4.000 秒，可以看到 G16 在 **0.998 秒**的搜索峰。在「关键事件」点击 **5.200 秒**的「G16 确认失锁」，通过「对照另一颗卫星…」选择 G03。G16 的曲线中断了 **1.200 秒**。跳到 **6.400 秒**的「恢复锁定」，再到「捕获」查看 **6.398 秒**的重捕结果。演示预设了失锁时段，程序根据仿真数据计算捕获矩阵、频谱和候选定位解。点击检查器里的「保存演示任务」后，就能添加注释和导出结果。
 
 | [跟踪时的失锁缺口](blood/README.zh-CN.md#复查任务) | [恢复前的捕获峰](blood/README.zh-CN.md#复查任务) |
 | --- | --- |

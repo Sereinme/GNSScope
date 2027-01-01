@@ -1,7 +1,7 @@
 Package {
     name: "gnsscope"
     entry: "gnsscope.main"
-    version: "0.8.9-blood.1"
+    version: "0.8.9-blood.2"
     windows: Windows {
         icon: "native/GNSScope.ico"
         product: "GNSScope Blood"

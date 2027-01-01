@@ -1,5 +1,8 @@
 namespace gnsscope
 
+// At this width two metric tables fit above the path and coverage columns.
+pub const COMPARE_COLUMNS: f32 = 700.0
+
 priv fn disposition(k: Ink, status: str) -> str {
     if !k.zh { return status.clone() }
     match status {
@@ -12,12 +15,13 @@ priv fn candidate(mut v: ui.View<Msg>, k: Ink, c: navigation.Candidate, e: recei
     let choice = e.candidates
     let fix = match c { .Raw => choice.raw, .Smoothed => choice.smoothed, .Kalman => choice.kalman }
     let selected = choice.selected == .Some(c)
-    let bg = paint(mut v,if selected { k.active } else { k.panel })
+    let bg = v.style(ui.Style { bg: .Some(if selected { k.active } else if c == .Smoothed { k.plot } else { k.base }), radius: 5.0 })
     let item = candidate_name(k,c)
     let color = candidate_color(k,c)
     let status = if e.recorded_pvt is .Some(x) { disposition(k,x.disposition(c)) } else { "" }
     v.row(item,ui.Box { h: fixed(36.0), style: bg, pad: ui.Insets.xy(9.0,0.0), gap: 9.0, align: .Center }) { mut v =>
-        cell(mut v,"label",item,fixed(90.0),color,12.0,ui.FACE_SEMIBOLD)
+        bar(mut v,0.0,5.0,3.0,26.0,color,1.5)
+        cell(mut v,"label",item,fixed(90.0),color,12.5,ui.FACE_SEMIBOLD)
         let .Some(f) = fix else {
             let note = if !status.is_empty() { status.clone() } else if e.pvt_due == .Some(false) { k.t("Tracking only","仅跟踪") } else { k.t("Unavailable","不可用") }
             cell(mut v,"absent",note,.Fill,k.faint,12.0); return
@@ -30,29 +34,37 @@ priv fn candidate(mut v: ui.View<Msg>, k: Ink, c: navigation.Candidate, e: recei
         }
         let difference = if choice.raw is .Some(raw) { fmt(f.ecef.sub(raw.ecef).norm(),4) } else { "—" }
         table_value(mut v,"delta",difference,0.0,k.text)
-        table_value(mut v,"selection",if selected { k.t("Selected","已选用") } else { status.clone() },66.0,if selected { k.accent } else { k.muted })
+        let note = if selected { k.t("Selected","已选用") } else if status.is_empty() { k.t("Available","可用") } else { status.clone() }
+        table_value(mut v,"selection",note,66.0,if selected { k.accent } else { k.muted })
     }
 }
 
-pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, available: f32) {
     let a = s.analysis
     let e = a.current
     let rate = s.rate()
     v.row("tools",ui.Box { h: fixed(30.0), gap: 9.0, align: .Center }) { mut v =>
         let results = s.experiment.results && s.study.is_some()
         if s.study.is_some() {
-            button(mut v,k,"solutions",k.t("Candidates","候选解"),.Experiment(.Results(false)),chosen(!results))
-            button(mut v,k,"study",k.t("Experiment","实验结果"),.Experiment(.Results(true)),chosen(results))
-        } else { label(mut v,k.t("Solution candidates","候选解"),k.text,15.0,ui.FACE_SEMIBOLD) }
+            segment(mut v,k,"solutions",k.t("Candidates","候选解"),.Experiment(.Results(false)),!results,fixed(99.0))
+            segment(mut v,k,"study",k.t("Experiment","实验结果"),.Experiment(.Results(true)),results,fixed(99.0))
+        } else {
+            glyph(mut v,.Compare,k.muted)
+            label(mut v,k.t("Solution candidates","候选解"),k.text,14.0,ui.FACE_SEMIBOLD); v.describe_heading()
+        }
         if !results && w > 530.0 && run.id > 0 { label(mut v,"#${run.id}  ·  ${fmt(e.sample.to_f64()/rate,3)} s",k.muted,11.5) }
         v.space()
-        if !s.runs.is_empty() { button(mut v,k,"compare",k.t("Compare runs…","任务对比…"),.Show(.Compare),.Normal) }
+        if !s.runs.is_empty() {
+            let origin = v.scope_id().child("compare")
+            action_button(mut v,k,"compare",.Compare,k.t("Compare runs…","任务对比…"),.Dialog(.Compare,origin))
+        }
     }
     if s.studying { label(mut v,k.t("Checking the selected archives…","正在校验所选归档…"),k.accent,13.0) }
     if s.experiment.results && s.study is .Some(study) { experiment_view(mut v,s,k,study,side,w); return }
-    if run.id > 0 { elapsed_view(mut v,s,k,run,side,w) }
+    let elapsed = if run.id > 0 { elapsed_view(mut v,s,k,run,side,w) } else { 0.0f32 }
     v.col("candidates",ui.Box { gap: 3.0 }) { mut v =>
-        v.row("captions",ui.Box { h: fixed(27.0), gap: 9.0, pad: ui.Insets.xy(9.0,0.0), align: .Center }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(k.panel), radius: 5.0 })
+        v.row("captions",ui.Box { style, h: fixed(27.0), gap: 9.0, pad: ui.Insets.xy(9.0,0.0), align: .Center }) { mut v =>
             cell(mut v,"method",k.t("Method","解算方式"),fixed(90.0),k.faint,11.0)
             table_value(mut v,"n","SV",32.0,k.faint,true)
             table_value(mut v,"rms","RMS · m",65.0,k.faint,true)
@@ -65,11 +77,42 @@ pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
         }
         for method in [navigation.Candidate.Raw,.Smoothed,.Kalman] { candidate(mut v,k,method,e,w) }
     }
-    heading(mut v,k,k.t("Candidate paths","候选轨迹"),k.t("E / N · m from a common origin","统一原点下的东、北位移 · m"))
-    path_chart(mut v,k,a,w,221.0,true,side)
+    line(mut v,k,"path-rule")
+    if w >= COMPARE_COLUMNS {
+        let right = (w*0.42).clamp(313.0,469.0); let left = w-right-25.0
+        // Leave room for the controls, 144 pt table, title, origin and pane
+        // spacing. Scroll a long list of changes instead of crushing the plot.
+        let height = (available-266.0-elapsed).clamp(150.0,368.0)
+        v.row("comparison",ui.Box { gap: 12.0 }) { mut v =>
+            candidate_paths(mut v,k,a,side,rate,left,height)
+            line(mut v,k,"divider",true)
+            interval_coverage(mut v,k,a,side,rate,right,height < 185.0)
+        }
+    } else {
+        candidate_paths(mut v,k,a,side,rate,w,221.0)
+        interval_coverage(mut v,k,a,side,rate,w,false)
+    }
+}
+
+priv fn candidate_paths(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64, w: f32, h: f32) {
+    v.col("paths",ui.Box { w: fixed(w) }) { mut v =>
+        plot_title(mut v,k,.Path,k.t("Candidate paths","候选轨迹"),"E / N  ·  m")
+        path_chart(mut v,k,a,w,h,true,side)
+        path_origin(mut v,k,a,side,rate,w)
+    }
+}
+
+priv fn interval_coverage(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64, w: f32, compact: bool) {
     let (lo,hi) = a.plot_range(side)
-    heading(mut v,k,k.t("Interval coverage","区间覆盖"),"${fmt(a.file.marks[lo].sample.to_f64()/rate,3)} – ${fmt(a.file.marks[hi-1].sample.to_f64()/rate,3)} s")
-    for c in [navigation.Candidate.Raw,.Smoothed,.Kalman] {
+    v.col("coverage",ui.Box { w: fixed(w), gap: if compact { 4.0 } else { 8.0 } }) { mut v =>
+        plot_title(mut v,k,.Clock,k.t("Interval coverage","区间覆盖"),"${fmt(a.file.marks[lo].sample.to_f64()/rate,3)} – ${fmt(a.file.marks[hi-1].sample.to_f64()/rate,3)} s")
+        for c in [navigation.Candidate.Raw,.Smoothed,.Kalman] { candidate_coverage(mut v,k,a,c,lo,hi,w,compact) }
+    }
+}
+
+priv fn candidate_coverage(mut v: ui.View<Msg>, k: Ink, a: Analysis, c: navigation.Candidate, lo: u64, hi: u64, w: f32, compact: bool) {
+    let ink = candidate_color(k,c)
+    v.col(library.name(c),ui.Box { w: fixed(w), gap: if compact { 3.0 } else { 5.0 } }) { mut v =>
         let count = 0u64
         let attempts = 0u64; let measured = 0u64
         let paired = 0u64
@@ -89,6 +132,19 @@ pub fn comparison_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
         }
         let mean = if measured == 0 { "—" } else { "${fmt(sum/measured.to_f64(),3)} m" }
         let delta = if paired == 0 { "—" } else { "${fmt((square/paired.to_f64()).sqrt(),3)} m" }
-        pair(mut v,k,candidate_name(k,c),"$count / $attempts     ·     RMS  $mean     ·     Δ Raw  $delta")
+        let fraction = count.to_f32()/attempts.to_f32().max(1.0)
+        v.row("method",ui.Box { h: fixed(22.0), align: .Center, gap: 7.0 }) { mut v =>
+            cell(mut v,"name",candidate_name(k,c),.Fill,ink,13.0,ui.FACE_SEMIBOLD)
+            label(mut v,"$count / $attempts",k.muted,12.0,ui.FACE_MEDIUM)
+            cell(mut v,"fraction",if attempts == 0 { "—" } else { "${fmt(100.0*fraction.to_f64(),1)} %" },fixed(63.0),k.text,12.0,ui.FACE_SEMIBOLD,.Right)
+        }
+        v.col("share",ui.Box { w: fixed(w), h: fixed(5.0) }) { mut v =>
+            bar(mut v,0.0,0.0,w,5.0,k.line,2.5)
+            if count > 0 { bar(mut v,0.0,0.0,w*fraction,5.0,ink,2.5) }
+        }
+        v.row("values",ui.Box { gap: 5.0 }) { mut v =>
+            cell(mut v,"fit","${k.t("Mean RMS","平均 RMS")}   $mean",.Fill,k.muted,11.5)
+            cell(mut v,"delta","Δ Raw RMS   $delta",.Fill,k.muted,11.5,ui.FACE_REGULAR,.Right)
+        }
     }
 }

@@ -3,9 +3,31 @@ namespace gnsscope
 pub fn page_name(k: Ink, page: Page) -> str {
     if !k.zh { return library.name(page) }
     match page {
-        .Overview => "概览", .Signal => "信号", .Acquisition => "捕获", .Tracking => "跟踪",
-        .Navigation => "导航", .Observations => "观测", .Position => "定位", .Compare => "对比",
+        .Overview => "总览", .Signal => "信号", .Acquisition => "捕获", .Tracking => "跟踪",
+        .Navigation => "导航", .Observations => "观测量", .Position => "定位", .Compare => "对比",
     }
+}
+
+pub fn Page.icon(p: Page) -> Icon {
+    match p {
+        .Overview => .Overview, .Signal => .Signal, .Acquisition => .Acquisition, .Tracking => .Tracking,
+        .Navigation => .Navigation, .Observations => .Observations, .Position => .Position, .Compare => .Compare,
+    }
+}
+
+// Each segment remains a single radio stop, including its picture and label.
+pub fn tab_button(mut v: ui.View<Msg>, k: Ink, id: str, icon: Icon, title: str, move action: Msg, on: bool,
+    group: ui.Id, pad: f32, size: f32 = 13.0, width: ui.Sizing = .Hug) {
+    let style = v.style(ui.Style { radius: 5.5, bg: .Some(if on { if k.dark { rgb(0x3c3e42) } else { k.control } } else { ui.Color.clear() }),
+        hover_bg: .Some(if on { k.control } else { k.hover }), pressed_bg: .Some(k.active),
+        border_w: if on { 1.0 } else { 0.0 }, border: .Some(k.line), pressed_border: .Some(k.accent),
+        shadow_blur: if on { 2.0 } else { 0.0 }, shadow_dy: 1.0, shadow_alpha: if on { 0.10 } else { 0.0 } })
+    v.row(id,ui.Box { w: width, h: fixed(26.0), gap: 4.0, align: .Center, justify: .Center, pad: ui.Insets.xy(pad,0.0), style }) { mut v =>
+        glyph(mut v,icon,if on { k.accent } else { k.muted })
+        label(mut v,title,if on { k.text } else { k.muted },size,ui.FACE_SEMIBOLD)
+    }
+    v.on_click(action.clone()); v.describe_click_label(title)
+    option_keys(mut v,on,move action,.Main,group)
 }
 
 pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32, mut plots: PlotCache) {
@@ -13,7 +35,11 @@ pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32,
     let l = a.location
     let side = l.side
     let separate = l.side_by_side(width)
-    let compact = width < 770.0 && !k.zh
+    let pad = if k.zh && width < 590.0 { 4.0f32 } else if !k.zh && width < 935.0 { 6.0f32 } else { 9.0f32 }
+    let size = if k.zh || width >= 935.0 { 13.0f32 } else { 12.0f32 }
+    let needed = 34.0f32
+    for page in PAGES { needed += v.measure_text(page_name(k,page),font(size,ui.FACE_SEMIBOLD)).ceil()+20.0+pad*2.0 }
+    let compact = width < needed
     v.col("analysis",ui.Box { h: .Fill }) { mut v =>
         let p = l.active()
         if a.expanded && !l.log && p.can_measure() && p.page != .Signal {
@@ -28,33 +54,44 @@ pub fn pages(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, width: f32,
             }
             return
         }
-        let style = paint(mut v,k.panel)
-        v.col("tabs",ui.Box { gap: 3.0, pad: ui.Insets.xy(9.0,6.0), style }) { mut v =>
+        let style = paint(mut v,k.base)
+        v.col("tabs",ui.Box { gap: 3.0, pad: ui.Insets.xy(10.0,5.0), style }) { mut v =>
             let tabs = v.scope_id()
             for row in 0..(if compact { 2u64 } else { 1u64 }) {
                 let n = if compact { 4u64 } else { 8u64 }
-                v.row_ix(row,ui.Box { gap: 3.0, h: fixed(29.0), align: .Center }) { mut v =>
+                v.row_ix(row,ui.Box { gap: 2.0, h: fixed(28.0), align: .Center }) { mut v =>
                     for j in 0..n {
                         let p = PAGES[row*n+j]
                         let selected = l.active().page == p && !l.log
-                        choice(mut v,k,library.name(p),page_name(k,p),.Page(side,p),selected,.Fill,28.0,if k.zh { 13.0 } else { 12.0 },.Quiet,.Main,tabs)
+                        tab_button(mut v,k,library.name(p),p.icon(),page_name(k,p),.Page(side,p),selected,tabs,pad,size,if compact { .Fill } else { .Hug })
                         hint(mut v,"${page_name(k,p)}  ·  ${k.t("Menu Shift+F10","菜单 Shift+F10")}","${row*n+j+1}")
                         context_trigger(mut v,side,.Tab(p))
+                    }
+                    if !l.split && !compact && p.prn != 0 && width >= needed+68.0 {
+                        v.space()
+                        let sv = run.config.family.sv(p.prn)
+                        let selected = v.style(ui.Style { radius: 5.0, bg: .Some(k.active), hover_bg: .Some(k.hover) })
+                        v.row("selected-sv",ui.Box { style: selected, w: .Hug, h: fixed(25.0), align: .Center, gap: 3.0, pad: ui.Insets.xy(6.0,0.0) }) { mut v =>
+                            label(mut v,sv,k.focus,12.5,ui.FACE_SEMIBOLD); glyph(mut v,.Close,k.muted)
+                        }
+                        v.on_click(.Satellite(side,0)); v.describe_click_label(k.t("Clear $sv","取消选择 $sv"))
+                        hint(mut v,k.t("Clear $sv    Esc","取消选择 $sv    Esc"))
                     }
                 }
             }
             if l.split { pane_bar(mut v,k,l,run.config.family,separate) }
         }
         line(mut v,k,"tabs-rule")
+        let available = v.height()-211.0-(if compact { 31.0f32 } else { 0.0f32 })-(if l.split { 30.0f32 } else { 0.0f32 })
         if !l.log { loss_context(mut v,k,s.analysis,run,width,separate) }
         if l.log { events_view(mut v,s,k,run,width) }
         else if separate {
             v.row("views",ui.Box { h: .Fill }) { mut v =>
-                pane_view(mut v,s,k,run,0,(width-1.0)*0.5,mut plots)
+                pane_view(mut v,s,k,run,0,(width-1.0)*0.5,available,mut plots)
                 line(mut v,k,"middle",true)
-                pane_view(mut v,s,k,run,1,(width-1.0)*0.5,mut plots)
+                pane_view(mut v,s,k,run,1,(width-1.0)*0.5,available,mut plots)
             }
-        } else { pane_view(mut v,s,k,run,side,width,mut plots) }
+        } else { pane_view(mut v,s,k,run,side,width,available,mut plots) }
     }
 }
 
@@ -96,15 +133,15 @@ pub fn metrics(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32) {
         }
         return
     }
-    let used = if e.candidates.choice() is .Some(f) { f.count } else { 0u64 }
+    let values = quality_values(e)
     v.row("metrics",ui.Box { gap: 14.0, h: fixed(56.0), align: .Center }) { mut v =>
         stat(mut v,k,k.t("Locked","锁定卫星"),"${e.locks} / ${e.rows.len()}",k.text)
         line(mut v,k,"r1",true)
         stat(mut v,k,k.t("Decoded frames","已解码帧"),"${e.decoded}",k.sky)
         line(mut v,k,"r2",true)
-        stat(mut v,k,k.t("Qualified","合格伪距"),"${e.ranges}",k.accent)
+        stat(mut v,k,k.t("Qualified","合格伪距"),values[1],k.accent)
         line(mut v,k,"r3",true)
-        stat(mut v,k,k.t("Used in fix","参与定位"),"$used",if used > 0 { k.ok } else { k.faint })
+        stat(mut v,k,k.t("Used in fix","参与定位"),values[2],if e.candidates.choice().is_some() { k.ok } else { k.faint })
     }
 }
 
@@ -112,14 +149,17 @@ pub fn table_value(mut v: ui.View<Msg>, key: str, value: str, w: f32, color: ui.
     cell(mut v,key,value,if w == 0.0 { .Fill } else { fixed(w) },color,if head { 11.0 } else { 12.0 },if head { ui.FACE_MEDIUM } else { ui.FACE_REGULAR },.Right)
 }
 
-priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, width: f32, mut plots: PlotCache) {
+priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, width: f32, available: f32, mut plots: PlotCache) {
     let a = s.analysis
     let p = s.analysis.location.panes.at(side)
     let e = s.analysis.current
     let w = width-32.0
-    v.scroll("pane-$side-${library.name(p.page)}",ui.Box { w: fixed(width), h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+    let dashboard = p.page == .Overview && a.cm.is_none()
+    let compact = p.page is .Tracking | .Position | .Observations | .Signal | .Navigation | .Compare
+    v.scroll("pane-$side-${library.name(p.page)}",ui.Box { w: fixed(width), h: .Fill, gap: if dashboard { 0.0 } else if compact { 7.0 } else { 12.0 },
+        pad: ui.Insets.xy(16.0,if dashboard { 0.0 } else if compact { 9.0 } else { 16.0 }) }) { mut v =>
         if p.page == .Signal { signal_view(mut v,s,k,run,side,w); return }
-        if p.page == .Acquisition { acquisition_view(mut v,s,k,run,side,w); return }
+        if p.page == .Acquisition { acquisition_view(mut v,s,k,run,side,w,available); return }
         if p.page == .Navigation {
             navigation_view(mut v,s,k,run,side,w)
             if run.config.preview {
@@ -129,34 +169,21 @@ priv fn pane_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: 
             }
             return
         }
-        if p.page == .Position { position_view(mut v,s,k,run,side,w); return }
-        if p.page == .Compare { comparison_view(mut v,s,k,run,side,w); return }
-        if p.page == .Tracking { tracking_view(mut v,s,k,run,side,w,mut plots); return }
-        if p.page == .Observations { observations_view(mut v,s,k,run,side,w,mut plots); return }
+        if p.page == .Position { position_view(mut v,s,k,run,side,w,available); return }
+        if p.page == .Compare { comparison_view(mut v,s,k,run,side,w,available); return }
+        if p.page == .Tracking { tracking_view(mut v,s,k,run,side,w,available,mut plots); return }
+        if p.page == .Observations { observations_view(mut v,s,k,run,side,w,available,mut plots); return }
+        if dashboard { overview(mut v,k,a,run,side,w,available,mut plots); return }
         metrics(mut v,k,a,w)
         line(mut v,k,"section")
-        if w >= 710.0 && e.candidates.choice().is_some() {
-            v.row("overview-plots",ui.Box { gap: 12.0 }) { mut v =>
-                v.col("history",ui.Box { gap: 7.0, w: fixed(w-226.0) }) { mut v =>
-                    traces(mut v,k,s.analysis,run,side,.Strength,w-226.0,173.0,mut plots)
-                }
-                sky_view(mut v,k,s.analysis,side,run.config.family,214.0,203.0)
-            }
-        } else {
-            let extra = (if !k.zh && width < 770.0 { 32.0f32 } else { 0.0f32 }) + (if s.analysis.location.split { 27.0f32 } else { 0.0f32 })
-            let h = (v.height()-362.0-extra).clamp(98.0,164.0)
-            traces(mut v,k,s.analysis,run,side,a.chart(p),w,h,mut plots)
-        }
+        traces(mut v,k,a,run,side,a.chart(p),w,(available-151.0).clamp(98.0,164.0),mut plots)
         if p.can_measure() && (p.window.is_some() || p.vertical.is_some() || p.a.is_some() || p.b.is_some() || a.box_side == .Some(side)) {
             anchors(mut v,k,a,side,s.rate())
         }
-        if w < 710.0 && e.candidates.choice().is_some() { sky_view(mut v,k,s.analysis,side,run.config.family,w,218.0) }
         heading(mut v,k,k.t("Satellites","卫星状态"),"${run.config.signal_id()}   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
         satellites(mut v,k,s.analysis,run.config.family,side,w)
         line(mut v,k,"solution-rule")
-        if run.config.preview {
-            button(mut v,k,"diagnostics",k.t("Open CM tracking diagnostics","查看 CM 跟踪诊断"),.Page(side,.Navigation),.Normal)
-            nav_band(mut v,k,a,run,side,focused(e,p),w)
-        } else { v.col("solution",ui.Box { gap: 5.0 }) { mut v => fix_detail(mut v,k,e,run.config.family) } }
+        button(mut v,k,"diagnostics",k.t("Open CM tracking diagnostics","查看 CM 跟踪诊断"),.Page(side,.Navigation),.Normal)
+        nav_band(mut v,k,a,run,side,focused(e,p),w)
     }
 }

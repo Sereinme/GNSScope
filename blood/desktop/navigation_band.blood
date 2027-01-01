@@ -110,26 +110,34 @@ priv struct BandKey { label: str, ink: ui.Color, marker: bool = false }
 
 priv fn NavBand.legend(b: NavBand, mut v: ui.View<Msg>, k: Ink, f: radio.Family, w: f32) {
     let keys: Vec<BandKey> = []
+    // In a paired diagnostic, leave room for the loss and recovery markers
+    // without pushing the controls one row lower on the affected side.
+    let compact = w < 560.0
+    let gap = if compact { 7.0f32 } else { 13.0f32 }
+    let swatch = if compact { 8.0f32 } else { 10.0f32 }
+    let pad = if compact { 4.0f32 } else { 5.0f32 }
     for value in b.stages {
         let (_,ink) = value.style(k)
-        keys.push(BandKey { label: value.label(k,f), ink })
+        let title = if compact && value == .Waiting { k.t("Waiting","等待电文") }
+            else if compact && value == .Lost { k.t("Lost","失锁") } else { value.label(k,f) }
+        keys.push(BandKey { label: move title, ink })
     }
-    if b.loss { keys.push(BandKey { label: k.t("Confirmed loss","确认失锁"), ink: k.red, marker: true }) }
+    if b.loss { keys.push(BandKey { label: k.t(if compact { "Loss event" } else { "Confirmed loss" },"确认失锁"), ink: k.red, marker: true }) }
     if b.recovery { keys.push(BandKey { label: k.t("Restored","恢复锁定"), ink: k.ok, marker: true }) }
     let first = 0u64
     while first < keys.len() {
         let end = first; let width = 0.0f32
         while end < keys.len() {
-            let size = 27.0f32
-            for ch: u32 in keys[end].label.chars() { size += if ch < 128 { 6.7f32 } else { 12.0f32 } }
+            let size = v.measure_text(keys[end].label,font(11.0,ui.FACE_REGULAR)).ceil()+pad+
+                (if keys[end].marker { 3.0f32 } else { swatch })+if end == first { 0.0f32 } else { gap }
             if width+size > w && end > first { break }
             width += size; end += 1
         }
-        v.row_ix(first,ui.Box { h: fixed(17.0), align: .Center, gap: 13.0 }) { mut v =>
+        v.row_ix(first,ui.Box { h: fixed(17.0), align: .Center, gap }) { mut v =>
             for i in first..end {
                 let key = keys[i]
-                v.row_ix(i,ui.Box { align: .Center, gap: 5.0, w: .Hug }) { mut v =>
-                    v.rect("color",ui.Box { w: fixed(if key.marker { 3.0 } else { 10.0 }), h: fixed(if key.marker { 12.0 } else { 6.0 }), style: paint(mut v,key.ink) })
+                v.row_ix(i,ui.Box { align: .Center, gap: pad, w: .Hug }) { mut v =>
+                    v.rect("color",ui.Box { w: fixed(if key.marker { 3.0 } else { swatch }), h: fixed(if key.marker { 12.0 } else { 6.0 }), style: paint(mut v,key.ink) })
                     label(mut v,key.label,k.muted,11.0)
                 }
             }
@@ -138,14 +146,14 @@ priv fn NavBand.legend(b: NavBand, mut v: ui.View<Msg>, k: Ink, f: radio.Family,
     }
 }
 
-pub fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, prn: u64, w: f32) {
+pub fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, prn: u64, w: f32, inset: f32 = 54.0) {
     if prn == 0 || prn >= 64 || a.length() == 0 { return }
     let bit = 1u64<<prn; let f = run.config.family
     let at = a.preview(side); let current = a.location.epoch
     let (lo,hi) = a.plot_range(side)
     let start = a.file.marks[lo].sample; let span = a.file.marks[hi-1].sample-start
     let p = a.location.panes.at(side)
-    let width = w-57.0
+    let width = w-inset-3.0
     let cm = run.config.preview
     let tag = if cm { "CM" } else { "NAV" }
     let message = if cm { "L2CM" } else { message_type(f,prn) }
@@ -162,7 +170,8 @@ pub fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side
         else if (changes.pilot.loss&bit) != 0 { k.t("L1CP lost lock","L1CP 失锁") } else { "" }
     v.col("navigation-band",ui.Box { gap: 3.0, w: fixed(w) }) { mut v =>
         v.row("readout",ui.Box { h: fixed(22.0), align: .Center, gap: 10.0 }) { mut v =>
-            label(mut v,"${f.sv(prn)}   ·   $message",k.text,12.5,ui.FACE_SEMIBOLD)
+            label(mut v,f.sv(prn),if p.prn != 0 { k.focus } else { k.text },12.5,ui.FACE_SEMIBOLD)
+            label(mut v,message,k.text,12.5,ui.FACE_SEMIBOLD)
             label(mut v,name,ink,12.0,ui.FACE_MEDIUM)
             if !state.is_empty() { label(mut v,state,if ((changes.data.restored|changes.pilot.restored)&bit) != 0 { k.ok } else { k.red },11.5) }
             cell(mut v,"detail",detail,.Fill,k.muted,11.5)
@@ -170,11 +179,14 @@ pub fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side
             if !p.can_measure() && p.window.is_some() { button(mut v,k,"fit",k.t("Fit","复位"),.Plot(side,.Fit),.Normal,.Hug,22.0,11.5) }
         }
         v.col("messages",ui.Box { w: fixed(w), h: fixed(36.0) }) { mut v =>
-            text_at(mut v,tag,0.0,10.0,45.0,k.faint,11.0,.Right)
-            bar(mut v,54.0,6.0,width,24.0,k.field,3.0)
+            if inset > 100.0 {
+                text_at(mut v,if cm { k.t("Tracking","跟踪状态") } else { k.t("Navigation","导航状态") },0.0,10.0,inset-55.0,k.muted,12.0)
+            }
+            text_at(mut v,tag,inset-54.0,10.0,45.0,k.faint,11.0,.Right)
+            bar(mut v,inset,6.0,width,24.0,k.plot,3.0)
             for part in b.spans {
                 let (h,color) = part.stage.style(k)
-                if h > 0.0 { bar(mut v,54.0+part.start,29.0-h,(part.end-part.start).max(0.8),h,color) }
+                if h > 0.0 { bar(mut v,inset+part.start,29.0-h,(part.end-part.start).max(0.8),h,color) }
             }
             // Place raw frame and ephemeris ticks on the sample clock. Lock
             // boundaries are attached to the confirming publication instead.
@@ -183,23 +195,23 @@ pub fn nav_band(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side
                 let e = a.events.entries[j]
                 if e.row.epoch >= hi { break }
                 if e.prn != prn || !(e.kind is .Message | .Orbit) || e.sample < start || e.sample-start > span { continue }
-                let x = 54.0+((e.sample-start).to_f64()/std.num.max(1u64,span).to_f64()).to_f32()*width
+                let x = inset+((e.sample-start).to_f64()/std.num.max(1u64,span).to_f64()).to_f32()*width
                 bar(mut v,x,2.0,2.0,5.0,if e.kind == .Orbit { k.series(3) } else { k.sky })
             }
             for edge in b.edges {
-                let x = 54.0+edge.x
+                let x = inset+edge.x
                 if edge.lost { bar(mut v,x-1.0,1.0,3.0,if edge.pilot { 10.0 } else { 30.0 },k.red) }
                 if edge.restored { bar(mut v,x+if edge.lost { 1.0f32 } else { -1.0f32 },if edge.pilot { 24.0 } else { 5.0 },3.0,if edge.pilot { 11.0 } else { 30.0 },k.ok) }
             }
             for i in [current,at] {
                 if i < lo || i >= hi { continue }
-                let x = 54.0+x_time(a.file.marks[i],start,span,width)
+                let x = inset+x_time(a.file.marks[i],start,span,width)
                 bar(mut v,x-1.0,2.0,3.0,32.0,k.base.with_alpha(0.45))
                 bar(mut v,x,1.0,1.2,34.0,if i == current { k.text } else { k.amber })
                 if current == at { break }
             }
         }
-        pointer(mut v,.Time,side,54.0)
+        pointer(mut v,.Time,side,inset)
         v.describe_label("${f.sv(prn)} $tag  ·  $stamp  ·  $name  $detail  $state")
         b.legend(mut v,k,f,w)
     }

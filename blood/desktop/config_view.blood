@@ -24,10 +24,11 @@ pub fn examples_view(mut v: ui.View<Msg>, k: Ink) {
         }
         let action = if source == .Demo { k.t("Save demo","保存演示") } else { k.t("Configure","配置") }
         v.col(title,ui.Box { gap: 5.0 }) { mut v =>
-            v.row("title",ui.Box { h: fixed(34.0), align: .Center }) { mut v =>
+            v.row("title",ui.Box { h: fixed(34.0), gap: 7.0, align: .Center }) { mut v =>
+                glyph(mut v,match source { .Demo => .Sky, .Reference => .Tracking, .Zero => .Minus },k.muted)
                 cell(mut v,"title",title,.Fill,k.text,14.0,ui.FACE_SEMIBOLD)
-                if source == .Demo { button(mut v,k,"preview",k.t("Preview","预览"),.Preview,.Primary,fixed(84.0),30.0) }
-                button(mut v,k,"start",action,.Example(source),.Normal,fixed(100.0),30.0)
+                if source == .Demo { action_button(mut v,k,"preview",.Play,k.t("Preview","预览"),.Preview,.Primary,fixed(94.0),30.0,12.0) }
+                action_button(mut v,k,"start",if source == .Demo { .Save } else { .Sliders },action,.Example(source),.Normal,fixed(112.0),30.0,12.0)
             }
             label(mut v,hint,k.muted,12.0)
             if source == .Demo { label(mut v,k.t("Preview leaves the library unchanged.","预览不会写入任务库。"),k.accent,11.5) }
@@ -44,11 +45,22 @@ pub fn section_name(k: Ink, choice: Section) -> str {
     }
 }
 
-pub fn section_bar(mut v: ui.View<Msg>, k: Ink, selected: Section) {
-    v.row("sections",ui.Box { h: fixed(32.0), gap: 2.0, align: .Center }) { mut v =>
-        for section in [Section.Input,.Search,.Tracking,.Position,.Diagnostics] {
+priv fn section_bar(mut v: ui.View<Msg>, k: Ink, selected: Section, w: f32) {
+    let sections = [Section.Input,.Search,.Tracking,.Position,.Diagnostics]
+    let total = 0.0f32
+    if !k.zh { for section in sections { total += v.measure_text(section_name(k,section),font(11.5,ui.FACE_SEMIBOLD)).ceil() } }
+    let pad = ((w-13.0-total)/5.0).max(0.0)
+    let style = v.style(ui.Style { radius: 7.0, bg: .Some(k.bar) })
+    v.row("sections",ui.Box { style, h: fixed(32.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(2.0,0.0) }) { mut v =>
+        let group = v.scope_id()
+        for section in sections {
             let label = section_name(k,section)
-            choice(mut v,k,label,label,.Section(section),section == selected)
+            let icon: Icon = match section { .Input => .Signal, .Search => .Acquisition, .Tracking => .Tracking, .Position => .Position, .Diagnostics => .Sliders }
+            if k.zh { tab_button(mut v,k,label,icon,label,.Section(section),section == selected,group,2.0,12.5,.Fill) }
+            else {
+                let width = v.measure_text(label,font(11.5,ui.FACE_SEMIBOLD)).ceil()+pad
+                segment(mut v,k,label,label,.Section(section),section == selected,fixed(width),11.5)
+            }
         }
     }
 }
@@ -58,7 +70,7 @@ pub fn signals(mut v: ui.View<Msg>, k: Ink, selected: radio.Family, info: receiv
         for f in SIGNALS {
             let t = signal(f)
             if !info.allows(f) { cell(mut v,t,t,.Fill,k.faint,12.0,ui.FACE_MEDIUM,.Center); continue }
-            choice(mut v,k,t,t,.Family(f),f == selected,.Fill,30.0,12.0,.Normal)
+            segment(mut v,k,t,t,.Family(f),f == selected)
         }
     }
 }
@@ -70,7 +82,7 @@ priv fn switches(mut v: ui.View<Msg>, k: Ink, field: Field, items: [str]) {
                 "Strict" => k.t("Strict","严格"), "Research" => k.t("Research","研究"),
                 "L1Reference" => k.t("L1 reference","L1 参考"), _ => name.clone(),
             }
-            choice(mut v,k,name,t,.Set(field.id.clone(),name.clone()),name == field.value,.Fill,28.0,11.5,.Normal)
+            segment(mut v,k,name,t,.Set(field.id.clone(),name.clone()),name == field.value,.Fill,11.5)
         }
     }
 }
@@ -85,36 +97,40 @@ pub fn Draft.field_title(d: Draft, k: Ink, field: Field) -> str {
 
 priv fn edit_field(mut v: ui.View<Msg>, k: Ink, field: Field, width: f32, d: Draft) {
     let title = d.field_title(k,field)
-    let full = field.kind is .Path | .Signal | .Policy | .Format || width < 540.0 || field.id == "recording_date"
-    let row_style = ui.Box { h: fixed(36.0), gap: 10.0, align: .Center }
+    let full = field.kind is .Path | .Signal | .Policy | .Format || width < 355.0 || field.id == "recording_date" || v.measure_text(title,font(13.0,ui.FACE_REGULAR)) > (width*0.53).min(260.0)
+    let row_style = ui.Box { h: fixed(33.0), gap: 8.0, align: .Center }
     if field.kind == .Switch {
         v.row(field.id,row_style) { mut v =>
             cell(mut v,"title",title,.Fill,k.muted,13.0)
             let on = field.value == "true"
-            let text = if on { k.t("On","开启") } else { k.t("Off","关闭") }
-            button(mut v,k,"switch",text,.Set(field.id.clone(),if on { "false" } else { "true" }),if on { .Selected } else { .Normal },fixed(76.0),26.0)
-            v.describe_switch(on)
+            toggle(mut v,k,"switch",title,on,.Set(field.id.clone(),if on { "false" } else { "true" }))
         }
         return
     }
     v.col(field.id,ui.Box { gap: 3.0 }) { mut v =>
         if full { label(mut v,title,k.muted,12.0,ui.FACE_MEDIUM) }
         v.row("editor",row_style) { mut v =>
-            if !full { cell(mut v,"title",title,fixed((width*0.43).min(260.0)),k.muted,13.0) }
+            if !full { cell(mut v,"title",title,fixed((width*0.53).min(260.0)),k.muted,13.0) }
             match field.kind {
                 .Signal => signals(mut v,k,d.family,d.recording ?? receiver.Recording {}),
                 .Format => switches(mut v,k,field,["IQ8","IQ16","Real8","Real16","LS4"]),
                 .Policy => switches(mut v,k,field,["Strict","L1Reference","Research"]),
                 _ => {
-                    let spec = field_style(mut v,k)
-                    v.field("input",title,field.value,spec) { move value => .Set(field.id.clone(),move value) }
+                    let spec = field_style(mut v,k,field.value.is_empty())
+                    let placeholder = if field.id == "prns" {
+                        if d.example == .Some(.Reference) || d.read("preview") == "true" { k.t("e.g. 4","如 4") } else { k.t("All satellites","全部卫星") }
+                    } else if field.id is "nav_file" | "approximate" { k.t("Optional","可选") }
+                        else if field.id == "file" { k.t("Recording path","录制文件路径") }
+                        else if field.id == "recording_date" { "YYYY-MM-DD" } else { "" }
+                    v.field("input",placeholder,field.value,spec) { move value => .Set(field.id.clone(),move value) }
+                    v.describe_label(title)
                     if field.id == "recording_date" {
                         let id = v.scope_id().child("calendar")
                         button(mut v,k,"calendar",k.t("Calendar…","选择日期…"),.Calendar(.Open(id)),.Normal,fixed(96.0),30.0)
                     }
                     if field.kind == .Path {
                         if field.id == "file" { button(mut v,k,"paste",k.t("Paste file","粘贴文件"),.PasteFiles,.Normal,fixed(78.0),30.0) }
-                        button(mut v,k,"choose",k.t("Browse…","浏览…"),.Pick(field.id.clone()),.Normal,fixed(86.0),30.0)
+                        action_button(mut v,k,"choose",.Folder,k.t("Browse…","浏览…"),.Pick(field.id.clone()),if field.id == "file" && field.value.is_empty() { .Primary } else { .Normal },fixed(92.0),30.0,12.0)
                     }
                 },
             }
@@ -154,64 +170,130 @@ pub fn week_view(mut v: ui.View<Msg>, k: Ink, d: Draft, edit: bool) {
     }
 }
 
-pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
-    let d = s.draft
-    let w = (width-48.0).min(760.0)
-    v.col("draft",ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(20.0,12.0), gap: 12.0 }) { mut v =>
-        v.row("heading",ui.Box { w: fixed(w), h: fixed(42.0), gap: 6.0, align: .Center }) { mut v =>
-            label(mut v,k.t("New analysis","新建分析"),k.text,21.0,ui.FACE_SEMIBOLD)
-            v.describe_heading()
-            v.space()
-            button(mut v,k,"examples",k.t("Examples","示例"),.Show(.Examples),.Normal)
-            button(mut v,k,"presets",k.t("Presets","预设"),.Show(.Presets),.Normal)
-            button(mut v,k,"reset",k.t("Reset","重置参数"),.Reset)
-            if d.modified { button(mut v,k,"clear",k.t("Clear","清空"),.Show(.ClearDraft)) }
-        }
-        let panel = box_style(mut v,k.panel,k.line,10.0)
-        v.col("settings",ui.Box { w: fixed(w), h: .Fill, style: panel, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
-            section_bar(mut v,k,d.section)
-            line(mut v,k,"rule")
-            v.scroll("group-${library.name(d.family)}-${section_name(k,d.section)}",ui.Box { h: .Fill, gap: 9.0, pad: ui.Insets.xy(6.0,6.0) }) { mut v =>
-                if d.example is .Some(example) {
-                    v.row("simulation",ui.Box { align: .Center, h: fixed(32.0), gap: 6.0 }) { mut v =>
-                        cell(mut v,"kind","${example_name(example,k.zh)}   ·   ${k.t("Simulated","仿真")}   ·   L1 C/A",.Fill,k.amber,12.0,ui.FACE_MEDIUM)
-                        button(mut v,k,"file",k.t("Use recording","使用录制文件"),.New,.Normal)
-                    }
-                }
-                if d.section == .Position {
-                    if d.family == .L2C && d.read("preview") == "true" {
-                        label(mut v,k.t("CM diagnostics track one satellite. Turn off CM diagnostic mode to configure positioning.","CM 诊断只跟踪一颗卫星。请在输入页关闭“仅 CM 诊断”后配置定位参数。"),k.muted,12.0)
-                        return
-                    }
-                    week_view(mut v,k,d,true)
-                }
-                for field in d.fields {
-                    if field.section != d.section || !d.visible(field) { continue }
-                    if d.example == .Some(.Demo) && !(field.id is "parallel" | "parallel_tracking" | "chunk_ms" | "spectrum" | "grid_width" | "profile") {
-                        pair(mut v,k,k.t(field.en,field.zh),field.value)
-                    } else { edit_field(mut v,k,field,w-40.0,d) }
-                }
+priv fn draft_source(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32) {
+    let d = s.draft; let path = d.read("file")
+    let empty = path.is_empty() && d.example.is_none()
+    let content = (w-44.0).min(465.0)
+    v.col("source",ui.Box { w: fixed(w), h: .Fill, pad: ui.Insets.xy(16.0,15.0), gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+        v.col("wave",ui.Box { w: fixed(82.0), h: fixed(52.0) }) { mut v =>
+            let levels = [4.0f32,10.0,21.0,14.0,37.0,47.0,22.0,34.0,17.0,9.0,4.0]
+            for i in 0..levels.len() {
+                let h = levels[i]; let ink = ui.Color.mix_srgb(k.base,k.accent,0.48+h/92.0)
+                bar(mut v,4.0+i.to_f32()*7.0,(52.0-h)*0.5,3.5,h,ink,1.75)
             }
         }
-        v.row("submit",ui.Box { w: fixed(w), h: fixed(50.0), gap: 10.0, align: .Center }) { mut v =>
+        let title = if d.example is .Some(ex) { example_name(ex,k.zh) } else if empty { k.t("Analyze a recording","分析录制信号") } else { analysis.basename(path) }
+        cell(mut v,"title",title,fixed(content),k.text,if empty { 23.0 } else { 18.0 },ui.FACE_SEMIBOLD,.Center)
+        v.describe_heading()
+        if d.example.is_some() {
+            badge(mut v,k,"demo",k.t("Simulated data   ·   GPS L1 C/A","仿真数据   ·   GPS L1 C/A"),k.amber)
+            action_button(mut v,k,"file",.Folder,k.t("Use a recording instead","改用录制文件"),.New,.Normal,.Hug,32.0)
+        } else {
+            let help = if empty { if std.os.target() is .MacOs | .Windows { k.t("Drop an IQ, real or LabSat 4 file here.","将 IQ、单路实采样或 LabSat 4 文件拖到这里。") }
+                else { k.t("IQ, real samples or single-channel LabSat 4","支持 IQ、单路实采样和单通道 LabSat 4 文件") } }
+                else if s.input.request.is_some() { k.t("Checking recording…","正在检查录制文件…") }
+                else if d.recording is .Some(r) && r.bytes is .Some(bytes) { "${fmt(bytes.to_f64()/1e6,2)} MB   ·   ${d.read("layout")}   ·   ${d.samples} ${k.t("samples","个采样点")}" }
+                else { k.t("Recording path","录制文件路径") }
+            cell(mut v,"hint",help,fixed(content),k.muted,13.0,ui.FACE_REGULAR,.Center)
+            v.row("files",ui.Box { h: fixed(40.0), gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                let choose = if empty { k.t("Choose recording…","选择录制文件…") } else { k.t("Change recording…","更换录制文件…") }
+                action_button(mut v,k,"choose",.Folder,choose,.Pick("file"),if empty { .Primary } else { .Normal },.Hug,34.0,13.0)
+                hint(mut v,choose,"O")
+                button(mut v,k,"paste",k.t("Paste file","粘贴文件"),.PasteFiles,.Normal,.Hug,34.0,12.5)
+            }
+            v.col("path",ui.Box { w: fixed(content), gap: 6.0 }) { mut v =>
+                let spec = field_style(mut v,k,empty)
+                v.field("input",k.t("Or enter a file path","也可在此输入文件路径"),path,spec) { move value => .Set("file",move value) }
+                v.describe_label(k.t("Recording path","录制文件路径"))
+                if !empty { hint(mut v,path) }
+            }
+        }
+        v.col("examples",ui.Box { w: fixed(content), gap: 10.0, pad: ui.Insets.xy(0.0,14.0) }) { mut v =>
+            line(mut v,k,"rule")
+            v.row("preview",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.col("detail",ui.Box { gap: 2.0 }) { mut v =>
+                    cell(mut v,"title",k.t("Eight-satellite simulation","八星定位仿真"),.Fill,k.text,13.5,ui.FACE_SEMIBOLD)
+                    cell(mut v,"about",k.t("12 s  ·  G16 loss and recovery","12 秒   ·   G16 失锁与恢复"),.Fill,k.faint,12.0)
+                }
+                action_button(mut v,k,"open",.Play,k.t("Preview","预览演示"),.Preview,.Normal,.Hug,31.0,12.5)
+                hint(mut v,k.t("Open the simulation without saving a run","预览仿真，不写入任务库"))
+            }
+        }
+    }
+}
+
+priv fn draft_fields(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, wide: bool) {
+    let d = s.draft
+    section_bar(mut v,k,d.section,w)
+    line(mut v,k,"rule")
+    v.scroll("group-${library.name(d.family)}-${section_name(k,d.section)}",ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.xy(5.0,4.0) }) { mut v =>
+        if !wide && d.example is .Some(example) {
+            v.row("simulation",ui.Box { align: .Center, h: fixed(32.0), gap: 6.0 }) { mut v =>
+                cell(mut v,"kind","${example_name(example,k.zh)}   ·   ${k.t("Simulated","仿真")}   ·   L1 C/A",.Fill,k.amber,12.0,ui.FACE_MEDIUM)
+                button(mut v,k,"file",k.t("Use recording","使用录制文件"),.New,.Normal)
+            }
+        }
+        if d.section == .Position {
+            if d.family == .L2C && d.read("preview") == "true" {
+                label(mut v,k.t("CM diagnostics track one satellite. Turn off CM diagnostic mode to configure positioning.","CM 诊断只跟踪一颗卫星。请在输入页关闭“仅 CM 诊断”后配置定位参数。"),k.muted,12.0)
+                return
+            }
+            week_view(mut v,k,d,true)
+        }
+        for field in d.fields {
+            if field.section != d.section || !d.visible(field) || (wide && field.id == "file") { continue }
+            if field.id is "rate" | "nav_file" { line(mut v,k,"section-${field.id}") }
+            if d.example == .Some(.Demo) && !(field.id is "parallel" | "parallel_tracking" | "chunk_ms" | "spectrum" | "grid_width" | "profile") {
+                pair(mut v,k,k.t(field.en,field.zh),field.value)
+            } else { edit_field(mut v,k,field,w-10.0,d) }
+        }
+    }
+}
+
+pub fn draft_view(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
+    let d = s.draft
+    let wide = width >= 799.0
+    let panel = if wide { (width*0.39).clamp(404.0,468.0) } else { width }
+    let w = panel-28.0
+    if wide {
+        draft_source(mut v,s,k,width-panel-1.0)
+        line(mut v,k,"source-rule",true)
+    }
+    let style = paint(mut v,k.panel)
+    v.col("draft",ui.Box { style, w: fixed(panel), h: .Fill, pad: ui.Insets.xy(14.0,10.0), gap: 9.0 }) { mut v =>
+        v.row("heading",ui.Box { h: fixed(33.0), gap: 5.0, align: .Center }) { mut v =>
+            cell(mut v,"title",k.t("Receiver settings","接收机配置"),.Fill,k.text,16.0,ui.FACE_SEMIBOLD)
+            v.describe_heading()
+            if !wide { action_button(mut v,k,"preview",.Play,k.t("Preview","仿真预览"),.Preview,.Normal,.Hug,27.0,12.0) }
+            button(mut v,k,"examples",k.t("Examples","示例"),.Show(.Examples),.Normal,.Hug,27.0)
+            action_button(mut v,k,"presets",.Presets,k.t("Presets","预设"),.Show(.Presets),.Normal,.Hug,27.0,12.0)
+            tool(mut v,k,"reset",.Reset,k.t("Reset settings","重置参数"),.Reset,.Normal,27.0)
+            if d.modified { tool(mut v,k,"clear",.Close,k.t("Clear draft","清空草稿"),.Show(.ClearDraft),.Normal,27.0) }
+        }
+        v.col("settings",ui.Box { h: .Fill, gap: 8.0 }) { mut v => draft_fields(mut v,s,k,w,wide) }
+        line(mut v,k,"apply-rule")
+        v.col("submit",ui.Box { gap: 7.0 }) { mut v =>
             let rate = std.num.parse_f64(d.read("rate")) ?? 0.0
+            let empty = d.read("file").is_empty() && d.example.is_none()
             if s.input.request.is_some() {
-                cell(mut v,"pending",k.t("Checking the recording…","正在检查录制文件…"),.Fill,k.accent,13.0)
-            } else if d.read("file").is_empty() {
-                let hint = if std.os.target() is .MacOs { k.t("Drop a recording or press ⌘O","拖入录制文件或按 ⌘O 选择") }
-                    else if std.os.target() is .Windows { k.t("Drop a recording or press Ctrl+O","拖入录制文件或按 Ctrl+O 选择") }
-                    else { k.t("Choose a recording with Ctrl+O","按 Ctrl+O 选择录制文件") }
-                cell(mut v,"details",hint,.Fill,k.muted,13.0)
+                cell(mut v,"pending",k.t("Checking the recording…","正在检查录制文件…"),.Fill,k.accent,12.0)
+            } else if empty {
+                let key = if std.os.target() is .MacOs { "⌘O" } else { "Ctrl+O" }
+                cell(mut v,"details",k.t("Choose a recording to start    $key","请选择录制文件    $key"),.Fill,k.faint,12.0,ui.FACE_MEDIUM,.Center)
             } else if !d.warning.is_empty() || rate <= 0.0 {
-                cell(mut v,"warning",d.warning,.Fill,k.amber,12.0)
+                label(mut v,d.warning,k.amber,12.0)
             } else {
                 let time = fmt(d.samples.to_f64()/rate,3)
                 let signal = if d.family == .L2C && d.read("preview") == "true" { "GPS-L2CM" } else { d.family.id() }
-                cell(mut v,"summary","$signal    ·    ${fmt(rate/1e6,3)} Msps    ·    $time s",.Fill,k.accent,13.0)
+                cell(mut v,"summary","$signal    ·    ${fmt(rate/1e6,3)} Msps    ·    $time s",.Fill,k.accent,12.0,ui.FACE_MEDIUM,.Center)
             }
             let title = if s.active != 0 { k.t("Add to queue","加入队列") } else { k.t("Start analysis","开始分析") }
-            if s.input.request.is_some() { cell(mut v,"submit",title,fixed(138.0),k.faint,13.0,ui.FACE_MEDIUM,.Center) }
-            else { button(mut v,k,"submit",title,.Submit,.Primary,fixed(138.0),36.0,13.0) }
+            if s.input.request.is_some() || empty {
+                let disabled = v.style(ui.Style { bg: .Some(k.hover), radius: 6.0 })
+                v.row("submit",ui.Box { style: disabled, h: fixed(35.0), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                    glyph(mut v,.Play,k.faint); label(mut v,title,k.faint,13.0,ui.FACE_MEDIUM)
+                }
+            } else { action_button(mut v,k,"submit",.Play,title,.Submit,.Primary,.Fill,35.0,13.0) }
         }
     }
 }

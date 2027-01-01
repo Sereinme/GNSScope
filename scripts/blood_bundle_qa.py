@@ -96,9 +96,18 @@ def exercise(helper, app, binary, db):
     with db_session(db) as connection:
         prefs = json.loads(dict(connection.execute('SELECT name,value FROM preferences'))['workbench.v1'])
         prefs['last'] = 0
-        prefs['checkpoints'][0]['location']['epoch'] = 51
+        location = prefs['checkpoints'][0]['location']
+        location['epoch'] = 51
+        # Previous versions omitted the overlay field. Simulate that saved
+        # left pane and a separate explicit bar selection in the right pane.
+        panes = location['panes']
+        require(panes['left'].pop('levels') == 'Rows', 'new run did not start with rows')
+        panes['right']['levels'] = 'Bars'
         connection.execute("UPDATE preferences SET value=? WHERE name='workbench.v1'", (json.dumps(prefs),))
     require(session(helper, app, db, 'restore', 51) == jobs, 'restart changed run')
+    with db_session(db.as_uri()+'?mode=ro', uri=True) as connection:
+        prefs = json.loads(dict(connection.execute('SELECT name,value FROM preferences'))['workbench.v1'])
+        require(prefs['checkpoints'][0]['location']['panes'] == panes, 'restart changed saved C/N0 modes')
     require([path.read_bytes() for path in files] == before, 'restart rewrote archive')
     result = subprocess.check_output([binary, '--verify', db, '1'], timeout=15)
     require(result.strip() == b'Verified 120 epochs', result)

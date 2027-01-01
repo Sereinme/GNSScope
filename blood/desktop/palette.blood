@@ -209,23 +209,27 @@ pub fn Desk.resolve_palette(mut s: Desk, move msg: Msg) -> Msg {
 
 pub fn Analysis.open_reading(mut a: Analysis, at: u64, prn: u64, metric: Option<Chart>) needs { std.sys.Fs } fails { receiver.Error } {
     if at >= a.length() || !valid_reading(a.file.marks[at],prn,metric) { fail .Invalid("Tracking sample unavailable") }
-    a.jump(at)?
+    let previous = a.location
+    a.pause_at(at)?
     let p = a.location.active()
     let m = metric ?? a.tracking_metric()
     let page: Page = if m is .Range | .Residual | .Sigma { .Observations } else { .Tracking }
     if p.page == .Signal { p.clear_marks() }
     if p.page != page { p.reset_columns(page) }
-    if p.prn != prn { p.clear_grid() }
-    p.prn = prn; p.metric = m; p.page = page; p.single = false; p.hidden &= std.u64.MAX^(1u64<<prn)
+    p.select_prn(prn)
+    p.metric = m; p.page = page; p.single = false; p.hidden &= std.u64.MAX^(1u64<<prn)
     a.location.panes.set(a.location.side,p); a.location.log = false; a.location.event_slot = .None
     a.location.event_page = .None; a.hover = .None; a.loss = .None
+    a.remember(previous)
 }
 
 pub fn Analysis.match_event(mut a: Analysis, row: EventRow, kind: Option<Incident>) needs { std.sys.Fs } fails { receiver.Error } {
+    let previous = a.location
     a.review(row,false)?
     let p = a.location.active(); p.event_prn = false
     a.location.panes.set(a.location.side,p); a.location.log = true
     a.location.event_kind = if kind.is_none() { .Some(.Loss) } else { .None }; a.location.incident = kind
+    a.remember(previous)
 }
 
 pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, mut s: Desk) {
@@ -241,9 +245,21 @@ pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, mut s: Desk) {
     }
     if before == next { return }
     let dialog = root.child("modal").child("dialog")
+    // A workbench button supplies its own scoped id, including the pane. A
+    // menu that has already closed returns to its permanent toolbar button.
+    let bar = root.child("workspace").child("bar")
+    if next is .Figure | .Compare {
+        if before == .Commands { s.panel_origin = bar.child("commands") }
+        else if before == .Export { s.panel_origin = bar.child("export") }
+    } else if before is .Figure | .Compare {
+        if next == .Closed && !s.panel_origin.is_none() { cmds.focus(s.panel_origin) }
+        s.panel_origin = ui.Id.none()
+    }
     if next == .Calendar { cmds.focus(s.calendar.day_id(dialog)) }
     else if before == .Calendar && next == .Closed { cmds.focus(s.calendar.origin) }
     else if next == .Commands { cmds.focus(dialog.child("command")) }
+    else if next == .Compare { cmds.focus(dialog.child("heading").child("close")) }
+    else if next == .Figure { cmds.focus(dialog.child("figure-options").child("groups").child(group_title(colors(s.prefs),s.figure.group))) }
     else if next == .Manage {
         if s.change is .Some(c) && c.action == .Rename { cmds.focus(dialog.child("rename")) }
         else { cmds.focus(dialog.child("options").child("cancel")) }
@@ -265,11 +281,21 @@ pub fn panel_focus(mut cmds: ui.Cmds<Msg>, before: Panel, mut s: Desk) {
     }
     else if next == .Delete { cmds.focus(dialog.child("contents").child("delete-actions").child("keep")) }
     else if next is .Exit | .ConfirmCancel | .ClearDraft { cmds.focus(dialog.child("contents").child("choice").child("back")) }
-    else if before == .Commands && next == .Closed { cmds.focus(root.child("workspace").child("bar").child("commands")) }
+    else if before == .Commands && next == .Closed { cmds.focus(bar.child("commands")) }
+}
+
+priv fn command_icon(action: Msg) -> Icon {
+    match action {
+        .Page(_,page) => page.icon(), .Show(panel) => panel.icon(), .New => .New, .Pick(_) => .Folder,
+        .Preview => .Play, .Settings => .Settings, .Preferences(_) => .Info, .Split => .Split, .Focus => .Focus,
+        .OpenLog | .LogMatch(_,_) => .List, .ShowPdop => .Position, .Timeline(_) | .Seek(_) => .Clock,
+        .Example(_) => .Save, .Export(_) => .Export, .Select(_) => .File, .Reading(_,_,_) => .Tracking,
+        .LoadLayout(_) => .Overview, _ => .Commands,
+    }
 }
 
 pub fn command_list(mut v: ui.View<Msg>, s: Desk, k: Ink, height: f32) {
-    let spec = field_style(mut v,k)
+    let spec = field_style(mut v,k,s.command.is_empty())
     let prompt = k.t("Search commands, G16 DLL, 6.4 s, #ID, loss…","搜索命令，或输入 G16 DLL、6.4 s、#编号、失锁…")
     v.field("command",prompt,s.command,spec) { move value => .Command(move value) }
     v.on_key(.Enter,ui.Mods {},.Execute)
@@ -286,8 +312,9 @@ pub fn command_list(mut v: ui.View<Msg>, s: Desk, k: Ink, height: f32) {
             let style = v.style(ui.Style { bg: .Some(if on { k.active } else { ui.Color.clear() }), hover_bg: .Some(k.hover),
                 pressed_bg: .Some(k.active), radius: 6.0, clip_children: true })
             v.row_ix(j,ui.Box { style, h: fixed(32.0), pad: ui.Insets.xy(10.0,0.0), gap: 9.0, align: .Center }) { mut v =>
+                glyph(mut v,command_icon(row.action),if on { k.accent } else { k.muted })
                 cell(mut v,"title",row.title,.Fill,if on { k.accent } else { k.text },13.0,ui.FACE_MEDIUM)
-                if !row.hint.is_empty() { label(mut v,row.hint,if on { k.accent } else { k.muted },12.0) }
+                if !row.hint.is_empty() { badge(mut v,k,"hint",row.hint,if on { k.accent } else { k.muted }) }
             }
             v.on_click(.Invoke(j)); v.describe_click_label("${row.title} ${row.hint}")
         }

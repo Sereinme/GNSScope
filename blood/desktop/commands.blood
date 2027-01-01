@@ -1,7 +1,7 @@
 namespace gnsscope
 
 // Also checked against the package manifest by the cross-platform demo QA.
-pub const APP_VERSION: str = "0.8.9-blood.1"
+pub const APP_VERSION: str = analysis.REPORT_VERSION
 
 pub fn parse_family(name: str) -> Option<radio.Family> {
     match std.text.ascii_upper_str(name) {
@@ -172,6 +172,7 @@ priv fn help() needs { std.sys.Stdio } fails { std.sys.IoError } {
         "  --replay DB ID [SAMPLE]",
         "  --incidents DB ID [--evidence]  Checked event log and optional previous raw channel readings (JSONL)",
         "  --render DB OUTPUT.png ID PAGE WIDTH HEIGHT zh|en dark|light PRN [--epoch INDEX [--markers A B]]",
+        "  Use overview for the saved view, or specify overview-rows, overview-overlay or overview-bars.",
         "  On compare, use --epoch INDEX --baseline ID [--changes] for exact file-time matches.",
         "  --delete DB ID          Permanently remove a finished run and its local replay",
         "  --save-preset | --save-rune-preset OUTPUT.json SIGNAL FILE [OPTIONS]",

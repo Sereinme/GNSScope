@@ -17,7 +17,7 @@ pub fn pointer(mut v: ui.View<Msg>, kind: Chart, side: u64, inset: f32 = 0.0, bo
     v.on_input { move e =>
         let padding = if timeline || kind is .Power | .Waterfall { 0.0f32 } else { 3.0f32 }
         let x = ((e.x-inset)/(e.rect.w-inset-padding).max(1.0)).clamp(0.0,1.0)
-        let height = if level_prn == 0 { e.rect.h-29.0 } else { e.rect.h-7.0 }
+        let height = e.rect.h-7.0-if level_prn == 0 { bottom } else { 0.0f32 }
         let y = if bounds.is_some() { ((e.y-5.0)/height.max(1.0)).clamp(0.0,1.0) } else { (e.y/(e.rect.h-bottom).max(1.0)).clamp(0.0,1.0) }
         let h = Hover { kind, side, x, y, rail: if markers && e.y < 8.0 { e.rect.w } else { 0.0 },
             timeline, level_prn, note_width: if timeline && e.y >= 19.0 && e.y <= 27.0 { e.rect.w } else { 0.0 } }
@@ -146,31 +146,47 @@ priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, mode: RailMetric, tic
     let span = marks[hi-1].sample-first
     let rate = s.rate()
     v.col("scrub",ui.Box { w: fixed(w), h: fixed(45.0) }) { mut v =>
-        bar(mut v,0.0,6.0,w,14.0,k.field,4.0)
-        let count = if w < 700.0 { 4u64 } else { 8u64 }
-        for i in 0..count+1 {
-            let t = i.to_f64()/count.to_f64()
-            let x = t.to_f32()*(w-1.0)
-            let tick = (first.to_f64()+t*span.to_f64())/rate
-            bar(mut v,x,19.0,1.0,5.0,k.faint)
-            text_at(mut v,"${fmt(tick,if span.to_f64()/rate < 8.0 { 2 } else { 1 })} s",(x-35.0).clamp(0.0,w-70.0),27.0,70.0,k.faint,10.5,
-                if i == 0 { .Left } else if i == count { .Right } else { .Center })
+        bar(mut v,0.0,7.0,w,14.0,k.field,3.0)
+        let start = first.to_f64()/rate; let duration = span.to_f64()/rate
+        let grid = TimeGrid.new(start,start+duration,w)
+        if span == 0 { text_at(mut v,"${fmt(start,3)} s",0.0,27.0,w,k.muted,11.0) }
+        else {
+            let scale = (w-1.0).to_f64()/duration
+            for i in 0..grid.count+1 {
+                let tick = grid.at(i)
+                for j in 1..5u64 {
+                    let minor = ((tick-start-grid.step*j.to_f64()/5.0)*scale).to_f32()
+                    if minor > 0.0 && minor < w { bar(mut v,minor,20.0,1.0,3.0,k.faint.with_alpha(0.5)) }
+                }
+                if i == grid.count { break }
+                let x = ((tick-start)*scale).to_f32().clamp(0.0,w-1.0)
+                bar(mut v,x,20.0,1.0,6.0,k.faint)
+                let label = "${fmt(tick,grid.digits)} s"
+                let width = v.measure_text(label,font(11.0,ui.FACE_REGULAR))+3.0
+                text_at(mut v,label,(x-width*0.5).clamp(0.0,w-width),27.0,width,k.muted,11.0,.Center)
+            }
         }
         data.draw(mut v,k,w,mode)
         for level in [1u8,2,3,4,5] {
             for i in 0..ticks.bins.len() {
                 if ticks.bins[i].priority != level { continue }
                 let color = match level { 5 => k.red, 4 => k.amber, 3 => k.ok, 2 => k.sky, _ => k.faint }
-                let h = if level > 2 { 6.0f32 } else if level == 2 { 4.0f32 } else { 2.0f32 }
-                bar(mut v,i.to_f32(),6.0-h,2.0,h,color,1.0)
+                let x = i.to_f32()+1.0
+                if level >= 3 {
+                    bar(mut v,x-0.5,5.0,1.0,15.0,color.with_alpha(0.56))
+                    bar(mut v,(x-3.25).clamp(0.0,w-6.5),0.0,6.5,6.5,color,if level == 5 { 1.4 } else { 3.25 })
+                } else {
+                    let r = if level == 2 { 2.2f32 } else { 1.5f32 }
+                    bar(mut v,(x-r).clamp(0.0,w-2.0*r),3.5-r,2.0*r,2.0*r,color,r)
+                }
             }
         }
         if a.location.reference is .Some(r) && r >= lo && r < hi {
             bar(mut v,x_time(marks[r],first,span,w-2.0),0.0,2.0,26.0,k.amber)
         }
         let cursor = x_time(marks[a.location.epoch],first,span,w-2.0)
-        bar(mut v,cursor,1.0,2.0,24.0,k.text)
-        bar(mut v,(cursor-3.0).max(0.0),0.0,8.0,5.0,k.text,2.0)
+        bar(mut v,cursor,1.0,2.0,26.0,k.text)
+        bar(mut v,(cursor-3.5).clamp(0.0,w-9.0),0.0,9.0,6.0,k.text,2.0)
         if a.hover is .Some(h) {
             let at = a.preview(h.side)
             if h.timeline { bar(mut v,h.x*(w-1.0),0.0,1.0,24.0,k.amber) }
@@ -190,8 +206,10 @@ priv fn rail(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, mode: RailMetric, tic
     v.describe_range(a.location.epoch.to_f32(),0.0,a.last().to_f32(),true,true)
 }
 
+pub fn Analysis.zoom_limit(a: Analysis) -> u64 { std.num.max(1u64,std.num.min(4096u64,a.length()/2)) }
+
 pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, mut cache: RailCache) {
-    let style = paint(mut v,k.panel)
+    let style = paint(mut v,k.bar)
     let a = s.analysis
     let mode = a.location.timeline ?? RailMetric.Locked
     let prn = a.location.active().prn
@@ -205,26 +223,21 @@ pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, mut cache: Rai
     let time = (if event is .Some(ev) { ev.sample } else { a.file.marks[hover].sample }).to_f64()/s.rate()
     v.col("transport",ui.Box { style, h: fixed(98.0), gap: 7.0, pad: ui.Insets.xy(14.0,8.0) }) { mut v =>
         v.row("controls",ui.Box { h: fixed(29.0), align: .Center, gap: 4.0 }) { mut v =>
-            button(mut v,k,"prev","‹",.Step(-1),.Normal,fixed(27.0),26.0,16.0)
-            hint(mut v,k.t("Previous epoch","上一历元"))
-            button(mut v,k,"play",if a.playing { "Ⅱ" } else { "▶" },.Play,.Primary,fixed(35.0),26.0,12.0)
-            v.describe_label(k.t("Play or pause replay","播放或暂停回放"))
-            hint(mut v,k.t("Play or pause replay    Space","播放或暂停回放    空格"))
-            button(mut v,k,"next","›",.Step(1),.Normal,fixed(27.0),26.0,16.0)
-            hint(mut v,k.t("Next epoch","下一历元"))
-            button(mut v,k,"speed","${a.speed}×",.Speed,.Quiet,fixed(40.0))
-            hint(mut v,k.t("Cycle replay speed","切换回放倍速"))
-            label(mut v,"${fmt(time,3)} s",if hover == a.location.epoch { k.text } else { k.amber },13.0,ui.FACE_SEMIBOLD)
             let live = a.file.phase == .Running
             let extra = if live { width-64.0 } else { width }
-            let wide = extra >= 1020.0
+            if extra > 720.0 { step_tool(mut v,k,"first",.First,k.t("First epoch    Home","首个历元    Home"),.Seek(0),a.location.epoch > 0,27.0) }
+            step_tool(mut v,k,"prev",.Previous,k.t("Previous epoch","上一历元"),.Step(-1),a.location.epoch > 0,27.0)
+            let play = if a.playing { k.t("Pause    Space","暂停    空格") } else { k.t("Play    Space","播放    空格") }
+            tool(mut v,k,"play",if a.playing { .Pause } else { .Play },play,.Play,.Primary,29.0)
+            step_tool(mut v,k,"next",.Next,k.t("Next epoch","下一历元"),.Step(1),a.location.epoch < a.last(),27.0)
+            if extra > 720.0 { step_tool(mut v,k,"last",.Last,k.t("Last epoch    End","末个历元    End"),.Seek(a.last()),a.location.epoch < a.last(),27.0) }
+            button(mut v,k,"speed","${a.speed}×",.Speed,.Normal,fixed(41.0),27.0)
+            hint(mut v,k.t("Cycle replay speed","切换回放倍速"))
+            let preview = hover != a.location.epoch || event.is_some()
+            let prefix = if extra < 720.0 { "" } else if preview { k.t("  Preview  ","  预览  ") } else { "  T + " }
+            label(mut v,"$prefix${fmt(time,3)} s",if preview { k.amber } else { k.text },13.0,ui.FACE_SEMIBOLD)
+            let wide = extra >= 1160.0
             if wide { label(mut v," /  ${fmt(a.file.total.to_f64()/s.rate(),3)} s",k.muted,12.0) }
-            let title = mode.caption(k)
-            let name = if extra < 620.0 && mode == .Power { "IQ" } else if extra < 620.0 && mode == .Locked { "SV" } else { title.clone() }
-            button(mut v,k,"metric","$name  ↻",.Timeline(mode.next()),.Selected,if extra < 530.0 { fixed(61.0) } else { .Hug },26.0,11.5)
-            let next = mode.next().caption(k)
-            v.describe_label(k.t("Timeline · $title. Switch to $next","时间轴 · $title。切换到$next"))
-            hint(mut v,k.t("$title  ·  Switch to $next","$title  ·  切换到$next"))
             let family = s.display_family()
             if event is .Some(ev) && tick is .Some(t) {
                 let sv = if ev.prn > 0 { family.sv(ev.prn) } else { "PVT" }
@@ -239,45 +252,57 @@ pub fn timeline(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32, mut cache: Rai
             } else if a.hover is .Some(h) && h.point is .Some(pt) {
                 cell(mut v,"trajectory","#${pt.epoch+1}   ${candidate_name(k,pt.method)}",.Fill,k.amber,11.5)
             } else {
-                let reading = if extra < 645.0 { mode.compact(a.file.marks[hover],prn,family) } else { mode.readout(k,a.file.marks[hover],prn,family) }
-                cell(mut v,"value",reading,.Fill,if hover == a.location.epoch { k.muted } else { k.amber },11.5,ui.FACE_MEDIUM)
-                if extra >= 1170.0 && a.location.reference.is_none() {
+                if extra >= 980.0 && a.location.reference.is_none() {
                     if ticks.loss is .Some(row) {
-                        button(mut v,k,"loss","${k.t("Lost lock","确认失锁")}  ${ticks.losses}",.LogMatch(row,.Some(.Confirmed)),.Quiet,.Hug,24.0,11.5)
+                        event_count(mut v,k,"loss",k.t("Lost lock","确认失锁"),ticks.losses,row,.Confirmed)
                     }
                     if ticks.recovery is .Some(row) {
-                        button(mut v,k,"recovered","${k.t("Restored","恢复锁定")}  ${ticks.restored}",.LogMatch(row,.Some(.Restored)),.Quiet,.Hug,24.0,11.5)
+                        event_count(mut v,k,"recovered",k.t("Restored","恢复锁定"),ticks.restored,row,.Restored)
                     }
                 }
+                v.space()
             }
             if a.file.phase == .Running { button(mut v,k,"follow",k.t("Live","跟随"),.Follow,chosen(a.follow)) }
             if extra > 775.0 {
-                if extra > 865.0 && a.file.archived() { button(mut v,k,"notes",k.t("Notes","注释"),.Show(.Notes)) }
-                button(mut v,k,"ref","A",.Reference,chosen(a.location.reference.is_some()),fixed(27.0))
-                hint(mut v,k.t("Toggle timeline reference","切换时间轴参考点"))
+                if extra > 865.0 && a.file.archived() { tool(mut v,k,"notes",.Note,k.t("Notes","注释"),.Show(.Notes),.Normal,27.0) }
+                tool(mut v,k,"ref",.Pin,k.t("Toggle timeline reference","切换时间轴参考点"),.Reference,if a.location.reference.is_some() { .Selected } else { .Normal },27.0)
                 if a.location.reference is .Some(i) && i < a.length() {
                     let dt = time-a.file.marks[i].sample.to_f64()/s.rate()
                     label(mut v,"Δ ${fmt(dt,3)} s",k.amber,11.0)
                 }
-                if extra > 865.0 {
-                    button(mut v,k,"prior","⇤",.NextEvent(false),.Quiet,fixed(30.0))
-                    hint(mut v,k.t("Previous event    Shift+←","上一个事件    Shift+←"))
-                }
             }
-            button(mut v,k,"events",if extra < 580.0 { k.t("Log","事件") } else { k.t("Events","事件") },.Events,chosen(a.location.log))
+            let title = mode.caption(k)
+            let name = if extra < 650.0 && mode == .Power { "IQ" } else if extra < 650.0 && mode == .Locked { "SV" } else { title.clone() }
+            let reading = if extra < 700.0 { mode.compact(a.file.marks[hover],prn,family) } else { mode.readout(k,a.file.marks[hover],prn,family) }
+            button(mut v,k,"metric","$name  $reading",.Timeline(mode.next()),.Normal,.Hug,27.0,11.5)
+            let next = mode.next().caption(k)
+            v.describe_label(k.t("Timeline · $title $reading. Switch to $next","时间轴 · $title $reading。切换到$next"))
+            hint(mut v,k.t("$title  ·  Switch to $next","$title  ·  切换到$next"))
             if extra > 865.0 {
-                button(mut v,k,"following","⇥",.NextEvent(true),.Quiet,fixed(30.0))
-                hint(mut v,k.t("Next event    Shift+→","下一个事件    Shift+→"))
+                tool(mut v,k,"prior",.Back,k.t("Previous event    Shift+←","上一个事件    Shift+←"),.NextEvent(false),.Quiet,24.0)
             }
-            button(mut v,k,"minus","−",.Zoom(false),.Normal,fixed(27.0),25.0,14.0)
-            hint(mut v,k.t("Zoom out on timeline","缩小时间轴"))
-            button(mut v,k,"fit","${a.location.zoom}×",.Fit,.Quiet,fixed(43.0))
+            tool(mut v,k,"events",.List,k.t("Event log","事件日志"),.Events,if a.location.log { .Selected } else { .Normal },27.0)
+            v.describe_switch(a.location.log)
+            if extra > 865.0 { tool(mut v,k,"following",.Forward,k.t("Next event    Shift+→","下一个事件    Shift+→"),.NextEvent(true),.Quiet,24.0) }
+            step_tool(mut v,k,"minus",.Minus,k.t("Zoom out on timeline","缩小时间轴"),.Zoom(false),a.location.zoom > 1,27.0)
+            button(mut v,k,"fit","${a.location.zoom}×",.Fit,.Quiet,.Hug,27.0)
             hint(mut v,k.t("Fit entire recording","显示完整时间轴"))
-            button(mut v,k,"plus","+",.Zoom(true),.Normal,fixed(27.0),25.0,14.0)
-            hint(mut v,k.t("Zoom in on timeline","放大时间轴"))
+            step_tool(mut v,k,"plus",.Plus,k.t("Zoom in on timeline","放大时间轴"),.Zoom(true),a.location.zoom < a.zoom_limit(),27.0)
         }
         rail(mut v,s,k,width-28.0,mode,ticks,cache.data)
     }
+}
+
+priv fn event_count(mut v: ui.View<Msg>, k: Ink, id: str, title: str, count: u64, row: EventRow, kind: Incident) {
+    let ink = if kind == .Confirmed { k.red } else { k.ok }
+    let style = v.style(Tone.Quiet.style(k))
+    v.row(id,ui.Box { style, w: .Hug, h: fixed(26.0), gap: 5.0, pad: ui.Insets.xy(5.0,0.0), align: .Center }) { mut v =>
+        let dot = v.style(ui.Style { bg: .Some(ink), radius: if kind == .Confirmed { 1.4 } else { 3.5 } })
+        v.rect("key",ui.Box { w: fixed(7.0), h: fixed(7.0), style: dot })
+        label(mut v,"$title  $count",k.muted,11.5,ui.FACE_MEDIUM)
+    }
+    v.on_click(.LogMatch(row,.Some(kind))); v.describe_click_label("$title  $count")
+    hint(mut v,k.t("Open matching events","查看对应事件"))
 }
 
 test "sparse transitions survive timeline decimation, collisions and nonuniform sample intervals" {

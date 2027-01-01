@@ -439,6 +439,7 @@ priv fn probe_palette(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     keypress(mut r,mut s,down)?; keypress(mut r,mut s,down)?; keypress(mut r,mut s,enter)?
     if s.panel != .Figure || s.analysis.location != original { fail .Archive("Filtered keyboard selection missed the figure") }
     keypress(mut r,mut s,esc)?
+    check_focus(mut r,.Main,ui.Id.root().child("root").child("workspace").child("bar").child("commands"),"Return to commands")?
     query_palette(mut r,mut s,"navigation")?
     hit_control(mut r,mut s,results.index(0),"title")?
     if s.panel != .Closed || s.analysis.location.active().page != .Navigation { fail .Archive("Command click did not open navigation") }
@@ -516,11 +517,20 @@ pub struct Timing { page: Page, frames: u64, mean_ms: f64, median_ms: f64, p95_m
 // right margin. Both the macOS probe and the offscreen probe use this path.
 pub struct MotionTarget { kind: Chart, origin: f32, width: f32, y: i64 }
 
+priv fn tracking_plots(mut r: ui.app.Runner<Window,Msg>, pane: ui.Id) -> ui.Id fails { receiver.Error } {
+    let pair = pane.child("diagnostics")
+    if control_bounds(mut r,pair,"loop and profile panels")?.is_some() { pair.child("history") } else { pane }
+}
+
 priv fn motion_target(mut r: ui.app.Runner<Window,Msg>, page: Page, metric: Chart) -> MotionTarget fails { receiver.Error } {
     let pane = analysis_view().child("pane-0-${library.name(page)}")
     let (id,kind,left,right) = match page {
-        .Tracking => (pane.child("chart-${library.name(metric)}"),metric,54.0f32,3.0f32),
-        .Acquisition => (pane.child("matrix"),Chart.Grid,57.0f32,0.0f32),
+        .Tracking => (tracking_plots(mut r,pane)?.child("chart-${library.name(metric)}"),metric,54.0f32,3.0f32),
+        .Acquisition => {
+            let plots = pane.child("grid-plots")
+            let host = if control_bounds(mut r,plots,"acquisition plots")?.is_some() { plots } else { pane }
+            (host.child("matrix"),Chart.Grid,57.0f32,0.0f32)
+        },
         .Signal => (pane.child("waterfall"),Chart.Waterfall,56.0f32,0.0f32),
         _ => (main_view().child("transport").child("scrub"),Chart.Time,0.0f32,0.0f32),
     }
@@ -617,15 +627,15 @@ priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         s.analysis.location = layout
         runner.invalidate(.Main)
         turn(mut runner,mut s)?; turn(mut runner,mut s)?
-        // The focus layout gives each pane (1440 - 1) / 2 points. Position
-        // reserves the last 34% of the padded content for satellite geometry.
-        let plot = SkyPlot.new(687.5*0.34,248.0)
+        let spatial = analysis_view().child("views").child("pane-1-Position").child("spatial")
+        let sky = presented(mut runner,spatial.child("sky"),"position sky plot")?
+        let plot = SkyPlot.new(sky.w,sky.h)
         for pt in plot.points(s.analysis.current.rows,0) {
             let .Some(b) = pt.label else { continue }
-            click(mut runner,mut s,1202+b.x.round().to_i64(),182+b.y.round().to_i64())?
+            click(mut runner,mut s,(sky.x+b.x+b.w*0.5).round().to_i64(),(sky.y+b.y+b.h*0.5).round().to_i64())?
             let chosen = layout; chosen.side = 1; chosen.panes.right.prn = pt.prn
             if s.analysis.location != chosen { fail .Archive("Position sky label selected the wrong pane") }
-            click(mut runner,mut s,1190+pt.at.x.round().to_i64(),174+pt.at.y.round().to_i64())?
+            click(mut runner,mut s,(sky.x+pt.at.x).round().to_i64(),(sky.y+pt.at.y).round().to_i64())?
             chosen.panes.right.prn = 0
             if s.analysis.location != chosen { fail .Archive("Position sky click changed the timeline or the other pane") }
             break
@@ -634,7 +644,7 @@ priv fn probe_tables(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
             // Select the first fix in the right pane while the left stays active.
             s.analysis.location = layout
             runner.invalidate(.Main); turn(mut runner,mut s)?
-            let chart = analysis_view().child("views").child("pane-1-Position").child("spatial").child("track")
+            let chart = spatial.child("track")
             let box = presented(mut runner,chart,"trajectory")?
             let .Some(path) = project_path(s.analysis,box.w,box.h,false) else { fail .Archive("Missing position path") }
             let x = (box.x+path.points[0].at.x).round().to_i64()
@@ -690,6 +700,7 @@ priv fn probe_delay(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk, scope: u
     let selection = paper.Selection { plot: .Profile, branch: if pilot { .Pilot } else { .Data }, epoch: .Some(location.epoch), prn: key.prn, raw }
     if s.panel != .Figure || s.figure.selection() != selection || s.figure.id != s.selected { fail .Archive("Profile export changed component") }
     keypress(mut runner,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    check_focus(mut runner,.Main,buttons.child("figure"),"Return to profile export")?
     hit_control(mut runner,mut s,buttons,"centre")?
     let centred = s.analysis.location.active().profile ?? ProfileView {}
     let prompt = if pilot { centred.pilot } else { centred.data }
@@ -780,6 +791,7 @@ priv fn probe_channels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     hit_control(mut r,mut s,title,"figure")?
     if s.panel != .Figure || s.figure.selection() != wanted { fail .Archive("Amplitude figure lost branch or interval") }
     keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    check_focus(mut r,.Main,title.child("figure"),"Return to the exporting pane")?
     keypress(mut r,mut s,114)?; keypress(mut r,mut s,113)?
     if !s.analysis.location.active().raw_channels() || s.analysis.location.active().channel_plot() != .Sqm { fail .Archive("SQM shortcut failed") }
     hit_control(mut r,mut s,title,"figure")?
@@ -842,6 +854,340 @@ priv fn probe_channels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
 }
 
+priv fn visible_plot(mut r: ui.app.Runner<Window,Msg>, id: ui.Id, name: str, body: ui.Rect, bottom: f32) -> ui.Rect fails { receiver.Error } {
+    let b = presented(mut r,id,name)?
+    if b.x < body.x-0.5 || b.y < body.y-0.5 || b.x+b.w > body.x+body.w+0.5 || b.y+b.h > bottom+0.5 {
+        fail .Archive("Clipped $name in ${body.w} pt pane at ${b.x}, ${b.y} (${b.w} × ${b.h} above $bottom)")
+    }
+    b
+}
+
+// Test hit coordinates at the same sample on all four loop plots and the
+// navigation band. Their shared inset is narrower beside the delay profile.
+priv fn probe_loops(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, bottom: f32, narrow: bool)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    s.apply(.Page(0,.Tracking))?; s.apply(.Metric(0,.Strength))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let pane = analysis_view().child("pane-0-Tracking")
+    hit_control(mut r,mut s,pane.child("measurements"),"isolate")?
+    let before = s.analysis.location
+    if !before.active().single || before.active().prn != 16 || before.epoch != 39 { fail .Archive("Solo lost the selected satellite") }
+    let body = presented(mut r,pane,"tracking")?
+    let history = tracking_plots(mut r,pane)?
+    let plots = history.child("loops")
+    let first = presented(mut r,plots.child("chart-Strength"),"C/N0")?
+    let inset = loop_inset(first.w)
+    let x = (first.x+inset+(first.w-inset-3.0)*51.0/119.0).round().to_i64()
+    let prev = body.y
+    for metric in [Chart.Strength,.Frequency,.Lock,.Error,.Time] {
+        if narrow && metric == .Time { break }
+        let name = library.name(metric)
+        let id = if metric == .Time { history.child("navigation-band").child("messages") } else { plots.child("chart-$name") }
+        let rect = visible_plot(mut r,id,name,body,bottom)?
+        if rect.x != first.x || rect.w != first.w || rect.y < prev-0.5 { fail .Archive("Misaligned $name") }
+        prev = rect.y+rect.h
+        let y = (rect.y+rect.h*0.5).round().to_i64()
+        post(r.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        if s.analysis.preview(0) != 51 || s.analysis.location != before || !(s.analysis.hover is .Some(h) && h.kind == metric) {
+            fail .Archive("$name hover missed the G16 gap or moved replay")
+        }
+    }
+    if narrow {
+        let _ = visible_plot(mut r,pane.child("channel-tools").child("selected"),"selected satellite",body,bottom)?
+        return
+    }
+    let _ = visible_plot(mut r,pane.child("anchors").child("expand"),"loop controls",body,bottom)?
+    if s.displayed() is .Some(run) && run.config.profile {
+        let panel = pane.child("diagnostics").child("correlation")
+        let delay = visible_plot(mut r,panel.child("profile"),"correlation profile",body,bottom)?
+        let taps = visible_plot(mut r,panel.child("arms"),"E/P/L",body,bottom)?
+        if delay.x < first.x+first.w || taps.y < delay.y+delay.h { fail .Archive("Profile overlapped loop readings") }
+        hit_control(mut r,mut s,panel.child("profile-tools"),"iq")?
+        if !(s.analysis.location.active().profile ?? ProfileView {}).iq || s.analysis.location.epoch != 39 { fail .Archive("I/Q switch moved time") }
+    }
+}
+
+priv fn probe_solution(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, bottom: f32)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    s.apply(.Page(0,.Position))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let pane = analysis_view().child("pane-0-Position")
+    let body = presented(mut r,pane,"position")?
+    let top = pane.child("spatial"); let history = pane.child("diagnostics").child("history")
+    let residuals = pane.child("diagnostics").child("residuals")
+    for id in [top.child("track"),top.child("sky"),top.child("current").child("coordinates"),
+        history.child("solution-plot"),history.child("anchors").child("expand"),residuals.child("summary")] {
+        let _ = visible_plot(mut r,id,"position diagnostics",body,bottom)?
+    }
+    let at = s.analysis.location.epoch
+    for prn in [3u64,16] {
+        let b = visible_plot(mut r,residuals.index(prn),"residual $prn",body,bottom)?
+        click(mut r,mut s,(b.x+b.w*0.5).round().to_i64(),(b.y+b.h*0.5).round().to_i64())?
+        let .Some(j) = s.analysis.current.row(prn) else { fail .Archive("Missing residual row") }
+        let row = s.analysis.current.rows[j]
+        if s.analysis.location.epoch != at || s.analysis.location.active().prn != prn || row.used != (prn == 16) ||
+            row.residual.is_some() != row.used { fail .Archive("G03/G16 residual selection or use changed") }
+    }
+    hit_control(mut r,mut s,pane.child("origin"),"pin")?
+    if s.analysis.location.pin != .Some(at) || reference_xyz(s.analysis) != s.analysis.file.marks[at].xyz { fail .Archive("Pinned origin missed fix") }
+    hit_control(mut r,mut s,pane.child("origin"),"pin")?
+    if s.analysis.location.pin.is_some() || s.analysis.location.epoch != at { fail .Archive("Clearing origin moved time") }
+}
+
+priv fn probe_observation_layout(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, bottom: f32, narrow: bool)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    s.apply(.Page(0,.Observations))?; s.apply(.Metric(0,.Residual))?; s.apply(.Satellite(0,3))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let pane = analysis_view().child("pane-0-Observations")
+    let body = presented(mut r,pane,"observations")?
+    let layout = s.analysis.location
+    // G03 has a range but never enters a fix. Its empty residual row still
+    // carries the time axis for the other three charts.
+    let rows = pane.child("observations")
+    let previous = body.y
+    for metric in [Chart.Strength,.Frequency,.Range,.Residual] {
+        let name = library.name(metric)
+        let b = visible_plot(mut r,rows.child("chart-$name"),name,body,bottom)?
+        if b.y < previous-0.5 { fail .Archive("Observation rows overlap at $name") }
+        previous = b.y+b.h
+        let x = (b.x+OBSERVATION_INSET+(b.w-OBSERVATION_INSET-3.0)*51.0/119.0).round().to_i64()
+        let y = (b.y+18.0).round().to_i64()
+        post(r.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
+        if s.analysis.preview(0) != 51 || s.analysis.location != layout || !(s.analysis.hover is .Some(h) && h.kind == metric) {
+            fail .Archive("Observation time mismatch at $name")
+        }
+    }
+    if narrow { return }
+    hit_control(mut r,mut s,pane.child("measurements"),"isolate")?
+    let _ = visible_plot(mut r,pane.child("chart-Residual"),"multi-satellite residuals",body,bottom)?
+    let table = pane.child("satellites")
+    for prn in s.analysis.satellites() { let _ = visible_plot(mut r,table.index(prn),"observation $prn",body,bottom)? }
+    if body.w-32.0 >= 810.0 {
+        let charts = pane.child("history").child("charts")
+        for name in ["Strength","Frequency","Range"] { let _ = visible_plot(mut r,charts.child(name).child("plot"),name,body,bottom)? }
+    }
+}
+
+priv fn probe_figure_keys(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, dialog: ui.Id, screen: ui.Rect)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let bar = ui.Id.root().child("root").child("workspace").child("bar")
+    let before = s.analysis.location; let k = colors(s.prefs)
+    hit_control(mut r,mut s,bar,"export")?
+    hit_control(mut r,mut s,dialog.child("contents"),"plot")?
+    let scroll = dialog.child("figure-options"); let groups = scroll.child("groups")
+    check_focus(mut r,.Main,groups.child(group_title(k,.Position)),"Focus candidate figure group")?
+    let left = ui.engine.HOST_KEY_LEFT.to_i64()
+    keypress(mut r,mut s,left)?; keypress(mut r,mut s,left)?
+    check_focus(mut r,.Main,groups.child(group_title(k,.Tracking)),"Browse figure groups")?
+    if s.figure.plot != .Candidates { fail .Archive("Arrow committed a figure group") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ENTER.to_i64())?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_TAB.to_i64())?
+    let choices = scroll.child("options")
+    check_focus(mut r,.Main,choices.index(0).child("Cn0"),"Tab to selected plot")?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_DOWN.to_i64())?
+    check_focus(mut r,.Main,choices.index(1).child("Code"),"Move vertically between plots")?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_SPACE.to_i64())?
+    if s.figure.plot != .Code || s.analysis.playing { fail .Archive("Activating a figure affected playback") }
+    let box = visible_plot(mut r,dialog,"figure dialog",screen,s.h)?
+    let body = presented(mut r,scroll,"figure options")?
+    let save = visible_plot(mut r,dialog.child("publish").child("export"),"save figure",box,box.y+box.h)?
+    if body.y+body.h > save.y { fail .Archive("Figure options cover the save button") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed || s.analysis.location != before { fail .Archive("Figure dismissal moved replay") }
+    check_focus(mut r,.Main,bar.child("export"),"Return to export menu button")?
+}
+
+priv fn probe_comparison_layout(mut r: ui.app.Runner<Window,Msg>, mut s: Desk, bottom: f32, narrow: bool)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    s.apply(.Page(0,.Compare))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let pane = analysis_view().child("pane-0-Compare")
+    let body = presented(mut r,pane,"candidates")?
+    let k = colors(s.prefs)
+    for c in [navigation.Candidate.Raw,.Smoothed,.Kalman] {
+        let item = pane.child("candidates").child(candidate_name(k,c))
+        let _ = visible_plot(mut r,item.child("selection"),"candidate status",body,bottom)?
+        if !narrow {
+            let coverage = pane.child("comparison").child("coverage").child(library.name(c))
+            let _ = visible_plot(mut r,coverage.child("values"),"candidate coverage",body,bottom)?
+        }
+    }
+    if !narrow {
+        let paths = pane.child("comparison").child("paths")
+        let _ = visible_plot(mut r,paths.child("track"),"candidate paths",body,bottom)?
+        let _ = visible_plot(mut r,paths.child("origin"),"candidate origin",body,bottom)?
+        if s.h >= 1000.0 {
+            let elapsed = pane.child("elapsed"); let tools = elapsed.child("tools")
+            hit_control(mut r,mut s,tools,"pin")?
+            // Change only the temporary reference snapshot. Two expanded rows
+            // cost about as much as the L5 warning and a single policy change.
+            s.baseline.settings.edit("interval_ms","200"); s.baseline.settings.edit("pll","16.25")
+            r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+            hit_control(mut r,mut s,elapsed,"changes")?
+            if !s.analysis.changes_open || s.analysis.location.epoch != 39 { fail .Archive("Opening differences moved the cursor") }
+            let pair = elapsed.child("metrics").child("part-0").index(1)
+            let label = visible_plot(mut r,pair.child("metric"),"mean C/N0 label",body,bottom)?
+            if label.w < 119.0 { fail .Archive("Clipped metric label in file time comparison") }
+            let _ = visible_plot(mut r,paths.child("track"),"paired candidate paths",body,bottom)?
+            let _ = visible_plot(mut r,paths.child("origin"),"paired candidate origin",body,bottom)?
+            let last = pane.child("comparison").child("coverage").child(library.name(navigation.Candidate.Kalman))
+            let _ = visible_plot(mut r,last.child("values"),"paired coverage",body,bottom)?
+            hit_control(mut r,mut s,tools,"clear")?
+            if s.baseline.id != 0 || s.analysis.changes_open { fail .Archive("Comparison controls failed to clear") }
+        }
+        return
+    }
+    let previous = std.mem.replace(mut s.experiment,Experiment {})
+    let before = s.analysis.location
+    let dialog = ui.Id.root().child("root").child("modal").child("dialog")
+    hit_control(mut r,mut s,pane.child("tools"),"compare")?
+    check_focus(mut r,.Main,dialog.child("heading").child("close"),"Comparison dialog focus")?
+    let screen = ui.Rect { x: 0.0, y: 0.0, w: s.w, h: s.h }
+    let box = visible_plot(mut r,dialog,"comparison dialog",screen,s.h)?
+    let field = presented(mut r,dialog.child("contents"),"comparison options")?
+    let button = visible_plot(mut r,dialog.child("choose").child("apply"),"calculate",box,box.y+box.h)?
+    if field.y+field.h > button.y { fail .Archive("Experiment actions occlude the last field") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.panel != .Closed || s.analysis.location != before { fail .Archive("Comparison dismissal changed replay") }
+    check_focus(mut r,.Main,pane.child("tools").child("compare"),"Return focus to compare runs")?
+    s.experiment = move previous
+    probe_figure_keys(mut r,mut s,dialog,screen)?
+}
+
+// Use the real shaped layouts. A visible first lane is insufficient if the
+// later PRNs or the use-in-fix column are behind a dock or the transport.
+priv fn probe_overview(mut s: Desk, width: f32, height: f32, zh: bool)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    s.w = width; s.h = height; s.prefs.zh = zh; s.prefs.dark = !zh
+    s.apply(.Seek(39))?; s.apply(.Satellite(0,16))?
+    let r = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    for _ in 0..3u64 { turn(mut r,mut s)? }
+    let pane = analysis_view().child("pane-0-Overview")
+    let plots = pane.child("overview-plots"); let table = pane.child("satellites")
+    let body = presented(mut r,pane,"overview")?
+    let rail = presented(mut r,main_view().child("transport"),"transport")?
+    if height == 1000.0 {
+        probe_comparison_layout(mut r,mut s,rail.y,false)?
+    } else if width == 1404.0 {
+        // The first width that supports both tracking panes with both docks.
+        s.analysis.review(EventRow { epoch: 51, slot: 0 },true)?
+        s.open_controls(); s.compare_satellite(0)
+        r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+        let first_y = 0.0f32
+        for side in 0..2u64 {
+            let view = analysis_view().child("views").child("pane-$side-Tracking")
+            let area = presented(mut r,view,"loss comparison")?
+            let row = view.child("legend").index(0)
+            for prn in s.analysis.satellites() {
+                let sv = s.display_family().sv(prn)
+                let button = visible_plot(mut r,row.child(sv),"$sv selector",area,rail.y)?
+                if first_y == 0.0 { first_y = button.y }
+                if (button.y-first_y).abs() > 1.0 { fail .Archive("Misaligned satellite selectors in paired tracking") }
+            }
+        }
+    } else if width == 540.0 {
+        probe_loops(mut r,mut s,rail.y,true)?
+        probe_observation_layout(mut r,mut s,rail.y,true)?
+        probe_comparison_layout(mut r,mut s,rail.y,true)?
+    }
+    if width == 540.0 || width == 1404.0 || height == 1000.0 {
+        s.analysis.location = before; s.analysis.seek(before.epoch)?; s.analysis.hover = .None
+        s.analysis.back.clear(); s.analysis.ahead.clear(); s.hint = Hint {}; s.w = 1440.0; s.h = 900.0; s.prefs = Preferences {}
+        return
+    }
+    let labels = table.child("labels")
+    for id in [pane.child("metrics"),plots.child("geometry").child("sky"),plots.child("path").child("track"),
+        plots.child("solution").child("coordinates"),labels.child("Status"),labels.child("Used")] {
+        let _ = visible_plot(mut r,id,"overview details at $width",body,rail.y)?
+    }
+    for pass in 0..2u64 {
+        if pass == 1 { hit_control(mut r,mut s,labels,"Strength")? }
+        let p = s.analysis.location.active(); let t = p.table ?? SatelliteTable {}
+        let order = t.order(colors(s.prefs),s.analysis.current.rows,s.analysis.levels,p)
+        if order.len() != 8 || (pass == 1 && (t.key != .Strength || !t.descending)) { fail .Archive("Overview sort lost a satellite") }
+        let bottom = body.y
+        for row in order {
+            let lane = presented(mut r,overview_lane(s,row.prn),"ordered lane")?
+            let used = presented(mut r,table.index(row.prn).child("Used"),"use in fix")?
+            if lane.y < bottom-0.5 || lane.y+lane.h > rail.y || (lane.y+lane.h*0.5-used.y-used.h*0.5).abs() > 1.0 {
+                fail .Archive("Misaligned or clipped lane ${row.prn} at $width")
+            }
+            bottom = lane.y+lane.h
+        }
+    }
+    let chosen = s.analysis.location
+    hit_control(mut r,mut s,table.child("caption-Strength"),"expand")?
+    let expanded = analysis_view().child("expanded")
+    let _ = visible_plot(mut r,expanded.child("anchors").child("a"),"C/N0 marker A",body,rail.y)?
+    let _ = visible_plot(mut r,expanded.child("anchors").child("b"),"C/N0 marker B",body,rail.y)?
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    if s.analysis.expanded || s.analysis.location != chosen { fail .Archive("Expanding C/N0 changed the satellite history") }
+    hit_control(mut r,mut s,table.child("caption-Strength"),"gap")?
+    if s.analysis.location.epoch != 51 || s.analysis.location.active().prn != 16 || !s.analysis.location.active().single ||
+        s.analysis.location.active().page != .Tracking || s.analysis.file.marks[51].trace(16).is_some() {
+        fail .Archive("G16 gap link missed the confirmed loss")
+    }
+    hit_control(mut r,mut s,analysis_view().child("adjacent"),"lock-true")?
+    if s.analysis.location.epoch != 63 || s.analysis.file.marks[63].trace(16).is_none() { fail .Archive("Wrong recovery from overview") }
+    s.apply(.Back)?; s.apply(.Back)?
+    if s.analysis.location != chosen { fail .Archive("Returning from a loss changed sort order or selection") }
+    probe_loops(mut r,mut s,rail.y,false)?
+    probe_solution(mut r,mut s,rail.y)?
+    probe_observation_layout(mut r,mut s,rail.y,false)?
+    probe_comparison_layout(mut r,mut s,rail.y,false)?
+    s.analysis.location = before; s.analysis.seek(before.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear(); s.hint = Hint {}; s.w = 1440.0; s.h = 900.0; s.prefs = Preferences {}
+}
+
+priv fn probe_scan_history(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
+    let before = s.analysis.location
+    s.apply(.Seek(39))?; s.apply(.Page(0,.Acquisition))?; s.apply(.Satellite(0,16))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let view = analysis_view().child("pane-0-Acquisition"); let tools = view.child("tools")
+    if s.analysis.location.epoch != 39 || s.analysis.scans[0].epoch != .Some(9) ||
+        !(s.analysis.scans[0].pick(s.analysis.location.active()) is .Some(i) && s.analysis.scans[0].peaks[i].sample == 3992000) {
+        fail .Archive("A later G31 search hid the G16 search at 0.998 s")
+    }
+    hit_control(mut r,mut s,tools,"best")?
+    if s.analysis.scans[0].epoch != .Some(16) || s.analysis.location.epoch != 39 { fail .Archive("Clearing PRN did not restore global search history") }
+    s.apply(.Satellite(0,16))?; s.apply(.Seek(8))?
+    if s.analysis.scans[0].epoch.is_some() || !s.analysis.scans[0].peaks.is_empty() { fail .Archive("Search shown before its publication") }
+    s.apply(.Seek(63))?
+    r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+    let current = s.analysis.location
+    if s.analysis.scans[0].epoch != .Some(63) || s.analysis.scans[0].peaks[0].sample != 25592000 { fail .Archive("Missing G16 reacquisition") }
+    hit_control(mut r,mut s,tools,"earlier")?
+    let older = s.analysis.location
+    if older.epoch != 63 || older.active().scan == 0 || s.analysis.scans[0].epoch != .Some(9) { fail .Archive("G16 history moved replay") }
+    hit_control(mut r,mut s,tools,"figure")?
+    let fig = s.figure.selection()
+    if s.panel != .Figure || fig.epoch != .Some(9) || fig.prn != 16 || fig.matrix != .Some(0) { fail .Archive("Figure did not follow the displayed search") }
+    keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
+    check_focus(mut r,.Main,tools.child("figure"),"Return to the search grid export")?
+    hit_control(mut r,mut s,tools,"later")?
+    if s.analysis.location != current || s.analysis.scans[0].epoch != .Some(63) { fail .Archive("Newer G16 search did not restore the grid") }
+    s.apply(.Back)?
+    if s.analysis.location != older || s.analysis.scans[0].epoch != .Some(9) { fail .Archive("Search history lost the older grid") }
+    let visits = s.analysis.back.len()
+    s.apply(.Satellite(0,16))?; s.apply(.Page(0,.Acquisition))?; s.apply(.Seek(63))?
+    if s.analysis.location != older || s.analysis.back.len() != visits || s.analysis.ahead.len() != 1 {
+        fail .Archive("Reselecting the same satellite, page or time changed navigation history")
+    }
+    s.apply(.Forward)?
+    if s.analysis.location != current || s.analysis.scans[0].epoch != .Some(63) { fail .Archive("Forward lost the recovered search") }
+    s.apply(.Back)?
+    s.apply(.Page(1,.Acquisition))?; s.apply(.Satellite(1,31))?
+    if s.analysis.location.panes.left != older.active() || s.analysis.scans[0].epoch != .Some(9) || s.analysis.scans[1].epoch != .Some(16) {
+        fail .Archive("Independent search histories crossed panes")
+    }
+    s.analysis.location = before; s.analysis.seek(before.epoch)?; s.analysis.hover = .None
+    s.analysis.back.clear(); s.analysis.ahead.clear(); r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
+}
+
 priv fn probe_grid(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
     needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     let before = s.analysis.location
@@ -864,6 +1210,11 @@ priv fn probe_grid(mut runner: ui.app.Runner<Window,Msg>, mut s: Desk)
         let tools = scope.child("grid-tools")
         let handle = runner.window_handle(.Main)
         let chart = presented(mut runner,scope.child("matrix"),"acquisition matrix")?
+        if s.analysis.current.example == .Some(.Demo) {
+            let body = presented(mut runner,scope,"paired acquisition")?
+            let rail = presented(mut runner,main_view().child("transport"),"transport")?
+            let _ = visible_plot(mut runner,scope.child("log").index(0),"paired search result",body,rail.y)?
+        }
         let x = (chart.x+57.0+(chart.w-57.0)*0.42).round().to_i64()
         let y = (chart.y+(chart.h-23.0)*0.59).round().to_i64()
         let fx = (x.to_f32()-chart.x-57.0)/(chart.w-57.0); let fy = (y.to_f32()-chart.y)/(chart.h-23.0)
@@ -965,7 +1316,8 @@ priv fn probe_inspector(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
         keypress(mut r,mut s,ui.engine.HOST_KEY_ESCAPE.to_i64())?
         if s.analysis.armed.is_some() || s.analysis.interval(0,s.rate()) != range { fail .Archive("Cancelling marker B moved an endpoint") }
         hit_control(mut r,mut s,controls,"b")?
-        let chart = presented(mut r,analysis_view().child("pane-0-Tracking").child("chart-Strength"),"C/N0 graph")?
+        let plot = tracking_plots(mut r,analysis_view().child("pane-0-Tracking"))?
+        let chart = presented(mut r,plot.child("chart-Strength"),"C/N0 graph")?
         let records = s.analysis.back.len()
         click(mut r,mut s,(chart.x+54.0+(chart.w-57.0)*63.0/119.0).round().to_i64(),(chart.y+50.0).round().to_i64())?
         let both = s.analysis.interval_stats(0,s.rate())
@@ -1599,7 +1951,7 @@ priv fn probe_observations(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     let frequency = presented(mut r,solo.child("chart-Frequency"),"G16 Doppler")?
     let distance = presented(mut r,solo.child("chart-Range"),"G16 pseudorange")?
     if !(power.y < frequency.y && frequency.y < distance.y && power.x == distance.x && power.w == distance.w) { fail .Archive("Observation charts not aligned") }
-    let xx = (power.x+82.0+(power.w-85.0)*50.0/119.0).round().to_i64()
+    let xx = (power.x+OBSERVATION_INSET+(power.w-OBSERVATION_INSET-3.0)*50.0/119.0).round().to_i64()
     click(mut r,mut s,xx,(frequency.y+30.0).round().to_i64())?
     if s.analysis.location.epoch != 50 || s.analysis.location.active().chart() != .Frequency { fail .Archive("Observation click lost the active metric") }
     hit_control(mut r,mut s,view.child("anchors"),"a")?
@@ -1611,8 +1963,9 @@ priv fn probe_observations(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     s.apply(.Show(.Closed))?
     r.invalidate(.Main); turn(mut r,mut s)?; turn(mut r,mut s)?
     keypress(mut r,mut s,120)?
-    let begin = (distance.x+82.0+(distance.w-85.0)*0.27).round().to_i64()
-    drag_between(mut r,mut s,begin,(distance.y+24.0).round().to_i64(),((distance.w-85.0)*0.5).round().to_i64(),46)?
+    let span = distance.w-OBSERVATION_INSET-3.0
+    let begin = (distance.x+OBSERVATION_INSET+span*0.27).round().to_i64()
+    drag_between(mut r,mut s,begin,(distance.y+24.0).round().to_i64(),(span*0.5).round().to_i64(),46)?
     let zoom = s.analysis.location.active()
     if zoom.chart() != .Range || zoom.vertical_range(.Range).is_none() || zoom.vertical_range(.Strength).is_some() ||
         zoom.window.is_none() || zoom.a != p.a || s.analysis.location.epoch != 50 { fail .Archive("Range box changed the cursor or another scale") }
@@ -1657,7 +2010,16 @@ priv fn probe_run_pin(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
 
 priv fn overview_history(s: Desk) -> ui.Id {
     let pane = analysis_view().child("pane-0-Overview")
-    if s.analysis.current.candidates.choice().is_some() { pane.child("overview-plots").child("history") } else { pane }
+    if s.analysis.cm.is_some() { return pane }
+    if s.analysis.location.active().levels == .Some(.Rows) { pane.child("satellites") } else { pane.child("history") }
+}
+
+priv fn overview_modes(s: Desk) -> ui.Id { overview_history(s).child("caption-Strength").child("modes") }
+
+priv fn overview_lane(s: Desk, prn: u64) -> ui.Id {
+    let scope = overview_history(s)
+    if s.analysis.cm.is_some() { scope = scope.child("level-rows") }
+    scope.index(prn).child("lane")
 }
 
 priv fn probe_levels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
@@ -1666,12 +2028,10 @@ priv fn probe_levels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     let sv = 0u64
     for i in 1..64u64 { if s.analysis.levels.by_prn[i].n > 0 { sv = i; break } }
     if sv == 0 { return }
-    let modes = overview_history(s).child("caption-Strength").child("modes")
-    hit_control(mut r,mut s,modes,"Rows")?
+    hit_control(mut r,mut s,overview_modes(s),"Rows")?
     let rows = s.analysis.location
     if rows.active().levels != .Some(.Rows) || rows.panes.right != before.panes.right { fail .Archive("Independent C/N0 modes") }
-    let node = overview_history(s).child("level-rows").index(sv)
-    let rect = presented(mut r,node.child("lane"),"first C/N0 lane")?
+    let rect = presented(mut r,overview_lane(s,sv),"first C/N0 lane")?
     let x = (rect.x+3.0+(rect.w-6.0)*0.38).round().to_i64(); let y = (rect.y+rect.h/2.0).round().to_i64()
     let at = s.analysis.plot_index(0,(x.to_f32()-rect.x-3.0)/(rect.w-6.0))
     post(r.window_handle(.Main),ui.engine.EV_MOVE,x*16,y*16)?; turn(mut r,mut s)?; turn(mut r,mut s)?
@@ -1682,18 +2042,19 @@ priv fn probe_levels(mut r: ui.app.Runner<Window,Msg>, mut s: Desk)
     if s.analysis.location.epoch != at || s.analysis.location.active().prn != sv { fail .Archive("Lane hit did not select satellite and time") }
     keypress(mut r,mut s,91,true)?
     if s.analysis.location != rows { fail .Archive("Lane hit took multiple history steps") }
-    hit_control(mut r,mut s,modes,"Bars")?
+    hit_control(mut r,mut s,overview_modes(s),"Bars")?
     let bars = overview_history(s).child("level-bars").index(sv)
     hit_control(mut r,mut s,bars,"bar")?
     if s.analysis.location.active().prn != sv || s.analysis.location.active().can_measure() || s.analysis.location.epoch != before.epoch {
         fail .Archive("Snapshot bar changed time or exposed time measurement controls")
     }
-    hit_control(mut r,mut s,bars,"satellite")?; hit_control(mut r,mut s,modes,"Overlay")?
+    hit_control(mut r,mut s,bars,"satellite")?; hit_control(mut r,mut s,overview_modes(s),"Overlay")?
+    if before.active().levels == .Some(.Rows) { hit_control(mut r,mut s,overview_modes(s),"Rows")? }
     if s.analysis.location != before { fail .Archive("C/N0 modes lost pane state") }
     if s.analysis.current.example == .Some(.Demo) {
-        hit_control(mut r,mut s,modes,"Rows")?
+        if before.active().levels != .Some(.Rows) { hit_control(mut r,mut s,overview_modes(s),"Rows")? }
         s.apply(.Arm(.Some(Armed { side: 0, second: false })))?; r.invalidate(.Main); turn(mut r,mut s)?
-        let lane = presented(mut r,overview_history(s).child("level-rows").index(16).child("lane"),"G16 C/N0 lane")?
+        let lane = presented(mut r,overview_lane(s,16),"G16 C/N0 lane")?
         click(mut r,mut s,(lane.x+3.0+(lane.w-6.0)*51.0/119.0).round().to_i64(),(lane.y+lane.h*0.5).round().to_i64())?
         let p = s.analysis.location.active()
         if p.a != .Some(51) || p.prn != 16 || s.analysis.location.epoch != before.epoch ||
@@ -1745,12 +2106,23 @@ pub fn probe(mut s: Desk, args: [str])
     if (!single_cm && s.analysis.length() < 2) || s.analysis.file.phase != .Complete { fail .Invalid("Select a completed replay with at least two epochs") }
     s.analysis.location = Location {}
     // Start on Overview with the same tracking defaults as a fresh replay.
+    s.analysis.start_overview()
     s.analysis.location.panes.left.metric = s.analysis.tracking_metric()
     s.analysis.location.panes.right.metric = s.analysis.tracking_metric()
     let end = s.analysis.last()
     s.analysis.seek(end)?
     if s.analysis.current.rows.is_empty() { fail .Invalid("The interaction probe requires a satellite row") }
     if !single_cm { probe_compact_keys(mut s)? }
+    if s.analysis.current.example == .Some(.Demo) {
+        for zh in [true,false] {
+            probe_overview(mut s,540.0,520.0,zh)?
+            probe_overview(mut s,1280.0,800.0,zh)?
+            probe_overview(mut s,1404.0,900.0,zh)?
+            probe_overview(mut s,1568.0,900.0,zh)?
+            probe_overview(mut s,1226.0,1000.0,zh)?
+            probe_overview(mut s,1568.0,1000.0,zh)?
+        }
+    }
     let runner = ui.app.Runner.open_headless<Window,Msg>(.Scale1x)
     defer runner.close()
     runner.set_idle_wait_ms(0)
@@ -1776,7 +2148,7 @@ pub fn probe(mut s: Desk, args: [str])
     probe_inspector(mut runner,mut s)?
     probe_notes(mut runner,mut s)?
     probe_adjacent_losses(mut runner,mut s)?
-    if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)? }
+    if s.analysis.current.example == .Some(.Demo) { probe_events(mut runner,mut s)?; probe_scan_history(mut runner,mut s)? }
     probe_grid(mut runner,mut s)?
     probe_profiles(mut runner,mut s)?
     probe_channels(mut runner,mut s)?
@@ -1784,14 +2156,19 @@ pub fn probe(mut s: Desk, args: [str])
     probe_run_pin(mut runner,mut s)?
     probe_tables(mut runner,mut s)?
     if s.analysis.current.candidates.choice().is_some() {
-        let points = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,0)
+        let plots = analysis_view().child("pane-0-Overview").child("overview-plots")
+        let sky = presented(mut runner,plots.child("geometry").child("sky"),"overview sky plot")?
+        let plot = SkyPlot.new(sky.w,sky.h)
+        let points = plot.points(s.analysis.current.rows,0)
         for pt in points {
             if pt.label.is_none() { continue }
-            click(mut runner,mut s,949+pt.at.x.round().to_i64(),190+pt.at.y.round().to_i64())?
+            click(mut runner,mut s,(sky.x+pt.at.x).round().to_i64(),(sky.y+pt.at.y).round().to_i64())?
             if s.analysis.location.active().prn != pt.prn { fail .Archive("Sky marker selection failed") }
-            let selected = SkyPlot.new(214.0,203.0).points(s.analysis.current.rows,pt.prn)
+            let selected = plot.points(s.analysis.current.rows,pt.prn)
             for dot in selected {
-                if dot.prn == pt.prn && dot.label is .Some(b) { click(mut runner,mut s,961+b.x.round().to_i64(),198+b.y.round().to_i64())? }
+                if dot.prn == pt.prn && dot.label is .Some(b) {
+                    click(mut runner,mut s,(sky.x+b.x+b.w*0.5).round().to_i64(),(sky.y+b.y+b.h*0.5).round().to_i64())?
+                }
             }
             if s.analysis.location.active().prn != 0 || s.analysis.location.epoch != end || s.analysis.location.panes.right.prn != 0 {
                 fail .Archive("Sky label did not clear selection independently")
@@ -1799,11 +2176,12 @@ pub fn probe(mut s: Desk, args: [str])
             break
         }
     }
+    let tabs = analysis_view().child("tabs").index(0)
     for i in 0..8u64 {
-        click(mut runner,mut s,298+116*i.to_i64(),71)?
+        hit_control(mut runner,mut s,tabs,library.name(PAGES[i]))?
         if s.analysis.location.active().page != PAGES[i] { fail .Archive("Page hit testing failed at tab ${i+1}") }
     }
-    click(mut runner,mut s,631,71)?
+    hit_control(mut runner,mut s,tabs,"Tracking")?
     let sv = s.analysis.current.rows[0].prn
     let legend = analysis_view().child("pane-0-Tracking").child("legend").index(0)
     let name = s.runs[s.index(s.selected) ?? 0].config.family.sv(sv)
@@ -1821,7 +2199,7 @@ pub fn probe(mut s: Desk, args: [str])
     hit_control(mut runner,mut s,legend,visible)?; hit_control(mut runner,mut s,legend,visible)?
     if s.analysis.location != selection { fail .Archive("Repeating a legend double-click did not restore all curves") }
     let handle = runner.window_handle(.Main)
-    click(mut runner,mut s,88,150)?
+    hit_control(mut runner,mut s,ui.Id.root().child("root").child("workspace").child("body").child("library"),"query")?
     for ch in [0x6d4bi64,0x8bd5,35,52] { post(handle,ui.engine.EV_TEXT,0,ch)? }
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
     if s.query != "测试#4" || s.selected != id { fail .Archive("Search input failed · ${s.query}") }
@@ -1831,10 +2209,12 @@ pub fn probe(mut s: Desk, args: [str])
     if s.query != "#" { fail .Archive("Search selection failed · ${s.query}") }
     s.query = ""
     hit_control(mut runner,mut s,legend,name)?; hit_control(mut runner,mut s,legend,name)?
-    post(handle,ui.engine.EV_MOVE,632*16,833*16)?
+    let rail = presented(mut runner,main_view().child("transport").child("scrub"),"timeline")?
+    let tx = (rail.x+rail.w*0.32).round().to_i64(); let ty = (rail.y+14.0).round().to_i64()
+    post(handle,ui.engine.EV_MOVE,tx*16,ty*16)?
     turn(mut runner,mut s)?; turn(mut runner,mut s)?
     if s.analysis.location.epoch != end || s.analysis.hover.is_none() { fail .Archive("Hover moved the timeline or failed to preview") }
-    click(mut runner,mut s,632,833)?
+    click(mut runner,mut s,tx,ty)?
     let at = s.analysis.location.epoch
     if at >= end || s.analysis.current.sample != s.analysis.file.marks[at].sample { fail .Archive("Timeline click failed") }
     keypress(mut runner,mut s,ui.engine.HOST_KEY_END.to_i64())?
@@ -1926,7 +2306,7 @@ pub fn probe(mut s: Desk, args: [str])
         }
         if page == .Acquisition {
             s.navigate(0,.Acquisition)?
-            s.analysis.choose(0,0)
+            s.analysis.select_satellite(0,0)?
             if s.analysis.scans.is_empty() || s.analysis.scans[0].pick(s.analysis.location.active()).is_none() { continue }
             let i = s.analysis.scans[0].pick(s.analysis.location.active()) ?? 0
             if s.analysis.scans[0].peaks[i].grid.is_empty() { continue }
