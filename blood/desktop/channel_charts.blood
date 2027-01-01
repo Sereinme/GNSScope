@@ -128,8 +128,9 @@ priv fn arm_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64
         else { k.t("Early, prompt and late magnitude over elapsed seconds","早、即时和迟相关幅度随时间的变化，单位秒") })
 }
 
-pub fn channel_tools(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, w: f32) {
+pub fn channel_tools(mut v: ui.View<Msg>, k: Ink, p: Pane, side: u64, w: f32, selected: str) {
     v.row("channel-tools",ui.Box { align: .Center, h: fixed(26.0), gap: 4.0 }) { mut v =>
+        if !selected.is_empty() { badge(mut v,k,"selected",selected,k.focus) }
         for mode in [ChannelPlot.Arms,.Prompt,.Sqm] {
             let title = match mode { .Arms => "E / P / L", .Prompt => k.t("Prompt I/Q","即时 I/Q"), _ => "SQM" }
             let on = p.chart() == .Profile && p.channel_plot() == mode
@@ -149,7 +150,7 @@ priv fn channel_title(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run
     let p = a.location.panes.at(side); let f = run.config.family; let mode = p.channel_plot()
     let prn = key.prn; let at = a.preview(side)
     v.row("title",ui.Box { gap: 6.0, h: fixed(25.0), align: .Center }) { mut v =>
-        label(mut v,f.sv(prn),k.series(prn),13.5,ui.FACE_SEMIBOLD)
+        label(mut v,f.sv(prn),k.focus,13.5,ui.FACE_SEMIBOLD)
         if !run.config.preview && f is .L1C | .L2C && f.pilot() is .Some(pilot) {
             for part in [f.data(prn),pilot] {
                 let branch = radio.Key { prn, part }; let name = library.component(part)
@@ -165,7 +166,8 @@ priv fn channel_title(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run
         let time = fmt(a.file.marks[at].sample.to_f64()/run.config.rate.to_f64(),3)
         label(mut v,"$time s",if at == a.location.epoch { k.muted } else { k.amber },11.5,ui.FACE_MEDIUM)
         if run.archived() {
-            button(mut v,k,"figure",k.t("Figure","制图"),.Profile(side,.Figure(key,mode.figure())),.Normal,.Hug,24.0,11.5)
+            let origin = v.scope_id().child("figure")
+            button(mut v,k,"figure",k.t("Figure","制图"),.Profile(side,.Figure(key,mode.figure(),origin)),.Normal,.Hug,24.0,11.5)
         }
     }
 }

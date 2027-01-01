@@ -1,5 +1,15 @@
 namespace gnsscope
 
+pub fn Panel.icon(p: Panel) -> Icon {
+    match p {
+        .Commands => .Commands, .Export => .Export, .Figure => .Tracking, .Record => .Note,
+        .Presets | .Manage => .Presets, .Settings => .Settings, .Config => .Inspector,
+        .Library => .Sidebar, .Projects => .Folder, .Compare => .Compare, .Controls => .Sky,
+        .Notes => .Note, .Axis => .Sliders, .Calendar => .Calendar, .History => .Import,
+        .Examples => .Signal, .Delete => .Trash, .ConfirmCancel | .ClearDraft | .Exit => .Warning, _ => .Info,
+    }
+}
+
 priv fn panel_title(k: Ink, p: Panel) -> str {
     match p {
         .Commands => k.t("Commands","命令"), .Export => k.t("Export data","导出数据"),
@@ -20,22 +30,24 @@ priv fn panel_title(k: Ink, p: Panel) -> str {
 }
 
 pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
-    let sheet = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x060a10).with_alpha(0.56)) })
+    let sheet = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x060a10).with_alpha(if k.dark { 0.60 } else { 0.45 })) })
     let w = (width-56.0).min(if s.panel is .Compare | .History | .Figure { 650.0 } else { 500.0 })
     let compact = s.panel == .Figure && v.height() < 590.0
     let max_h = (v.height()-if compact { 24.0f32 } else { 70.0f32 }).min(if s.panel is .Compare | .Figure { 790.0 } else { 620.0 })
     v.col("modal",ui.Box { h: .Fill, style: sheet, align: .Center, justify: .Center }) { mut v =>
         traversal(mut v,.Main)
         v.key(.Escape,ui.Mods {},if s.panel == .Manage { .KeepSaved } else if s.panel == .Projects { .Project(.Back) } else { .Show(.Closed) })
-        let shape = box_style(mut v,k.panel,k.line,13.0)
+        let shape = v.style(ui.Style { bg: .Some(k.panel), border: .Some(k.line), border_w: 1.0, radius: 13.0,
+            shadow_dy: 8.0, shadow_blur: 22.0, shadow_alpha: if k.dark { 0.34 } else { 0.18 }, clip_children: true })
         let height: ui.Sizing = if s.panel == .Commands { fixed(max_h) } else { .Hug }
         v.col("dialog",ui.Box { w: fixed(w), h: height, max_h, style: shape, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
-            v.row("heading",ui.Box { h: fixed(30.0), align: .Center }) { mut v =>
-                label(mut v,panel_title(k,s.panel),k.text,17.0,ui.FACE_SEMIBOLD)
+            v.row("heading",ui.Box { h: fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
+                let icon = s.panel.icon()
+                glyph(mut v,icon,if icon is .Trash | .Warning { k.red } else { k.accent })
+                label(mut v,panel_title(k,s.panel),k.text,16.0,ui.FACE_SEMIBOLD); v.describe_heading()
                 v.space()
                 let close: Msg = if s.panel == .Projects && s.organizer.choosing { .Project(.Back) } else { .Show(.Closed) }
-                button(mut v,k,"close","×",move close,.Quiet,fixed(28.0),28.0,16.0)
-                v.describe_label(k.t("Close","关闭"))
+                tool(mut v,k,"close",.Close,k.t("Close","关闭"),move close,.Quiet,28.0,"Esc",false)
             }
             if s.panel == .Commands { command_list(mut v,s,k,max_h) }
             else if s.panel == .Controls { control_picker(mut v,s,k,max_h) }
@@ -52,7 +64,10 @@ pub fn popup(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             else if s.panel == .Config && s.displayed() is .Some(current) {
                 v.col("details",ui.Box { h: fixed(max_h-86.0) }) { mut v => inspector(mut v,s,k,current,w-36.0) }
             } else {
-                v.scroll("contents",ui.Box { max_h: max_h-94.0, gap: 10.0 }) { mut v => dialog_content(mut v,s,k) }
+                let room = max_h-(if s.error.is_empty() { 87.0f32 } else { 119.0f32 })-if s.panel == .Compare { 46.0f32 } else { 0.0f32 }
+                let gap = if s.panel == .Compare && max_h < 540.0 { 6.0f32 } else if s.panel == .Export { 5.0f32 } else { 10.0f32 }
+                v.scroll("contents",ui.Box { max_h: room, gap }) { mut v => dialog_content(mut v,s,k) }
+                if s.panel == .Compare { experiment_footer(mut v,s,k) }
             }
             if !s.error.is_empty() { label(mut v,s.error,k.red,12.0) }
         }
@@ -75,7 +90,7 @@ priv fn library_picker(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, h: f32) {
             button(mut v,k,"active",k.t("Active","进行中"),.Filter(.Active),chosen(s.filter == .Active))
             button(mut v,k,"hidden",k.t("Hidden","已隐藏"),.Filter(.Hidden),chosen(s.filter == .Hidden))
             v.space()
-            button(mut v,k,"projects",k.t("Projects…","管理项目…"),.Show(.Projects),.Normal)
+            action_button(mut v,k,"projects",.Folder,k.t("Projects…","管理项目…"),.Show(.Projects))
         }
         v.row("scope",ui.Box { gap: 5.0, h: fixed(26.0), align: .Center }) { mut v =>
             let bytes = 0u64
@@ -90,7 +105,6 @@ priv fn library_picker(mut v: ui.View<Msg>, s: Desk, k: Ink, w: f32, h: f32) {
 }
 
 priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
-    let spec = field_style(mut v,k)
     match s.panel {
         .Record => {
             if s.index(s.target) is .Some(i) {
@@ -100,18 +114,21 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             }
             v.row("title",ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 cell(mut v,"label",k.t("Name","名称"),fixed(72.0),k.muted,12.0)
+                let spec = field_style(mut v,k,s.entry.is_empty())
                 v.field("name",k.t("Blank for original name","留空使用原名"),s.entry,spec) { move name => .Entry(move name) }
             }
             v.row("notes",ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 cell(mut v,"label",k.t("Notes","备注"),fixed(72.0),k.muted,12.0)
+                let spec = field_style(mut v,k,s.organizer.memo.is_empty())
                 v.field("memo",k.t("Run notes","任务备注"),s.organizer.memo,spec) { move value => .Project(.Memo(move value)) }
             }
             v.row("assignment",ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 cell(mut v,"label",k.t("Project","项目"),fixed(72.0),k.muted,12.0)
+                let spec = field_style(mut v,k,s.group.is_empty())
                 v.field("project",k.t("Unassigned","未归组"),s.group,spec) { move group => .Group(move group) }
             }
             v.row("membership",ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                button(mut v,k,"choose",k.t("Choose project…","选择项目…"),.Project(.Choose),.Normal)
+                action_button(mut v,k,"choose",.Folder,k.t("Choose project…","选择项目…"),.Project(.Choose))
                 button(mut v,k,"inherit",k.t("Follow recording","跟随录制归组"),.Project(.Inherit),chosen(s.organizer.inherit))
                 v.describe_radio(s.organizer.inherit)
             }
@@ -119,14 +136,15 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             let favorite = if j is .Some(i) { s.prefs.info[i].starred } else { false }
             let hidden = if j is .Some(i) { s.prefs.info[i].hidden } else { false }
             v.row("edit",ui.Box { gap: 8.0 }) { mut v =>
-                button(mut v,k,"star",k.t("Favorite","收藏"),.Favorite(s.target),chosen(favorite))
+                action_button(mut v,k,"star",.Star,k.t("Favorite","收藏"),.Favorite(s.target),chosen(favorite))
+                v.describe_switch(favorite)
                 button(mut v,k,"hide",if hidden { k.t("Unhide","取消隐藏") } else { k.t("Hide","隐藏") },.Hide(s.target))
                 v.space()
-                button(mut v,k,"save",k.t("Save","保存"),.SaveInfo,.Primary,fixed(90.0))
+                action_button(mut v,k,"save",.Check,k.t("Save","保存"),.SaveInfo,.Primary,fixed(90.0))
             }
             if s.index(s.target) is .Some(i) && s.runs[i].phase.terminal() && !s.saving {
                 line(mut v,k,"rule")
-                button(mut v,k,"delete",k.t("Delete run…","删除任务…"),.Delete(s.target),.Normal,.Fill)
+                action_button(mut v,k,"delete",.Trash,k.t("Delete run…","删除任务…"),.Delete(s.target),.Quiet)
             }
         },
         .Delete => if s.index(s.target) is .Some(i) {
@@ -144,7 +162,7 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
         },
         .Export => {
             if !s.saving && s.analysis.file.archived() {
-                button(mut v,k,"plot",k.t("Export figure…","导出图表…"),.Show(.Figure),.Primary,.Fill,34.0,13.0)
+                action_button(mut v,k,"plot",.Tracking,k.t("Export figure…","导出图表…"),.Show(.Figure),.Primary,.Fill,35.0,13.0)
                 line(mut v,k,"figure-rule")
             }
             if s.index(s.selected) is .Some(i) && s.runs[i].summary.history is .Some(h) && h.version == 0 {
@@ -158,7 +176,15 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
                     .Acquisition => k.t("Acquisition log","捕获日志"), .Jsonl => k.t("Complete replay","完整回放"),
                 }
                 let ext = if t == .Jsonl { "JSONL" } else { "CSV" }
-                button(mut v,k,t.name(),"$text  ·  $ext",.Export(t),.Normal,.Fill,34.0,13.0)
+                let icon: Icon = match t { .Observations => .Observations, .Solutions => .Position, .Frames => .Navigation,
+                    .Events => .List, .Symbols => .Signal, .Acquisition => .Acquisition, .Jsonl => .File }
+                let style = v.style(Tone.Normal.style(k))
+                v.row(t.name(),ui.Box { style, h: fixed(35.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(11.0,0.0) }) { mut v =>
+                    glyph(mut v,icon,k.muted)
+                    cell(mut v,"name",text,.Fill,k.text,13.0,ui.FACE_MEDIUM)
+                    label(mut v,ext,k.faint,11.5,ui.FACE_MEDIUM)
+                }
+                v.on_click(.Export(t)); v.describe_click_label("$text · $ext")
             }
         },
         .Notes => (),
@@ -167,9 +193,9 @@ priv fn dialog_content(mut v: ui.View<Msg>, s: Desk, k: Ink) {
             if s.saving { button(mut v,k,"cancel-io",k.t("Cancel operation","取消操作"),.StopExport,.Normal,.Fill) }
             else {
                 v.row("preset-files",ui.Box { gap: 6.0 }) { mut v =>
-                    button(mut v,k,"open",k.t("Load JSON…","载入 JSON…"),.PresetFile(.Open),.Normal,.Fill)
-                    button(mut v,k,"blood",k.t("Save Blood…","导出 Blood…"),.PresetFile(.Blood),.Normal,.Fill)
-                    button(mut v,k,"rune",k.t("Save Rune…","导出 Rune…"),.PresetFile(.Rune),.Normal,.Fill)
+                    action_button(mut v,k,"open",.Folder,k.t("Load JSON…","载入 JSON…"),.PresetFile(.Open),.Normal,.Fill)
+                    action_button(mut v,k,"blood",.Export,k.t("Save Blood…","导出 Blood…"),.PresetFile(.Blood),.Normal,.Fill)
+                    action_button(mut v,k,"rune",.Export,k.t("Save Rune…","导出 Rune…"),.PresetFile(.Rune),.Normal,.Fill)
                 }
             }
             line(mut v,k,"sep")

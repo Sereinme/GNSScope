@@ -18,7 +18,7 @@ pub struct GridWindow { x: GridAxis, y: GridAxis, linear: bool }
 pub struct GridDrag { side: u64, from: Vertex, start: GridView, moved: bool = false }
 
 @derive(Copy, Eq)
-pub enum GridAction { Down(Vertex), Move(Vertex), Up(Vertex), Cancel, Wheel(Vertex,bool), Zoom(bool), Peak, Reset, Scale, Surface, Figure }
+pub enum GridAction { Down(Vertex), Move(Vertex), Up(Vertex), Cancel, Wheel(Vertex,bool), Zoom(bool), Peak, Reset, Scale, Surface, Figure(ui.Id) }
 
 pub fn Pane.grid(p: Pane) -> GridView { p.grid_view ?? GridView {} }
 
@@ -91,9 +91,13 @@ priv fn anchored(p: radio.Peak, lag: bool, cell: u64, zoom: u64, fraction: f32) 
     if left <= right { lo } else { hi }
 }
 
+pub fn can_zoom_grid(p: radio.Peak, zoom: u64) -> bool {
+    zoom < 256 && grid_count(std.num.max(p.columns,p.rows),zoom) > 3
+}
+
 priv fn GridView.zoom_at(mut g: GridView, p: radio.Peak, cell: u64, zoom: u64, anchor: Vertex) {
     let z = 1u64
-    while z < zoom && z < 256 && grid_count(std.num.max(p.columns,p.rows),z) > 3 { z *= 2 }
+    while z < zoom && can_zoom_grid(p,z) { z *= 2 }
     g.zoom = z
     g.left = anchored(p,true,cell%p.columns,z,anchor.x)
     g.bottom = anchored(p,false,cell/p.columns,z,1.0-anchor.y)
@@ -152,7 +156,7 @@ pub fn Analysis.grid_action(mut a: Analysis, side: u64, action: GridAction) {
         .Reset => { g = GridView {}; pane.bin = .None },
         .Scale => g.linear = !g.linear,
         .Surface => pane.surface = !pane.surface,
-        .Figure | .Cancel => return,
+        .Figure(_) | .Cancel => return,
     }
     if g.zoom > 1 {
         let w = g.window(p)

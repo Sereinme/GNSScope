@@ -37,13 +37,13 @@ priv fn observation_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, r
     let (lo,hi) = a.plot_range(side)
     let at = a.preview(side)
     let sample = observation_at(a.file.marks[at],prn,metric)
-    let ink = if prn == 0 { k.accent } else { k.series(prn) }
+    let ink = if prn == 0 { k.accent } else { k.focus }
     let name = metric_name(k,metric)
     let readout = if sample is .Some(x) {
         let suffix = if x.weak { "*" } else if x.unaged { "†" } else { "" }
         "${fmt(x.value,if prn == 0 { 0 } else { decimals(metric) })}$suffix"
     } else { "—" }
-    let height = if w < 425.0 { 105.0f32 } else { 115.0f32 }
+    let height = if w < 425.0 { 85.0f32 } else { 115.0f32 }
     v.col(library.name(metric),ui.Box { w: fixed(w), gap: 4.0 }) { mut v =>
         v.row("reading",ui.Box { align: .Center, gap: 5.0, h: fixed(19.0) }) { mut v =>
             label(mut v,name,k.muted,12.0,ui.FACE_MEDIUM)
@@ -64,9 +64,10 @@ priv fn observation_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, r
         if prn == 0 {
             // Integer tick labels for satellite counts, including 0 and 1.
             ax.lo = 0.0; ax.hi = 2.0*(high*0.5).ceil().max(1.0); ax.digits = 0; ax.inset = 28.0
-        } else { ax.inset = 82.0 }
+        } else if metric == .Range { ax.inset = 82.0 }
         v.col("plot",ui.Box { w: fixed(w), h: fixed(height) }) { mut v =>
             ax.background(mut v,k)
+            if prn != 0 { a.shade_gap(mut v,k,side,ax,rate) }
             a.paint_cursor(mut v,k,side,ax,rate)
             let line = Polyline { color: ink, width: 1.7 }
             let last: Option<ObservationPoint> = .None
@@ -105,8 +106,9 @@ pub fn observation_history(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: librar
     if prn != 0 && observation_at(m,prn,.Range) is .Some(x) && x.unaged { detail.push(k.t("   † Age unknown","   † 龄期未知")) }
     v.col("history",ui.Box { w: fixed(w), gap: 7.0 }) { mut v =>
         v.row("title",ui.Box { align: .Center, gap: 10.0, h: fixed(23.0) }) { mut v =>
-            label(mut v,title,k.text,13.5,ui.FACE_SEMIBOLD)
-            cell(mut v,"detail",detail,.Fill,if prn == 0 { k.muted } else { k.series(prn) },11.5,ui.FACE_MEDIUM)
+            glyph(mut v,.Observations,k.muted)
+            label(mut v,title,k.text,13.5,ui.FACE_SEMIBOLD); v.describe_heading()
+            cell(mut v,"detail",detail,.Fill,if prn == 0 { k.muted } else { k.focus },11.5,ui.FACE_MEDIUM)
             label(mut v,stamp,if a.preview(side) == a.location.epoch { k.faint } else { k.amber },11.5)
         }
         if w >= 810.0 {

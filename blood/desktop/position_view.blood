@@ -26,7 +26,7 @@ pub fn fix_detail(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, family: radio.
         return
     }
     let g = fix.llh
-    let method = if e.held_fix.is_some() { "${k.t("Last fix · age","上次定位 · 解龄")} ${show_val(e.held_age_ms)} ms" }
+    let method = if e.candidates.choice().is_none() { "${k.t("Last fix · age","上次定位 · 解龄")} ${show_val(e.held_age_ms)} ms" }
         else { candidate_name(k,e.candidates.selected ?? .Raw) }
     heading(mut v,k,k.t("Solution","定位解"),"$method   ·   ${fix.count} SV")
     pair(mut v,k,k.t("Latitude","纬度"),"${fmt(g.lat/navigation.DEG,8)}°",true)
@@ -70,7 +70,7 @@ pub fn solution_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, side:
     if !low.is_finite() { no_data(mut v,k,"no-history",k.t("No solutions in this interval","此区间无可用解")); return }
     let preview = a.file.marks[a.preview(side)]
     let sample = solution_value(preview,metric)
-    heading(mut v,k,metric_name(k,metric),"${opt(sample,decimals(metric))} ${units(metric)}    ·    ${fmt(preview.sample.to_f64()/rate,3)} s")
+    plot_title(mut v,k,.Tracking,metric_name(k,metric),"${opt(sample,decimals(metric))} ${units(metric)}    ·    ${fmt(preview.sample.to_f64()/rate,3)} s",sample.is_some())
     let ax = time_axes(a,side,rate,metric,w,h,low,high)
     v.col("solution-plot",ui.Box { w: fixed(w), h: fixed(ax.h) }) { mut v =>
         ax.background(mut v,k)
@@ -82,15 +82,35 @@ pub fn solution_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, side:
             else { line.break_line() }
         }
         line.finish(mut v)
+        if sample is .Some(y) && y >= ax.lo && y <= ax.hi && a.preview(side) >= lo && a.preview(side) < hi {
+            let x = ax.x(preview.sample.to_f64()/rate)
+            bar(mut v,x-3.4,ax.y(y)-3.4,6.8,6.8,if a.preview(side) == a.location.epoch { k.accent } else { k.amber },3.4)
+        }
         a.draw_brush(mut v,k,ax,side,metric)
     }
     graph_pointer(mut v,a,ax,side,metric)
 }
 
-pub fn reference_xyz(a: Analysis) -> Option<navigation.Point> {
-    if a.location.pin is .Some(j) && j < a.length() && a.file.marks[j].xyz.is_some() { return a.file.marks[j].xyz }
-    for m in a.file.marks { if m.xyz.is_some() { return m.xyz } }
+priv fn origin_index(a: Analysis) -> Option<u64> {
+    if a.location.pin is .Some(j) && j < a.length() && a.file.marks[j].xyz.is_some() { return .Some(j) }
+    for j in 0..a.length() { if a.file.marks[j].xyz.is_some() { return .Some(j) } }
     .None
+}
+
+pub fn reference_xyz(a: Analysis) -> Option<navigation.Point> {
+    if origin_index(a) is .Some(j) { a.file.marks[j].xyz } else { .None }
+}
+
+pub fn path_origin(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, rate: f64, w: f32) {
+    let .Some(j) = origin_index(a) else { return }
+    let name = if a.location.pin == .Some(j) { k.t("Pin","固定原点") } else { k.t("First fix","首次定位") }
+    let t = fmt(a.file.marks[j].sample.to_f64()/rate,3)
+    let at = a.preview(side)
+    let stamp = fmt(a.file.marks[at].sample.to_f64()/rate,3)
+    v.row("origin",ui.Box { w: fixed(w), h: fixed(20.0), align: .Center }) { mut v =>
+        cell(mut v,"time","$name  $t s",.Fill,k.faint,11.5)
+        if w >= 202.0 && a.file.marks[at].xyz.is_some() { label(mut v,"$stamp s",if at == a.location.epoch { k.focus } else { k.amber },11.5,ui.FACE_SEMIBOLD) }
+    }
 }
 
 @derive(Copy, Eq)
@@ -133,7 +153,7 @@ pub fn project_path(a: Analysis, w: f32, h: f32, all: bool, side: u64 = 0) -> Op
         }
     }
     if !xmin.is_finite() { return .None }
-    let inset = 58.0f32
+    let inset = if w < 380.0 { 43.0f32 } else { 54.0f32 }
     let dx = (w-inset-3.0).to_f64()
     let dy = (h-29.0).to_f64()
     let scale = ((xmax-xmin)/dx).max((ymax-ymin)/dy).max(0.0001)*1.18
@@ -159,28 +179,66 @@ pub fn project_path(a: Analysis, w: f32, h: f32, all: bool, side: u64 = 0) -> Op
     .Some(move plot)
 }
 
+// The path projection uses one scale for both axes. Use one grid step as
+// well, with actual east/north multiples instead of arbitrary end labels.
+priv fn path_grid(mut v: ui.View<Msg>, k: Ink, ax: Axes) {
+    let span = ax.end-ax.start
+    let pixels = ax.w-ax.inset-3.0
+    let target = span/pixels.to_f64()*(if ax.digits > 1 { 48.0f64 } else { 36.0f64 })
+    let step = 0.00001f64; let d = 5u64
+    while step*10.0 <= target && step < 1e15 { step *= 10.0; if d > 0 { d -= 1 } }
+    if step < target { step *= if step*2.0 >= target { 2.0 } else if step*5.0 >= target { 5.0 } else { 10.0 } }
+    bar(mut v,ax.inset,4.0,pixels,ax.h-27.0,k.plot,4.0)
+    let east = (ax.start/step).ceil(); let north = (ax.lo/step).ceil()
+    for i in 0..=(pixels/30.0+2.0).to_u64() {
+        let value = (east+i.to_f64())*step
+        if value > ax.end { break }
+        let x = ax.x(value)
+        bar(mut v,x,4.0,1.0,ax.h-27.0,if value == 0.0 { k.faint.with_alpha(0.45) } else { k.line })
+        text_at(mut v,fmt(value,d),(x-28.0).min(ax.w-56.0),ax.h-18.0,56.0,k.faint,10.5,.Center)
+    }
+    for i in 0..=(ax.h/30.0+2.0).to_u64() {
+        let value = (north+i.to_f64())*step
+        if value > ax.hi { break }
+        let y = ax.y(value)
+        bar(mut v,ax.inset,y,pixels,1.0,if value == 0.0 { k.faint.with_alpha(0.45) } else { k.line })
+        text_at(mut v,fmt(value,d),0.0,(y-7.0).max(0.0),ax.inset-6.0,k.faint,10.5,.Right)
+    }
+}
+
 pub fn path_chart(mut v: ui.View<Msg>, k: Ink, a: Analysis, w: f32, h: f32, all: bool, side: u64) {
-    let .Some(plot) = project_path(a,w,h,all,side) else { no_data(mut v,k,"no-path",k.t("No positions in view","可见区间内无定位解")); return }
+    let .Some(plot) = project_path(a,w,h,all,side) else { no_data(mut v,k,"no-path",k.t("No positions in view","可见区间内无定位解"),h); return }
     let preview = a.preview(side)
-    v.col("track",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
-        plot.ax.background(mut v,k)
+    v.stack("track",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+        path_grid(mut v,k,plot.ax)
         let mesh: Vec<ui.engine.TriInst> = []
         let prev = Vertex { x: 0.0, y: 0.0 }
         for pt in plot.points {
-            let color = if all { candidate_color(k,pt.method) } else { k.accent }
+            let future = !all && pt.epoch > a.location.epoch
+            let color = if all { candidate_color(k,pt.method) } else if future { k.faint } else { k.accent }
             let p = pt.at
             if pt.start { edge(mut mesh,p.x-0.8,p.y,p.x+0.8,p.y,color,1.55) }
-            else { edge(mut mesh,prev.x,prev.y,p.x,p.y,color.with_alpha(0.88),1.55) }
+            else { edge(mut mesh,prev.x,prev.y,p.x,p.y,color.with_alpha(if future { 0.65 } else { 0.95 }),if future || all { 1.5 } else { 2.0 }) }
             prev = p
         }
-        v.tris(mesh)
-        for pt in plot.points {
-            if pt.epoch != a.location.epoch && pt.epoch != preview { continue }
-            let color = if all { candidate_color(k,pt.method) } else { k.accent }
-            let x = pt.at.x; let y = pt.at.y
-            let rim = if pt.epoch == a.location.epoch { k.text } else { k.amber }
-            bar(mut v,x-6.0,y-6.0,12.0,12.0,rim,6.0)
-            bar(mut v,x-4.0,y-4.0,8.0,8.0,color,4.0)
+        v.col("path",ui.Box { w: fixed(w), h: fixed(h) }) { mut v => v.tris(mesh) }
+        v.col("fixes",ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+            let origin = origin_index(a)
+            for pt in plot.points {
+                let x = pt.at.x; let y = pt.at.y
+                if !all && origin == .Some(pt.epoch) {
+                    bar(mut v,x-4.0,y-4.0,8.0,8.0,k.accent,1.5)
+                    bar(mut v,x-2.5,y-2.5,5.0,5.0,k.field,0.5)
+                }
+            }
+            for pt in plot.points {
+                if pt.epoch != a.location.epoch && pt.epoch != preview { continue }
+                let ink = if all { candidate_color(k,pt.method) } else if pt.epoch == a.location.epoch { k.focus } else { k.sky }
+                let x = pt.at.x; let y = pt.at.y
+                bar(mut v,x-6.5,y-6.5,13.0,13.0,ink,6.5)
+                bar(mut v,x-5.0,y-5.0,10.0,10.0,k.field,5.0)
+                bar(mut v,x-3.0,y-3.0,6.0,6.0,ink,3.0)
+            }
         }
     }
     v.on_input { move e =>
@@ -222,11 +280,61 @@ test "trajectory hits select published positions across gaps and tracking snapsh
     assert a.preview(1) == 2 && a.preview(0) == 4 && a.location.epoch == 4
 }
 
-pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32) {
+// Signed residuals share a zero and a scale in metres. The absence of a
+// measurement draws no bar. Use in the fix comes only from the saved row.
+priv fn residuals(mut v: ui.View<Msg>, k: Ink, a: Analysis, family: radio.Family, side: u64, w: f32, h: f32) {
+    let e = a.current; let p = a.location.panes.at(side)
+    let max = 0.0f64; let any = false
+    for r in e.rows {
+        if r.residual is .Some(x) && x.is_finite() { max = max.max(x.abs()); any = true }
+    }
+    let scale = if any { "±${fmt(max,3)} m" } else { "m" }
+    plot_title(mut v,k,.Observations,k.t("Range residuals","伪距残差"),scale)
+    if !any {
+        let reason = if e.pvt_due == .Some(false) { k.t("Tracking snapshot between fixes","跟踪快照，本历元未解算") }
+            else { k.t("No residuals this epoch","本历元没有伪距残差") }
+        no_data(mut v,k,"missing",reason,82.0); return
+    }
+    let height = ((h-52.0)/8.0).floor().clamp(20.0,30.0)
+    let span = w-116.0; let half = span*0.5
+    for r in e.rows {
+        let on = p.prn == r.prn
+        let style = v.style(ui.Style { bg: .Some(if on { k.active } else { ui.Color.clear() }), hover_bg: .Some(k.hover), radius: 4.0 })
+        let sv = family.sv(r.prn); let value = opt(r.residual,3)
+        let ink = if on { k.focus } else if r.used { k.text } else { k.faint }
+        v.row_ix(r.prn,ui.Box { style, h: fixed(height), align: .Center, gap: 6.0, pad: ui.Insets.xy(5.0,0.0) }) { mut v =>
+            cell(mut v,"sv",sv,fixed(32.0),ink,12.0,ui.FACE_MEDIUM)
+            v.col("bar",ui.Box { w: fixed(span), h: fixed(15.0) }) { mut v =>
+                if r.residual is .Some(x) && x.is_finite() {
+                    let y = (x/max.max(1e-12)).to_f32()*(half-1.0)
+                    let color = if !r.used { k.amber } else if on { k.focus } else { k.accent }
+                    bar(mut v,0.0,6.0,span,3.0,k.line.with_alpha(0.6),1.0)
+                    bar(mut v,half,0.0,1.0,15.0,k.faint)
+                    bar(mut v,half+y.min(0.0),4.0,y.abs(),7.0,color,1.5)
+                    bar(mut v,half+y-1.6,5.9,3.2,3.2,color,1.6)
+                }
+            }
+            cell(mut v,"value",value,.Fill,ink,12.0,ui.FACE_MEDIUM,.Right)
+        }
+        v.on_click(.Satellite(side,if on { 0 } else { r.prn })); v.describe_radio(on)
+        let usage = if r.used { k.t("Used in fix","参与解算") } else { k.t("Not used in fix","未参与解算") }
+        let info = "$sv    $value m   ·   $usage"
+        v.describe_click_label(info); hint(mut v,info); context_trigger(mut v,side,.Satellite(r.prn))
+    }
+    let q = quality_values(e)
+    cell(mut v,"summary","${k.t("In fix","参与定位")}  ${q[2]}    ·    RMS  ${q[4]}    ·    PDOP  ${q[3]}",.Fill,k.faint,11.5,ui.FACE_MEDIUM)
+}
+
+priv fn solution_history(mut v: ui.View<Msg>, k: Ink, a: Analysis, rate: f64, side: u64, w: f32, h: f32) {
+    let p = a.location.panes.at(side); let metric = p.chart()
+    metric_bar(mut v,k,p,side,[.Position,.Velocity,.Clock,.Rms,.Pdop],metric)
+    solution_chart(mut v,k,a,rate,side,metric,w,(h-108.0).clamp(109.0,336.0))
+    anchors(mut v,k,a,side,rate)
+}
+
+pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, available: f32) {
     let a = s.analysis
     let e = a.current
-    let p = a.location.panes.at(side)
-    let metric = p.chart()
     if reference_xyz(a).is_none() {
         metrics(mut v,k,a,w)
         line(mut v,k,"qualification")
@@ -258,26 +366,49 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
         }
         return
     }
-    v.row("origin",ui.Box { gap: 8.0, h: fixed(26.0), align: .Center }) { mut v =>
+    let wide = w >= 646.0
+    let split = w >= 708.0
+    let h = (available*0.42).clamp(194.0,354.0)
+    let space = if wide { (w*0.31).clamp(202.0,334.0) } else { w*0.49 }
+    let sky = if wide { (w*0.266).min(h) } else { 0.0f32 }
+    let track = w-space-sky-if wide { 37.0f32 } else { 25.0f32 }
+    v.row("origin",ui.Box { gap: 6.0, h: fixed(28.0), align: .Center }) { mut v =>
+        glyph(mut v,.Path,k.muted)
         label(mut v,k.t("Horizontal path","水平轨迹"),k.text,14.0,ui.FACE_SEMIBOLD)
         label(mut v,"E / N  ·  m",k.faint,12.0)
         let pinned = a.location.pin.is_some()
         let fixed_origin = a.location.pin is .Some(j) && j < a.length() && a.file.marks[j].xyz.is_some()
-        label(mut v,if fixed_origin { k.t("Pinned epoch","固定历元") } else { k.t("First fix origin","以首次定位为原点") },k.muted,11.5)
-        v.space()
+        let name = if fixed_origin { k.t("Pinned epoch","固定历元") } else { k.t("First fix origin","以首次定位为原点") }
+        let stamp = if origin_index(a) is .Some(j) { fmt(a.file.marks[j].sample.to_f64()/s.rate(),3) } else { "—" }
+        cell(mut v,"name","$name   $stamp s",.Fill,k.faint,11.5)
         if pinned || e.candidates.choice().is_some() {
-            button(mut v,k,"pin",if pinned { k.t("Clear pin","清除固定") } else { k.t("Pin origin","固定原点") },.Pin,.Normal,.Hug,25.0)
+            action_button(mut v,k,"pin",.Pin,if pinned { k.t("Clear pin","清除固定") } else { k.t("Pin origin","固定原点") },.Pin,if pinned { .Selected } else { .Normal },.Hug,26.0,11.5)
         }
     }
-    if w >= 630.0 {
-        v.row("spatial",ui.Box { gap: 12.0 }) { mut v =>
-            path_chart(mut v,k,a,w*0.66-12.0,248.0,false,side)
-            if e.candidates.choice().is_some() || e.held_fix.is_some() { sky_view(mut v,k,a,side,run.config.family,w*0.34,248.0) }
+    v.row("spatial",ui.Box { gap: 12.0, h: fixed(h), align: .Center }) { mut v =>
+        path_chart(mut v,k,a,track,h,false,side)
+        if wide { sky_view(mut v,k,a,side,run.config.family,sky,h) }
+        line(mut v,k,"divider",true)
+        v.col("current",ui.Box { w: fixed(space), h: fixed(h) }) { mut v =>
+            solution_summary(mut v,k,e,run.config.family,side,space,h)
+            if h >= 267.0 && e.candidates.choice() is .Some(fix) && fix.fields().bias {
+                pair(mut v,k,k.t("Clock bias","钟差"),"${fmt(fix.bias*1e6,4)} µs")
+            }
         }
-    } else { path_chart(mut v,k,a,w,215.0,false,side) }
-    metric_bar(mut v,k,p,side,[.Position,.Velocity,.Clock,.Rms,.Pdop],metric)
-    solution_chart(mut v,k,a,s.rate(),side,metric,w)
-    anchors(mut v,k,a,side,s.rate())
+    }
+    line(mut v,k,"plots-rule")
+    if split {
+        let rw = (w*0.376).clamp(258.0,500.0); let lw = w-rw-25.0
+        let height = (available-h-80.0).max(208.0)
+        v.row("diagnostics",ui.Box { gap: 12.0 }) { mut v =>
+            v.col("history",ui.Box { w: fixed(lw), gap: 6.0 }) { mut v => solution_history(mut v,k,a,s.rate(),side,lw,height) }
+            line(mut v,k,"divider",true)
+            v.col("residuals",ui.Box { w: fixed(rw) }) { mut v => residuals(mut v,k,a,run.config.family,side,rw,height) }
+        }
+    } else {
+        solution_history(mut v,k,a,s.rate(),side,w,249.0)
+        v.col("residuals",ui.Box { w: fixed(w) }) { mut v => residuals(mut v,k,a,run.config.family,side,w,252.0) }
+    }
     line(mut v,k,"position-rule")
     v.col("solution-fields",ui.Box { gap: 4.0 }) { mut v => fix_detail(mut v,k,e,run.config.family) }
     if e.candidates.choice() is .Some(current) {
@@ -286,6 +417,6 @@ pub fn position_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
             let relative = origin.geodetic().enu(current.ecef.sub(origin))
             pair(mut v,k,"ENU · m","${fmt(relative.x,3)}    ${fmt(relative.y,3)}    ${fmt(relative.z,3)}")
         }
-        if w < 630.0 { sky_view(mut v,k,a,side,run.config.family,w,260.0) }
+        if !wide { sky_view(mut v,k,a,side,run.config.family,w,260.0) }
     }
 }

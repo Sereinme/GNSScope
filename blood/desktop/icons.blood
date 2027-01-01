@@ -1,0 +1,244 @@
+namespace gnsscope
+
+// The same 16 pt drawings are used by the native windows and the offscreen
+// renderer. Keep the visible marks independent of the host's symbol fonts.
+@derive(Copy, Eq)
+pub enum Icon {
+    Overview, Signal, Acquisition, Tracking, Navigation, Observations, Position, Compare,
+    Sidebar, Inspector, Split, Focus, Commands, Settings, Back, Forward, New, Folder, Import,
+    Save, Export, Pin, Presets, Clock, Sky, Path, List, First, Previous, Play, Pause, Next, Last,
+    Plus, Minus, Close, Down, Note, File, Check, Sliders, Reset, Info, External,
+    Star, More, MoveFirst, MoveUp, MoveDown, Trash, Calendar, Warning,
+}
+
+priv fn stroke(mut c: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, points: [f32]) {
+    let i = 2u64
+    while i < points.len() {
+        c.line(ui.canvas.Pt.new(points[i-2],points[i-1]),ui.canvas.Pt.new(points[i],points[i+1]),pen)
+        i += 2
+    }
+}
+
+priv fn frame(mut c: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, x: f32, y: f32, w: f32, h: f32) {
+    let a = x+w; let b = y+h
+    let r = (w.min(h)*0.28).min(2.2)
+    stroke(mut c,pen,[x+r,y,a-r,y]); stroke(mut c,pen,[a,y+r,a,b-r])
+    stroke(mut c,pen,[a-r,b,x+r,b]); stroke(mut c,pen,[x,b-r,x,y+r])
+    c.quad_bezier(ui.canvas.Pt.new(x,y+r),ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(x+r,y),pen)
+    c.quad_bezier(ui.canvas.Pt.new(a-r,y),ui.canvas.Pt.new(a,y),ui.canvas.Pt.new(a,y+r),pen)
+    c.quad_bezier(ui.canvas.Pt.new(a,b-r),ui.canvas.Pt.new(a,b),ui.canvas.Pt.new(a-r,b),pen)
+    c.quad_bezier(ui.canvas.Pt.new(x+r,b),ui.canvas.Pt.new(x,b),ui.canvas.Pt.new(x,b-r),pen)
+}
+
+priv fn disc(mut c: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, x: f32, y: f32, r: f32) {
+    c.arc(ui.canvas.Pt.new(x,y),r,0.0,6.2831853,pen)
+}
+
+pub fn glyph(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
+    v.canvas_static("glyph",ui.Size.new(16.0,16.0)) { mut c =>
+        let pen = ui.canvas.StrokeStyle { ink, width: 1.6 }
+        match icon {
+            .Overview => {
+                frame(mut c,pen,2.0,2.0,4.6,7.0); frame(mut c,pen,9.4,7.0,4.6,7.0)
+                frame(mut c,pen,2.0,11.6,4.6,2.4); frame(mut c,pen,9.4,2.0,4.6,2.4)
+            },
+            .Signal => for i in 0..5u64 {
+                let x = 2.0+i.to_f32()*3.0; let y = [6.5f32,3.8,1.7,4.2,6.0][i]
+                stroke(mut c,pen,[x,y,x,16.0-y])
+            },
+            .Acquisition | .Sky => {
+                disc(mut c,pen,8.0,8.0,5.6); disc(mut c,pen,8.0,8.0,2.1)
+                if icon == .Sky { stroke(mut c,pen,[8.0,8.0,13.0,2.0]) }
+                else {
+                    stroke(mut c,pen,[8.0,1.0,8.0,4.1]); stroke(mut c,pen,[8.0,11.9,8.0,15.0])
+                    stroke(mut c,pen,[1.0,8.0,4.1,8.0]); stroke(mut c,pen,[11.9,8.0,15.0,8.0])
+                }
+            },
+            .Tracking => stroke(mut c,pen,[1.2,8.5,4.1,8.5,6.2,2.2,9.5,13.8,11.6,7.3,12.6,8.5,14.8,8.5]),
+            .Navigation => stroke(mut c,pen,[8.0,1.7,14.0,14.0,8.0,10.7,2.0,14.0,8.0,1.7]),
+            .Observations => {
+                frame(mut c,pen,1.8,2.5,12.4,11.0); stroke(mut c,pen,[2.0,6.1,14.0,6.1])
+                stroke(mut c,pen,[2.0,9.8,14.0,9.8]); stroke(mut c,pen,[6.3,6.1,6.3,13.5])
+            },
+            .Position => {
+                c.arc(ui.canvas.Pt.new(8.0,6.6),5.0,2.49,6.94,pen)
+                stroke(mut c,pen,[4.0,9.6,8.0,14.5,12.0,9.6]); disc(mut c,pen,8.0,6.6,1.8)
+            },
+            .Path => {
+                disc(mut c,pen,3.7,3.5,1.7); disc(mut c,pen,12.3,12.5,1.7)
+                stroke(mut c,pen,[5.4,3.5,11.5,3.5]); stroke(mut c,pen,[4.5,8.0,11.5,8.0]); stroke(mut c,pen,[4.5,12.5,10.6,12.5])
+                c.arc(ui.canvas.Pt.new(11.5,5.75),2.25,-1.571,1.571,pen)
+                c.arc(ui.canvas.Pt.new(4.5,10.25),2.25,1.571,4.713,pen)
+            },
+            .Compare => {
+                stroke(mut c,pen,[2.0,5.5,13.5,5.5,10.1,2.1]); stroke(mut c,pen,[14.0,10.5,2.5,10.5,5.9,13.9])
+            },
+            .Sidebar | .Inspector | .Split => {
+                frame(mut c,pen,1.8,2.4,12.4,11.2)
+                let x = if icon == .Sidebar { 6.0f32 } else if icon == .Inspector { 10.0f32 } else { 8.0f32 }
+                stroke(mut c,pen,[x,2.8,x,13.2])
+                if icon != .Split {
+                    let dx = if icon == .Sidebar { -2.0f32 } else { 2.0f32 }
+                    stroke(mut c,ui.canvas.StrokeStyle { width: 2.8, ..pen },[x+dx,4.5,x+dx,11.5])
+                }
+            },
+            .Focus => {
+                stroke(mut c,pen,[2.0,5.7,2.0,2.0,5.7,2.0]); stroke(mut c,pen,[10.3,2.0,14.0,2.0,14.0,5.7])
+                stroke(mut c,pen,[14.0,10.3,14.0,14.0,10.3,14.0]); stroke(mut c,pen,[5.7,14.0,2.0,14.0,2.0,10.3])
+            },
+            .Commands => {
+                frame(mut c,pen,1.6,2.3,12.8,11.4)
+                stroke(mut c,pen,[4.3,5.8,6.7,8.0,4.3,10.2]); stroke(mut c,pen,[8.4,10.2,11.5,10.2])
+            },
+            .Clock => { disc(mut c,pen,8.0,8.0,6.0); stroke(mut c,pen,[8.0,4.5,8.0,8.0,10.6,9.7]) },
+            .Settings => {
+                disc(mut c,pen,8.0,8.0,2.0); disc(mut c,pen,8.0,8.0,5.1)
+                for i in 0..8u64 {
+                    let (s,q) = (i.to_f64()*radio.TAU/8.0).sin_cos()
+                    let x = q.to_f32(); let y = s.to_f32()
+                    stroke(mut c,ui.canvas.StrokeStyle { width: 2.35, ..pen },[8.0+5.2*x,8.0+5.2*y,8.0+5.75*x,8.0+5.75*y])
+                }
+            },
+            .Back | .Forward | .Previous | .Next | .First | .Last => {
+                let sign = if icon is .Back | .Previous | .First { -1.0f32 } else { 1.0f32 }
+                let arrow = icon is .Back | .Forward
+                let x = 8.0+sign*(if arrow { 5.5f32 } else { 2.0f32 })
+                stroke(mut c,pen,[x-sign*4.3,3.7,x,8.0,x-sign*4.3,12.3])
+                if arrow { stroke(mut c,pen,[8.0-sign*5.3,8.0,x,8.0]) }
+                if icon is .First | .Last { stroke(mut c,pen,[x+sign*3.2,3.0,x+sign*3.2,13.0]) }
+            },
+            .New | .Note => {
+                stroke(mut c,pen,[7.0,2.8,2.3,2.8,2.3,13.7,13.2,13.7,13.2,9.0])
+                stroke(mut c,pen,[5.8,10.2,6.3,7.5,12.1,1.7,14.3,3.9,8.5,9.7,5.8,10.2])
+            },
+            .Folder => {
+                stroke(mut c,pen,[2.0,12.9,1.7,3.0,6.0,3.0,7.7,4.8,13.2,4.8,13.2,7.0])
+                stroke(mut c,pen,[2.0,12.9,3.6,7.0,14.6,7.0,13.0,12.9,2.0,12.9])
+            },
+            .Import | .Export | .Save => {
+                let up = icon == .Export
+                let y = if up { 1.8f32 } else { 10.0f32 }; let t = if up { 5.3f32 } else { 6.5f32 }
+                stroke(mut c,pen,[8.0,1.8,8.0,10.0]); stroke(mut c,pen,[4.5,t,8.0,y,11.5,t])
+                stroke(mut c,pen,[2.0,9.7,2.0,13.6,14.0,13.6,14.0,9.7])
+            },
+            .Pin => {
+                stroke(mut c,pen,[4.1,2.0,11.9,2.0,10.6,6.9,13.0,9.6,3.0,9.6,5.4,6.9,4.1,2.0]); stroke(mut c,pen,[8.0,9.6,8.0,14.1])
+            },
+            .Presets | .Sliders => for i in 0..3u64 {
+                let y = 3.2+i.to_f32()*4.8; let x = if i == 1 { 10.6f32 } else { 5.4f32 }
+                stroke(mut c,pen,[1.8,y,x-1.6,y]); stroke(mut c,pen,[x+1.6,y,14.2,y]); disc(mut c,pen,x,y,1.45)
+            },
+            .List => for i in 0..3u64 {
+                let y = 3.4+i.to_f32()*4.6; stroke(mut c,pen,[2.0,y,2.6,y]); stroke(mut c,pen,[5.9,y,14.0,y])
+            },
+            .Play => c.tri_solid(ui.canvas.Pt.new(4.0,1.9),ui.canvas.Pt.new(14.0,8.0),ui.canvas.Pt.new(4.0,14.1),ink,0),
+            .Pause => for x in [5.5f32,10.5] { stroke(mut c,ui.canvas.StrokeStyle { width: 3.0, ..pen },[x,3.6,x,12.4]) },
+            .Plus | .Minus => {
+                stroke(mut c,pen,[3.0,8.0,13.0,8.0]); if icon == .Plus { stroke(mut c,pen,[8.0,3.0,8.0,13.0]) }
+            },
+            .Close => { stroke(mut c,pen,[3.7,3.7,12.3,12.3]); stroke(mut c,pen,[3.7,12.3,12.3,3.7]) },
+            .Down => stroke(mut c,pen,[4.2,6.1,8.0,9.9,11.8,6.1]),
+            .File => {
+                stroke(mut c,pen,[9.0,2.0,3.0,2.0,3.0,14.0,13.0,14.0,13.0,6.0,9.0,2.0,9.0,6.0,13.0,6.0])
+                stroke(mut c,pen,[5.6,10.0,10.4,10.0])
+            },
+            .Check => stroke(mut c,pen,[2.2,8.4,6.3,12.1,13.6,3.9]),
+            .Star => stroke(mut c,pen,[8.0,1.5,10.0,5.7,14.7,6.2,11.2,9.5,12.1,14.2,8.0,11.9,3.9,14.2,4.8,9.5,1.3,6.2,6.0,5.7,8.0,1.5]),
+            .More => for x in [3.0f32,8.0,13.0] { stroke(mut c,ui.canvas.StrokeStyle { width: 2.5, ..pen },[x-0.2,8.0,x+0.2,8.0]) },
+            .MoveFirst | .MoveUp | .MoveDown => {
+                let end = if icon == .MoveFirst { 5.2f32 } else if icon == .MoveUp { 2.5f32 } else { 13.5f32 }
+                let tail = if icon == .MoveDown { 2.5f32 } else { 13.5f32 }
+                let y = end+if tail > end { 4.0f32 } else { -4.0f32 }
+                stroke(mut c,pen,[4.0,y,8.0,end,12.0,y]); stroke(mut c,pen,[8.0,end,8.0,tail])
+                if icon == .MoveFirst { stroke(mut c,pen,[3.0,2.0,13.0,2.0]) }
+            },
+            .Trash => {
+                stroke(mut c,pen,[2.0,4.0,14.0,4.0]); stroke(mut c,pen,[6.0,3.8,6.0,1.7,10.0,1.7,10.0,3.8])
+                stroke(mut c,pen,[3.7,4.0,4.3,14.0,11.7,14.0,12.3,4.0])
+                for x in [6.7f32,9.3] { stroke(mut c,pen,[x,6.6,x,11.6]) }
+            },
+            .Calendar => {
+                frame(mut c,pen,2.0,3.3,12.0,10.7); stroke(mut c,pen,[2.0,6.6,14.0,6.6])
+                for x in [5.0f32,11.0] { stroke(mut c,pen,[x,1.6,x,4.6]) }
+            },
+            .Warning => {
+                stroke(mut c,pen,[8.0,1.6,14.7,13.6,1.3,13.6,8.0,1.6])
+                stroke(mut c,pen,[8.0,6.1,8.0,8.6]); stroke(mut c,pen,[8.0,11.0,8.0,11.3])
+            },
+            .Info => {
+                disc(mut c,pen,8.0,8.0,6.2)
+                stroke(mut c,pen,[7.0,7.4,8.0,7.4,8.0,11.2]); stroke(mut c,pen,[8.0,4.6,8.0,5.0])
+            },
+            .External => {
+                stroke(mut c,pen,[6.7,3.5,2.5,3.5,2.5,13.5,12.5,13.5,12.5,9.3])
+                stroke(mut c,pen,[9.0,2.3,13.7,2.3,13.7,7.0]); stroke(mut c,pen,[13.3,2.7,7.0,9.0])
+            },
+            .Reset => {
+                c.arc(ui.canvas.Pt.new(8.2,8.2),5.5,-2.67,2.81,pen)
+                stroke(mut c,pen,[2.3,2.1,2.3,6.0,6.3,6.0])
+            },
+        }
+    }
+}
+
+pub fn toggle(mut v: ui.View<Msg>, k: Ink, id: str, title: str, on: bool, move msg: Msg) {
+    v.col(id,ui.Box { w: fixed(40.0), h: fixed(28.0) }) { mut v =>
+        bar(mut v,2.0,4.0,36.0,20.0,if on { k.accent } else { k.faint },10.0)
+        bar(mut v,if on { 20.0 } else { 4.0 },6.0,16.0,16.0,if on { k.inverse } else { k.base },8.0)
+    }
+    v.on_click(move msg); v.describe_switch(on); v.describe_label(title)
+}
+
+pub fn tool(mut v: ui.View<Msg>, k: Ink, id: str, icon: Icon, title: str, move msg: Msg, tone: Tone = .Normal,
+    size: f32 = 28.0, shortcut: str = "", modified: bool = true) {
+    let style = v.style(ui.Style { radius: if icon is .Play | .Pause { size*0.5 } else { 6.0 }, ..tone.style(k) })
+    v.row(id,ui.Box { style, w: fixed(size), h: fixed(size), align: .Center, justify: .Center }) { mut v =>
+        glyph(mut v,icon,if tone == .Normal { k.muted } else { tone.ink(k) })
+    }
+    v.on_click(move msg); v.describe_click_label(title)
+    if modified { hint(mut v,title,shortcut) } else { hint(mut v,"$title    $shortcut") }
+}
+
+// Retain the footprint at a boundary. The inactive drawing has no pointer
+// handler or Tab stop, so a no-op cannot change the active pane or history.
+pub fn step_tool(mut v: ui.View<Msg>, k: Ink, id: str, icon: Icon, title: str, move msg: Msg, enabled: bool,
+    size: f32 = 28.0, shortcut: str = "", modified: bool = true) {
+    if enabled { tool(mut v,k,id,icon,title,move msg,.Normal,size,shortcut,modified); return }
+    let style = v.style(ui.Style { opacity: 0.46, ..Tone.Normal.style(k) })
+    v.row(id,ui.Box { style, w: fixed(size), h: fixed(size), align: .Center, justify: .Center }) { mut v => glyph(mut v,icon,k.faint) }
+    v.describe_label(title)
+}
+
+pub fn action_button(mut v: ui.View<Msg>, k: Ink, id: str, icon: Icon, text: str, move msg: Msg,
+    tone: Tone = .Normal, w: ui.Sizing = .Hug, height: f32 = 28.0, size: f32 = 12.5, left: bool = false) {
+    let style = v.style(tone.style(k))
+    v.row(id,ui.Box { style, w, h: fixed(height), gap: 6.0, pad: ui.Insets.xy(8.0,0.0), align: .Center,
+        justify: if left { .Start } else { .Center } }) { mut v =>
+        glyph(mut v,icon,tone.ink(k))
+        label(mut v,text,tone.ink(k),size,ui.FACE_MEDIUM)
+    }
+    v.on_click(move msg); v.describe_click_label(text)
+}
+
+// GNSScope's orbit, return and north star on the same blue tile as the app icon.
+pub fn logo(mut v: ui.View<Msg>, k: Ink, size: f32) {
+    let tile = v.style(ui.Style { radius: size*0.24, squircle: true, bg: .Some(rgb(0x0e2547)),
+        gradient: .Some(ui.Gradient { from: rgb(0x15526a), to: rgb(0x07143f), vertical: true, rim_alpha: if k.dark { 0.24 } else { 0.08 } }) })
+    v.col("brand",ui.Box { w: fixed(size), h: fixed(size), style: tile }) { mut v =>
+        v.canvas_static("mark",ui.Size.new(size,size)) { mut c =>
+            let u = size/100.0; let center = ui.canvas.Pt.new(49.0*u,51.0*u)
+            let orbit = ui.canvas.StrokeStyle { ink: rgb(0x40ead5), width: 12.4*u }
+            let turn = ui.canvas.StrokeStyle { ink: rgb(0x39aeff), ..orbit }
+            c.arc(center,29.4*u,1.41,4.90,orbit); c.arc(center,29.4*u,0.0,1.91,turn)
+            stroke(mut c,turn,[52.0*u,51.0*u,78.4*u,51.0*u])
+            let star = rgb(0xd1fff6); let q = ui.canvas.Pt.new(74.0*u,26.0*u)
+            for i in 0..4u64 {
+                let (s,a) = (i.to_f64()*navigation.PI*0.5+0.17).sin_cos()
+                let x = u*a.to_f32(); let y = u*s.to_f32()
+                let tip = q.translate(14.0*x,14.0*y)
+                let l = q.translate(4.5*(x-y),4.5*(y+x)); let r = q.translate(4.5*(x+y),4.5*(y-x))
+                c.tri_solid(q,r,tip,star,0); c.tri_solid(q,tip,l,star,0)
+            }
+        }
+    }
+}

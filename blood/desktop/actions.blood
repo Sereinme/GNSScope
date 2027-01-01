@@ -16,7 +16,7 @@ pub enum Msg {
     SortSatellites(u64,SatColumn), ScrollSatellites(u64,f32,u64), Levels(u64,LevelMode),
     Play, Speed, Follow, Reference, Pin, Zoom(bool), Fit, Timeline(RailMetric), Scrub(Hover,bool), Markers, Events, EventFilter(Option<receiver.Kind>),
     NextEvent(bool), EventPage(Option<u64>), EventSatellite, Evidence(Incident), Review(EventRow), ReviewAt(u64,EventRow), Locate(u64,u64), Experiment(Edit), Calculate, Publish(str), StopExport,
-    Figure(FigureEdit), WriteFigure,
+    Figure(FigureEdit), WriteFigure, Dialog(Panel,ui.Id),
     BrowseRune, OpenRune(str), ImportRune(i64), DumpRune(i64,bool),
     Metric(u64,Chart), Isolate(u64), Trace(u64,u64,Visibility), Grid(u64,GridAction), Profile(u64,ProfileAction), Arm(Option<Armed>),
     Plot(u64,PlotAction), BrushStart(Hover,analysis.Bounds),
@@ -74,7 +74,7 @@ pub fn Desk.record_panel(mut s: Desk, id: i64) {
 pub fn Desk.navigate(mut s: Desk, side: u64, page: Page) needs { std.sys.Fs } fails { receiver.Error } {
     if s.analysis.length() == 0 || side > 1 { return }
     s.editing = false; s.panel = .Closed
-    s.analysis.remember()
+    let previous = s.analysis.location
     if side == 1 { s.analysis.location.split = true }
     s.analysis.expanded = false
     let p = s.analysis.location.panes.at(side)
@@ -88,21 +88,22 @@ pub fn Desk.navigate(mut s: Desk, side: u64, page: Page) needs { std.sys.Fs } fa
     s.analysis.location.panes.set(side,p)
     s.analysis.hover = .None
     s.analysis.scan_cache()?
+    s.analysis.remember(previous)
 }
 
 pub fn Analysis.choose(mut a: Analysis, side: u64, prn: u64) {
     if side > 1 || (side == 1 && !a.location.split) || (prn > 0 && !a.knows_prn(prn)) { return }
-    a.remember()
+    let previous = a.location
     let p = a.location.panes.at(side)
     if p.prn != prn {
-        p.clear_grid()
+        p.select_prn(prn)
         a.hover = .None
         a.location.event_page = .None
     }
-    p.prn = prn
     if prn == 0 { p.single = false; p.event_prn = false }
     a.location.side = side
     a.location.panes.set(side,p)
+    a.remember(previous)
 }
 
 pub fn Analysis.play(mut a: Analysis, now: u64) needs { std.sys.Fs } fails { receiver.Error } {
@@ -126,6 +127,7 @@ pub fn Analysis.tick(mut a: Analysis, now: u64, rate: f64) needs { std.sys.Fs } 
 pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs { std.sys.Fs } fails { receiver.Error } {
     a.hover = .Some(h)
     if !commit || a.length() == 0 { return }
+    let previous = a.location
     if a.scrub is .Some(d) {
         defer a.scrub = .None
         if d.fit { a.location.zoom = 1; a.hover = .None; return }
@@ -136,7 +138,8 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
     }
     if h.kind == .Profile {
         if h.prompt is .Some(hit) && a.current_prompt(h.side,hit) {
-            a.jump(hit.epoch)?; a.location.side = h.side; a.hover = .None
+            a.pause_at(hit.epoch)?; a.location.side = h.side; a.hover = .None
+            a.remember(previous)
         }
         if h.delay is .Some(pick) { a.select_delay(h.side,pick) }
         return
@@ -145,8 +148,9 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
     if h.kind == .Path {
         let .Some(point) = h.point else { return }
         if point.epoch >= a.length() || a.file.marks[point.epoch].solution(point.method).is_none() { return }
-        a.jump(point.epoch)?
+        a.pause_at(point.epoch)?
         a.location.side = h.side; a.hover = .None
+        a.remember(previous)
         return
     }
     if h.kind == .Waterfall {
@@ -157,11 +161,12 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
         let n = a.spectra.rows[i].bins.len()
         if n == 0 || n != a.fft_size(b) { return }
         let bin = p.water_bin(n,h.x)
-        a.jump(index)?
+        a.pause_at(index)?
         // Seeking into the past may have clamped the peak hold origin.
         let current = a.location.panes.at(h.side)
         current.frequency_bin = bin
         a.location.side = h.side; a.location.panes.set(h.side,current); a.hover = .None
+        a.remember(previous)
         return
     }
     if h.kind == .Power {
@@ -172,10 +177,11 @@ pub fn Analysis.point(mut a: Analysis, h: Hover, commit: bool, rate: f64) needs 
         a.location.panes.set(h.side,p); return
     }
     let at = if h.timeline { a.index_at(h.x) } else { a.plot_index(h.side,h.x) }
-    a.jump(at)?; a.location.side = h.side; a.hover = .None
+    a.pause_at(at)?; a.location.side = h.side; a.hover = .None
     a.select_level(h)
     let pane = a.location.active()
     if !h.timeline && pane.sync_metric(h.kind) { pane.metric = h.kind; a.location.panes.set(h.side,pane) }
+    a.remember(previous)
 }
 
 pub fn Analysis.index_at(a: Analysis, x: f32) -> u64 {
@@ -229,8 +235,8 @@ pub fn bins(p: Pane, total: u64) -> (u64,u64) {
 
 pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs, ui.desktop.Host } fails { receiver.Error } {
     if msg is .Traverse(step) { s.key_steps.push(step); return }
+    if msg is .Dialog(panel,origin) { s.panel_origin = origin; msg = .Show(panel) }
     let side = s.analysis.location.side
-    let n = s.analysis.length()
     if !(msg is .Pulse | .Point(_,_) | .Leave | .Scrub(_,_) | .Resize(_,_) | .Grid(_,.Move(_)) | .Grid(_,.Cancel)) { s.error = ""; s.info = "" }
     if !(msg is .Pulse | .Point(_,_) | .Scrub(_,_)) { s.analysis.scrub = .None }
     if !(msg is .Pulse | .Point(_,_) | .Leave | .Step(_) | .Arm(_) | .Spectrum(_,_) | .Zoom(_) | .SpectrumZoom(_,_)) { s.analysis.armed = .None }
@@ -241,7 +247,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
     if s.input.launch.is_some() && msg is .Set(_,_) | .Week(_) | .Calendar(_) | .Reset | .Family(_) | .Clear | .Pick(_) { s.input.clear() }
     if s.input.launch.is_some() && msg is .Show(_) | .Settings | .Preferences(.Open(_)) | .Page(_,_) | .Draft | .Record(_) | .Example(_) { s.input.clear() }
     match move msg {
-        .Traverse(_) => (),
+        .Traverse(_) | .Dialog(_,_) => (),
         .New => s.replace_draft(Draft.new(desktop_defaults(.L1Ca))),
         .Preview => s.show_example(),
         .Example(source) => {
@@ -314,8 +320,18 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .CommandStep(delta) => s.palette_key(delta), .Execute | .Invoke(_) => (),
         .Reading(at,prn,metric) => { s.analysis.open_reading(at,prn,metric)?; s.editing = false },
         .LogMatch(row,kind) => { s.analysis.match_event(row,kind)?; s.editing = false },
-        .OpenLog => { s.analysis.remember(); s.analysis.location.log = true; s.analysis.hover = .None; s.editing = false },
-        .ShowPdop => { s.navigate(side,.Position)?; let p = s.analysis.location.active(); p.metric = .Pdop; s.analysis.location.panes.set(side,p) },
+        .OpenLog => {
+            let previous = s.analysis.location
+            s.analysis.location.log = true
+            s.analysis.hover = .None; s.editing = false
+            s.analysis.remember(previous)
+        },
+        .ShowPdop => {
+            let previous = s.analysis.location
+            s.navigate(side,.Position)?
+            let p = s.analysis.location.active(); p.metric = .Pdop; s.analysis.location.panes.set(side,p)
+            s.analysis.remember(previous)
+        },
         .Entry(t) => s.entry = move t, .Group(t) => { s.group = move t; if s.panel == .Record { s.organizer.inherit = false } }, .Note(t) => s.notes.text = move t,
         .Record(id) => s.record_panel(id),
         .Delete(id) => {
@@ -343,7 +359,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .SaveLayout => s.save_item(true)?,
         .LoadLayout(i) => s.load_layout(i)?,
         .Page(i,page) => s.navigate(i,page)?,
-        .Satellite(i,prn) => s.analysis.choose(i,prn),
+        .Satellite(i,prn) => s.analysis.select_satellite(i,prn)?,
         .SortSatellites(i,column) => {
             let p = s.analysis.location.panes.at(i)
             let table = p.table ?? SatelliteTable {}
@@ -381,7 +397,7 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         .Pin => s.analysis.toggle_pin()?,
         .Zoom(inward) => {
             let current = s.analysis.location.zoom
-            s.analysis.location.zoom = if inward { std.num.min(current*2,std.num.max(1u64,std.num.min(4096u64,n/2))) } else { std.num.max(1u64,current/2) }
+            s.analysis.location.zoom = if inward { std.num.min(current*2,s.analysis.zoom_limit()) } else { std.num.max(1u64,current/2) }
         },
         .Fit => s.analysis.location.zoom = 1,
         .Scrub(h,fit) => {
@@ -395,20 +411,21 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
             s.analysis.hover = .None; s.persist()?
         },
         .Events => {
-            s.analysis.remember()
-            s.analysis.location.log = !s.analysis.location.log
-            s.analysis.hover = .None
+            let previous = s.analysis.location
+            s.analysis.location.log = !previous.log; s.analysis.hover = .None
+            s.analysis.remember(previous)
         },
         .EventFilter(kind) => { s.analysis.location.event_kind = kind; s.analysis.location.incident = .None; s.analysis.location.event_page = .None },
         .Evidence(kind) => { s.analysis.location.event_kind = .None; s.analysis.location.incident = .Some(kind); s.analysis.location.event_page = .None },
-        .LossLog(i,prn,confirmed) => s.analysis.loss_log(i,prn,confirmed),
+        .LossLog(i,prn,confirmed) => { s.analysis.loss_log(i,prn,confirmed); s.analysis.scan_cache()? },
         .EventPage(page) => s.analysis.location.event_page = page,
         .EventSatellite => {
             let p = s.analysis.location.active()
             p.event_prn = !p.event_prn
-            if p.event_prn { p.prn = focused(s.analysis.current,p) }
+            if p.event_prn { p.select_prn(focused(s.analysis.current,p)) }
             s.analysis.location.panes.set(side,p)
             s.analysis.location.event_page = .None
+            s.analysis.scan_cache()?
         },
         .Review(row) => { s.analysis.review(row,true)?; s.panel = .Closed },
         .ReviewAt(i,row) => { s.analysis.review(row,true,.Some(i))?; s.panel = .Closed },
@@ -430,35 +447,32 @@ pub fn Desk.apply(mut s: Desk, move msg: Msg) needs { std.sys.Clock, std.sys.Fs,
         },
         .Isolate(i) => {
             let p = s.analysis.location.panes.at(i)
-            if !p.single { p.prn = focused(s.analysis.current,p) }
+            if !p.single { p.select_prn(focused(s.analysis.current,p)) }
             p.single = !p.single && p.prn != 0
             s.analysis.location.panes.set(i,p); s.analysis.location.side = i
         },
         .Trace(i,prn,change) => s.analysis.visibility(i,prn,change),
         .Levels(i,mode) => s.analysis.level_mode(i,mode),
-        .Grid(i,action) => if action == .Figure { s.analysis.location.side = i; s.open_figure()? }
+        .Grid(i,action) => if action is .Figure(origin) { s.analysis.location.side = i; s.open_figure()?; s.panel_origin = origin }
             else { s.analysis.grid_action(i,action) },
         .GridAt(i,j) => {
-            s.analysis.remember()
+            let previous = s.analysis.location
             let p = s.analysis.location.panes.at(i)
             p.scan = 0; p.clear_grid()
             s.analysis.location.side = i
             s.analysis.location.panes.set(i,p)
             s.analysis.seek(j)?
+            s.analysis.remember(previous)
         },
-        .Scan(i,older) => {
-            let p = s.analysis.location.panes.at(i)
-            p.scan = if older { p.scan+1 } else { std.num.max(p.scan,1u64)-1 }
-            s.analysis.location.side = i
-            s.analysis.location.panes.set(i,p)
-            s.analysis.scan_cache()?
-        },
+        .Scan(i,older) => s.analysis.step_scan(i,older)?,
         .Matrix(i,j) => if i < s.analysis.scans.len() && j < s.analysis.scans[i].peaks.len() {
+            let previous = s.analysis.location
             let prn = s.analysis.scans[i].peaks[j].key.prn
             s.analysis.choose(i,prn)
             let p = s.analysis.location.panes.at(i)
-            p.clear_grid(); p.matrix = .Some(j); p.grid_epoch = s.analysis.scans[i].epoch
+            p.clear_grid(); p.scan = s.analysis.scans[i].offset; p.matrix = .Some(j); p.grid_epoch = s.analysis.scans[i].epoch
             s.analysis.location.panes.set(i,p)
+            s.analysis.remember(previous)
         },
         .Spectrum(i,action) => s.analysis.power_action(i,action),
         .Point(h,commit) => {

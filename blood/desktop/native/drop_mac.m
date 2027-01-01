@@ -28,7 +28,7 @@ uint32_t gnsscope_system_theme(void) {
     if (x < 78 || x > self.frame.size.width - 8 || y < 4) return nil;
     if (_settings) return y < 32 ? self : nil;
     CGFloat logo = self.frame.size.width >= 720 ? 190 : 110;
-    return y < 10 || x < logo ? self : nil;
+    return y < 8 || (y < 44 && x < logo) ? self : nil;
 }
 - (void)mouseDown:(NSEvent *)event {
     if (event.clickCount == 2) [self.window performZoom:nil];

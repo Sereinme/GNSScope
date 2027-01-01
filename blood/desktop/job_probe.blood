@@ -157,11 +157,19 @@ priv fn probe_preview(store: library.Store, tasks: std.sync.Channel<ExportReques
     s.apply(.Show(.Commands))?; s.apply(.Command("preview"))?
     let show = s.resolve_palette(.Execute); s.apply(move show)?
     if s.editing || s.panel != .Closed || s.draft.read("rate") != "retain my draft" { fail .Archive("Preview replaced a draft") }
-    s.apply(.Satellite(0,16))?; s.apply(.Pin)?; s.apply(.Review(EventRow { epoch: 51, slot: 0 }))?
+    if s.analysis.location.active().prn != 16 || s.analysis.location.active().levels != .Some(.Rows) ||
+        quality_values(s.analysis.current) != ["8 / 8","8","7","2.09","0.091 m"] ||
+        !(s.analysis.visible_gap(0) is .Some(gap) && gap.row.epoch == 51 && gap.after == .Some(63)) {
+        fail .Archive("Preview must open on the confirmed G16 gap with independent range and fix counts")
+    }
+    s.apply(.Pin)?; s.apply(.Review(EventRow { epoch: 51, slot: 0 }))?
     if s.analysis.current.locks != 7 || !(s.analysis.loss is .Some(loss) && loss.key.prn == 16 && loss.prior is .Some(r) && r.epoch == 50) ||
         !(s.analysis.pinned is .Some(e) && e.sample == 16000000) { fail .Archive("Preview lost pinned or preceding lock evidence") }
     s.apply(.Back)?; s.apply(.Page(0,.Acquisition))?
-    if s.analysis.location.epoch != 39 || s.analysis.scans.is_empty() || s.analysis.scans[0].peaks.is_empty() { fail .Archive("No preview scan") }
+    if s.analysis.location.epoch != 39 || s.analysis.scans.is_empty() || s.analysis.scans[0].epoch != .Some(9) ||
+        !(s.analysis.scans[0].pick(s.analysis.location.active()) is .Some(i) && s.analysis.scans[0].peaks[i].sample == 3992000) {
+        fail .Archive("Preview failed to follow G16 at 4 seconds")
+    }
     s.apply(.Seek(119))?; s.apply(.Page(0,.Signal))?; s.apply(.Spectrum(0,.Waterfall))?
     s.apply(.Page(1,.Tracking))?; s.apply(.Satellite(1,16))?; s.apply(.Profile(1,.Plot(.Arms)))?
     if !s.update_example() || s.update_example() || s.analysis.channels.len() != 2 || s.analysis.spectra.revision != 64 ||

@@ -35,6 +35,7 @@ pub fn IndexRead.read(q: IndexRead, cancel: std.sync.Atomic<bool>) -> Analysis n
     }
     if cancel.load(.Acquire) { fail .Cancelled }
     a.location = restore_location(q.checkpoint,a.last())
+    if q.checkpoint.is_none() { a.start_overview() }
     // Rune CM has no C/N₀ series. Start on the recorded diagnostics once,
     // then respect the user's saved page and metric.
     if q.checkpoint.is_none() && a.cm == .Some(.Rune) {

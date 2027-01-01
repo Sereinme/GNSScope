@@ -20,9 +20,11 @@ pub struct Selection {
 
 pub struct Request { selection: Selection, csv: str = "", fixed: Option<navigation.Point> = .None }
 
+pub const REPORT_VERSION: str = "0.8.9-blood.2"
+
 @derive(Eq, std.Json)
 pub struct Recipe {
-    format: str = "GNSScope.Blood.experiment.v1", version: str = "0.8.9-blood.1",
+    format: str = "GNSScope.Blood.experiment.v1", version: str = REPORT_VERSION,
     selection: Selection, reference: Reference,
 }
 

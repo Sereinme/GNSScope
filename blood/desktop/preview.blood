@@ -54,6 +54,12 @@ pub fn Analysis.accept_example(mut a: Analysis, move reply: ReplayReply) {
         run.phase = .Complete
         a.file = move file
         a.levels.extend(a.file.marks); a.events.extend(a.file.marks)
+        a.start_overview()
+        // The first visit illustrates an actual interruption in this demo.
+        for j in a.events.highlights {
+            let event = a.events.entries[j]
+            if event.incident == .Confirmed { a.location.panes.left.prn = event.prn; break }
+        }
         a.location.epoch = 39
         a.current = a.file.demonstration[a.location.epoch].clone()
     } else {

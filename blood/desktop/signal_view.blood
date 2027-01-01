@@ -1,10 +1,9 @@
 namespace gnsscope
 
-priv fn iq_view(mut v: ui.View<Msg>, k: Ink, iq: receiver.IqStats, w: f32) {
+priv fn iq_histogram(mut v: ui.View<Msg>, k: Ink, iq: receiver.IqStats, w: f32) {
     let complex = !iq.hist_q.is_empty()
     let count = iq.hist_i.len()
-    line(mut v,k,"iq-rule")
-    heading(mut v,k,k.t("Input levels","输入电平"),"${iq.samples} ${k.t("samples","个采样点")}")
+    plot_title(mut v,k,.Signal,k.t("Input levels","输入电平"),"${iq.samples} ${k.t("samples","个采样点")}")
     if count > 0 && (!complex || iq.hist_q.len() == count) {
         let top = 1u64
         for value in iq.hist_i { top = std.num.max(top,value) }
@@ -30,12 +29,19 @@ priv fn iq_view(mut v: ui.View<Msg>, k: Ink, iq: receiver.IqStats, w: f32) {
         }
         v.describe_label(k.t("Component histograms in per mille of samples","各分量幅度直方图，单位为千分比"))
     }
-    v.row("iq-means",ui.Box { gap: 14.0, align: .Center }) { mut v =>
-        label(mut v,"I   μ ${fmt(iq.mean_i,4)}   RMS ${fmt(iq.rms_i,4)}",k.accent,12.0,ui.FACE_MEDIUM)
-        if complex { label(mut v,"Q   μ ${fmt(iq.mean_q,4)}   RMS ${fmt(iq.rms_q,4)}",k.sky,12.0,ui.FACE_MEDIUM) }
+    v.row("iq-means",ui.Box { gap: 9.0, h: fixed(24.0), align: .Center }) { mut v =>
+        cell(mut v,"i","I   μ ${fmt(iq.mean_i,4)}   RMS ${fmt(iq.rms_i,4)}",.Fill,k.accent,11.5,ui.FACE_MEDIUM)
+        if complex { cell(mut v,"q","Q   μ ${fmt(iq.mean_q,4)}   RMS ${fmt(iq.rms_q,4)}",.Fill,k.sky,11.5,ui.FACE_MEDIUM,.Right) }
     }
+}
+
+priv fn input_readings(mut v: ui.View<Msg>, k: Ink, e: receiver.Epoch, rate: f64, n: u64) {
+    if e.iq.is_some() { plot_title(mut v,k,.Sliders,k.t("Signal statistics","信号统计"),if n > 0 { "FFT $n" } else { "" }) }
+    if n > 0 { pair(mut v,k,k.t("Frequency spacing","频率间隔"),"${fmt(rate/n.to_f64(),3)} Hz") }
+    if e.rms_dbfs is .Some(rms) { pair(mut v,k,k.t("Input RMS","输入均方根"),"${fmt(rms,3)} dBFS") }
+    let .Some(iq) = e.iq else { return }
     pair(mut v,k,k.t("Peak / clipped","峰值 / 削波占比"),"${fmt(iq.peak,4)}   /   ${fmt(100.0*iq.clipped,3)} %")
-    if complex {
+    if !iq.hist_q.is_empty() {
         pair(mut v,k,k.t("I/Q correlation","I/Q 相关系数"),fmt(iq.correlation,4))
         if iq.rms_i > 0.0 && iq.rms_q > 0.0 {
             let gain = 20.0*(iq.rms_i/iq.rms_q).log10()
@@ -53,22 +59,23 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     let n = e.spectrum.len()
     let unit = if e.rms_dbfs.is_some() || run.summary.history.is_some() { "dBFS" } else { "dB" }
     v.row("spectrum",ui.Box { h: fixed(30.0), align: .Center, gap: 5.0 }) { mut v =>
-        label(mut v,k.t("Input spectrum","输入频谱"),k.text,15.0,ui.FACE_SEMIBOLD)
+        glyph(mut v,.Signal,k.muted)
+        label(mut v,k.t("Input spectrum","输入频谱"),k.text,14.0,ui.FACE_SEMIBOLD); v.describe_heading()
         if w > 690.0 && n > 0 {
             let method = if run.summary.history.is_some() { "Rune   ·   $n" } else if e.rms_dbfs.is_some() { "FFT $n   ·   Hann" } else { "FFT $n" }
             label(mut v,method,k.faint,11.5)
         }
         v.space()
-        button(mut v,k,"hold",k.t("Peak hold","峰值保持"),.Spectrum(side,.Hold),chosen(p.hold))
+        button(mut v,k,"hold",k.t("Peak hold","峰值保持"),.Spectrum(side,.Hold),if p.hold { .Selected } else { .Normal },.Hug,26.0)
+        v.describe_switch(p.hold)
         hint(mut v,k.t("Peak hold    P    ·    Reset    R","峰值保持    P    ·    复位    R"))
-        button(mut v,k,"water",k.t("Waterfall","瀑布图"),.Spectrum(side,.Waterfall),chosen(p.waterfall))
+        button(mut v,k,"water",k.t("Waterfall","瀑布图"),.Spectrum(side,.Waterfall),if p.waterfall { .Selected } else { .Normal },.Hug,26.0)
+        v.describe_switch(p.waterfall)
         hint(mut v,k.t("Show frequency history    W","显示频谱历史    W"))
-        button(mut v,k,"out","−",.SpectrumZoom(side,-1),.Normal,fixed(26.0),25.0,14.0)
-        hint(mut v,k.t("Zoom out on the spectrum","缩小频谱"))
+        tool(mut v,k,"out",.Minus,k.t("Zoom out on the spectrum","缩小频谱"),.SpectrumZoom(side,-1),.Normal,26.0)
         button(mut v,k,"fit","${p.frequency_zoom}×",.SpectrumZoom(side,0),.Quiet,fixed(46.0))
         hint(mut v,k.t("Show the full bandwidth","显示完整带宽"))
-        button(mut v,k,"in","+",.SpectrumZoom(side,1),.Normal,fixed(26.0),25.0,14.0)
-        hint(mut v,k.t("Zoom in on the spectrum","放大频谱"))
+        tool(mut v,k,"in",.Plus,k.t("Zoom in on the spectrum","放大频谱"),.SpectrumZoom(side,1),.Normal,26.0)
     }
     if p.waterfall || p.hold { spectrum_controls(mut v,s,k,side,w,unit) }
     if n == 0 {
@@ -93,17 +100,22 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
         let held = p.hold && peaks.len() == n
         let top = high
         if held { for i in lo..hi { top = top.max(peaks[i]+0.5) } }
-        let ax = Axes { w, h: if p.waterfall { 167.0 } else { 236.0 }, start: (lo.to_f64()-center-0.5)*step/1000.0, end: (hi.to_f64()-center-0.5)*step/1000.0,
+        let height = if p.waterfall { ((v.height()-394.0)*0.41).clamp(95.0,204.0) }
+            else if w >= 720.0 { (v.height()-504.0).clamp(145.0,322.0) } else { (v.height()-395.0).clamp(132.0,249.0) }
+        let ax = Axes { w, h: height, start: (lo.to_f64()-center-0.5)*step/1000.0, end: (hi.to_f64()-center-0.5)*step/1000.0,
             lo: low, hi: top, digits: 1, x_digits: if p.frequency_zoom > 16 { 2 } else { 0 }, frequency_step: step/1000.0 }
         v.col("spectrum-plot",ui.Box { h: fixed(ax.h), w: fixed(w) }) { mut v =>
             ax.background(mut v,k)
             if p.a.is_some() && p.b.is_some() { a.interval(side,rate).shade(mut v,k,ax) }
-            let spectrum = Polyline { color: k.accent, width: 1.5 }
+            let spectrum = Polyline { color: k.accent, width: 1.8 }
             let maxima = Polyline { color: k.amber.with_alpha(0.75), width: 1.2 }
             for i in lo..hi {
                 let f = (i.to_f64()-center)*step/1000.0
-                if i == bin { ax.marker(mut v,f,k.faint) }
-                if i == at { ax.marker(mut v,f,k.text.with_alpha(0.75)) }
+                if i == bin && i != at { ax.marker(mut v,f,k.faint) }
+                if i == at {
+                    ax.marker(mut v,f,k.text.with_alpha(0.63))
+                    bar(mut v,ax.x(f)-3.2,ax.y(e.spectrum[i])-3.2,6.4,6.4,k.accent,3.2)
+                }
                 if p.fft_matches(n) && p.a == .Some(i) { ax.marker(mut v,f,k.sky,1.6) }
                 if p.fft_matches(n) && p.b == .Some(i) { ax.marker(mut v,f,k.amber,1.6) }
                 if held { maxima.add(ax.x(f),ax.y(peaks[i])) }
@@ -115,12 +127,19 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
         pointer(mut v,.Power,side,ax.inset,22.0)
     }
     if p.waterfall { waterfall_view(mut v,s,k,side,w,unit) }
-    if n > 0 {
-        anchors(mut v,k,a,side,rate)
-        pair(mut v,k,k.t("Frequency spacing","频率间隔"),"${fmt(rate/n.to_f64(),3)} Hz")
+    if n > 0 { anchors(mut v,k,a,side,rate) }
+    line(mut v,k,"iq-rule")
+    if e.iq is .Some(iq) && w >= 720.0 {
+        let width = (w-25.0)*0.53
+        v.row("levels",ui.Box { gap: 12.0 }) { mut v =>
+            v.col("histogram",ui.Box { w: fixed(width) }) { mut v => iq_histogram(mut v,k,iq,width) }
+            line(mut v,k,"divider",true)
+            v.col("readings",ui.Box { gap: 4.0 }) { mut v => input_readings(mut v,k,e,rate,n) }
+        }
+    } else {
+        if e.iq is .Some(iq) { v.col("histogram",ui.Box {}) { mut v => iq_histogram(mut v,k,iq,w) } }
+        v.col("statistics",ui.Box { gap: 4.0 }) { mut v => input_readings(mut v,k,e,rate,n) }
     }
-    if e.rms_dbfs is .Some(rms) { pair(mut v,k,k.t("Input RMS","输入均方根"),"${fmt(rms,3)} dBFS") }
-    if e.iq is .Some(iq) { iq_view(mut v,k,iq,w) }
     line(mut v,k,"input-rule")
     heading(mut v,k,k.t("Input","输入参数"),run.config.signal_id())
     if run.config.example is .Some(sample) { pair(mut v,k,k.t("Simulation","仿真"),example_name(sample,k.zh)) }
@@ -130,11 +149,12 @@ pub fn signal_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side:
     pair(mut v,k,k.t("Intermediate frequency","中频"),"${fmt(run.config.intermediate,2)} Hz")
     pair(mut v,k,k.t("Elapsed / total","已处理 / 总时长"),"${fmt(e.sample.to_f64()/rate,3)} / ${fmt(e.total.to_f64()/rate,3)} s")
     if !run.simulated() && !run.config.file.starts_with("rune://") {
-        button(mut v,k,"reveal",k.t("Show recording in folder","在文件夹中显示录制文件"),.Reveal,.Normal)
+        action_button(mut v,k,"reveal",.Folder,k.t("Show recording in folder","在文件夹中显示录制文件"),.Reveal)
     }
 }
 
-priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, component: receiver.Component, w: f32, soft: Option<f64> = .None) {
+priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, component: receiver.Component, w: f32,
+    soft: Option<f64> = .None, displayed: Option<radio.Key> = .None) {
     let name = library.component(component.key.part)
     let imported = run.summary.history.is_some()
     v.col(name,ui.Box { gap: 6.0, w: fixed(w) }) { mut v =>
@@ -155,7 +175,7 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
             label(mut v,k.t("10 ms · tracked with Q5","10 ms · 由 Q5 导频跟踪"),k.muted,12.0)
             return
         }
-        if a.location.panes.at(side).metric != .Profile { profile_view(mut v,k,a,run,component,side,w) }
+        if pane.metric != .Profile && displayed != .Some(component.key) { profile_view(mut v,k,a,run,component,side,w) }
         let .Some(d) = component.reading else { no_data(mut v,k,"no-loop",k.t("No sample","暂无采样")); return }
         let q = d.fields()
         if q.cn0 { pair(mut v,k,"C/N₀","${fmt(d.cn0,2)} dB-Hz",true) }
@@ -169,7 +189,8 @@ priv fn loop_detail(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
                 label(mut v,k.t("Correlators","相关臂"),k.muted,12.0,ui.FACE_MEDIUM)
                 v.space()
                 if run.archived() {
-                    button(mut v,k,"taps",k.t("Plot taps","支路制图"),.Profile(side,.Figure(component.key,.Taps)),.Normal,.Hug,24.0,11.5)
+                    let origin = v.scope_id().child("taps")
+                    button(mut v,k,"taps",k.t("Plot taps","支路制图"),.Profile(side,.Figure(component.key,.Taps,origin)),.Normal,.Hug,24.0,11.5)
                 }
             }
             pair(mut v,k,k.t("Prompt I / Q","即时 I / Q"),"${fmt(d.prompt.i,2)} / ${fmt(d.prompt.q,2)}")
@@ -200,44 +221,108 @@ priv fn Analysis.tracked(a: Analysis, prn: u64) -> bool {
     ((a.levels.locked|a.levels.weak)&(1u64<<prn)) != 0
 }
 
-priv fn single_charts(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, prn: u64, metric: Chart, mut plots: PlotCache) {
-    let a = s.analysis
-    if !a.tracked(prn) {
+priv fn loop_charts(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, w: f32, h: f32, mut plots: PlotCache) {
+    let p = a.location.panes.at(side); let metric = p.chart(); let prn = focused(a.current,p)
+    if !p.single {
+        let limit = if a.location.split { ((v.height()-311.0)*0.5).clamp(139.0,350.0) } else { 370.0f32 }
+        traces(mut v,k,a,run,side,metric,w,(h-130.0).clamp(139.0,limit),mut plots)
+    } else if !a.tracked(prn) {
         let sv = run.config.family.sv(prn)
         no_data(mut v,k,"never-locked",k.t("$sv has no confirmed lock in this run.","本次任务未记录 $sv 确认锁定。"),55.0)
     } else {
-        let height = ((v.height()-450.0)/4.0-30.0).clamp(74.0,137.0)
-        let first = v.height() < 755.0 || a.loss.is_some()
-        v.col("loops",ui.Box { gap: 3.0 }) { mut v =>
-            if first { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
-            let primary = if a.cm == .Some(.Rune) {
-                [Chart.Frequency,.Lock,.Phase,.Code]
-            } else { [Chart.Strength,.Frequency,.Lock,.Error] }
-            let shown = first
-            for m in primary {
-                if m == metric { shown = true; if first { continue } }
-                traces(mut v,k,a,run,side,m,w,height,mut plots)
+        let primary = if a.cm == .Some(.Rune) { [Chart.Frequency,.Lock,.Phase,.Code] } else { [Chart.Strength,.Frequency,.Lock,.Error] }
+        let charts: Vec<Chart> = []
+        let first = v.height() < 735.0
+        if first { charts.push(metric) }
+        let shown = first
+        for m in primary {
+            if m == metric { shown = true; if first { continue } }
+            charts.push(m)
+        }
+        if !shown { charts.push(metric) }
+        let compact = v.height() < 610.0 && a.loss.is_none()
+        let gap = if compact { 3.0f32 } else { 6.0f32 }
+        // The compact toolbar leaves h + 42 pt. Reserve the shared 22 pt
+        // time axis and a small gap above the playback rail.
+        let height = if compact { ((h+18.0)/charts.len().to_f32()-gap).floor().clamp(40.0,54.0) }
+            else { ((h-135.0)/charts.len().to_f32()-gap).floor().clamp(51.0,156.0) }
+        v.col("loops",ui.Box { gap }) { mut v =>
+            for i in 0..charts.len() {
+                let last = i+1 == charts.len()
+                traces(mut v,k,a,run,side,charts[i],w,if last { height+22.0 } else { height },mut plots,true,last)
             }
-            if !shown { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
         }
     }
-    nav_band(mut v,k,a,run,side,prn,w)
+    nav_band(mut v,k,a,run,side,prn,w,if p.single { loop_inset(w) } else { 54.0 })
 }
 
-pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, mut plots: PlotCache) {
+// Keep the loop chart geometry stable when a channel temporarily drops out.
+// The side view follows the chosen delay branch and reads only this epoch.
+priv fn loop_profile(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, side: u64, w: f32, h: f32, key: radio.Key) {
+    let p = a.location.panes.at(side); let e = a.current
+    let time = fmt(e.sample.to_f64()/run.config.rate.to_f64(),3)
+    let title = "${run.config.family.sv(key.prn)}   ${library.component(key.part)}"
+    plot_title(mut v,k,.Signal,title,"$time s")
+    let .Some(j) = e.row(key.prn) else { no_data(mut v,k,"missing",k.t("No channel this epoch","本历元无通道")); return }
+    let row = e.rows[j]
+    let c = if row.pilot is .Some(pilot) && pilot.key == key { pilot } else { row.data }
+    if !p.can_inspect(c) {
+        let msg = if c.profile.is_empty() { k.t("No profile this epoch","本历元无相关剖面") } else { k.t("Enable raw channels to inspect","开启原始通道可检查读数") }
+        no_data(mut v,k,"unconfirmed","${state_name(k,c.state)}  ·  $msg",80.0); return
+    }
+    if c.state != .Locked { badge(mut v,k,"raw",k.t("Raw · unconfirmed","原始通道 · 未确认锁定"),k.amber) }
+    let imported = run.summary.history.is_some()
+    if analysis.profile_grid(c,imported) is .Some(grid) {
+        profile_view(mut v,k,a,run,c,side,w,(h-250.0).clamp(127.0,298.0))
+        pair(mut v,k,"${grid.count} ${k.t("points","个采样点")}","Δ ${fmt(grid.step,3)} chip")
+    } else { no_data(mut v,k,"missing-profile",k.t("No profile this epoch","本历元无相关剖面")) }
+    let .Some(d) = analysis.arms(c) else { return }
+    line(mut v,k,"arms-rule")
+    v.row("arms",ui.Box { gap: 6.0 }) { mut v =>
+        for (label,value) in [(k.t("Early","超前"),d.early),(k.t("Prompt","即时"),d.prompt),(k.t("Late","滞后"),d.late)] {
+            v.col(label,ui.Box { gap: 1.0 }) { mut v =>
+                cell(mut v,"label",label,.Fill,k.faint,11.5,ui.FACE_MEDIUM)
+                cell(mut v,"value",fmt(value.norm(),2),.Fill,k.text,12.5,ui.FACE_SEMIBOLD)
+            }
+        }
+    }
+    if c.state == .Locked { pair(mut v,k,"Δ ratio",opt(analysis.quality(c,imported).delta_ratio,5),true) }
+    pair(mut v,k,k.t("Prompt I / Q","即时 I / Q"),"${fmt(d.prompt.i,2)} / ${fmt(d.prompt.q,2)}")
+}
+
+pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, available: f32, mut plots: PlotCache) {
     let a = s.analysis
     let e = a.current
     let p = a.location.panes.at(side)
     let prn = focused(e,p)
     let metric = p.chart()
+    let displayed: Option<radio.Key> = .None
     metric_bar(mut v,k,p,side,[.Strength,.Frequency,.Error,.Phase,.Code,.Lock,.Profile],metric,w<590.0,a.cm)
-    channel_tools(mut v,k,p,side,w)
     let short = (metric == .Profile && v.height() < 730.0) || (p.single && metric != .Profile &&
-        (v.height() < 730.0 || a.levels.present.popcount() > (w/55.0).to_u64() || a.loss.is_some()))
+        (v.height() < 730.0 || a.levels.present.popcount() > legend_capacity(w,false) || a.loss.is_some()))
+    channel_tools(mut v,k,p,side,w,if short && prn != 0 { run.config.family.sv(prn) } else { "" })
     if !short { legend(mut v,k,a,p,run.config.family,side,w) }
     if metric != .Profile {
-        if p.single { single_charts(mut v,s,k,run,side,w,prn,metric,mut plots) }
-        else { traces(mut v,k,a,run,side,metric,w,213.0,mut plots) }
+        let h = available-120.0-(if short { 0.0f32 } else { 30.0f32 })-(if a.loss.is_some() { 121.0f32 } else { 0.0f32 })
+        let key = p.channel_key(e,run.config.family,run.config.preview)
+        if e.row(prn) is .Some(i) {
+            let row = e.rows[i]
+            if row.pilot is .Some(c) && profile_branch(row,(p.profile ?? ProfileView {}).selected) == .Pilot { key = c.key }
+            else { key = row.data.key }
+        }
+        if w >= 722.0 && prn > 0 && a.loss.is_none() && run.config.profile && a.cm.is_none() {
+            let width = (w*0.347).clamp(249.0,435.0); let chart = w-width-25.0
+            displayed = .Some(key)
+            v.row("diagnostics",ui.Box { gap: 12.0 }) { mut v =>
+                v.col("history",ui.Box { w: fixed(chart), gap: 7.0 }) { mut v =>
+                    loop_charts(mut v,k,a,run,side,chart,h,mut plots)
+                }
+                line(mut v,k,"divider",true)
+                v.col("correlation",ui.Box { w: fixed(width), gap: 4.0 }) { mut v =>
+                    loop_profile(mut v,k,a,run,side,width,h,key)
+                }
+            }
+        } else { loop_charts(mut v,k,a,run,side,w,h,mut plots) }
         anchors(mut v,k,a,side,s.rate())
         if short { legend(mut v,k,a,p,run.config.family,side,w) }
     } else {
@@ -254,13 +339,13 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
         heading(mut v,k,run.config.family.sv(prn),"$status   ·   ${fmt(e.sample.to_f64()/s.rate(),3)} s")
         if r.pilot is .Some(pilot) && w >= 600.0 {
             v.row("both",ui.Box { gap: 14.0 }) { mut v =>
-                loop_detail(mut v,k,a,run,side,r.data,(w-29.0)*0.5,soft)
+                loop_detail(mut v,k,a,run,side,r.data,(w-29.0)*0.5,soft,displayed)
                 line(mut v,k,"divider",true)
-                loop_detail(mut v,k,a,run,side,pilot,(w-29.0)*0.5)
+                loop_detail(mut v,k,a,run,side,pilot,(w-29.0)*0.5,.None,displayed)
             }
         } else {
-            loop_detail(mut v,k,a,run,side,r.data,w,soft)
-            if r.pilot is .Some(pilot) { loop_detail(mut v,k,a,run,side,pilot,w) }
+            loop_detail(mut v,k,a,run,side,r.data,w,soft,displayed)
+            if r.pilot is .Some(pilot) { loop_detail(mut v,k,a,run,side,pilot,w,.None,displayed) }
         }
     } else if prn != 0 {
         no_data(mut v,k,"missing-channel","${run.config.family.sv(prn)}  ·  ${k.t("No sample at this epoch","本历元无采样")}")
@@ -268,28 +353,43 @@ pub fn tracking_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, sid
     satellites(mut v,k,a,run.config.family,side,w)
 }
 
-pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, mut plots: PlotCache) {
-    let a = s.analysis
-    let e = a.current
+pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, side: u64, w: f32, available: f32, mut plots: PlotCache) {
+    let a = s.analysis; let e = a.current
     let p = a.location.panes.at(side)
+    let prn = focused(e,p)
     let metric = p.chart()
     metric_bar(mut v,k,p,side,[.Residual,.Range,.Sigma,.Frequency,.Strength],metric,w < 610.0)
-    let short = p.single && (v.height() < 755.0 || a.levels.present.popcount() > (w/55.0).to_u64())
+    let short = p.single && (v.height() < 755.0 || a.levels.present.popcount() > legend_capacity(w,false))
     if !short { legend(mut v,k,a,p,run.config.family,side,w) }
     if p.single {
-        let height = ((v.height()-420.0)/(if metric is .Sigma | .Residual { 4.0f32 } else { 3.0f32 })-27.0).clamp(78.0,149.0)
-        v.col("observations",ui.Box { gap: 3.0 }) { mut v =>
-            if short { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
-            for m in [Chart.Strength,.Frequency,.Range] { if !short || m != metric { traces(mut v,k,a,run,side,m,w,height,mut plots) } }
-            if !short && metric is .Residual | .Sigma { traces(mut v,k,a,run,side,metric,w,height,mut plots) }
+        let at = a.preview(side); let m = a.file.marks[at]
+        v.row("selection",ui.Box { h: fixed(21.0), gap: 7.0, align: .Center }) { mut v =>
+            if prn > 0 { badge(mut v,k,"sv",run.config.family.sv(prn),k.focus) }
+            label(mut v,k.t("Observation history","观测量历史"),k.text,13.0,ui.FACE_SEMIBOLD)
+            v.space()
+            if observation_at(m,prn,.Strength) is .Some(x) && x.weak { label(mut v,k.t("* Weak tracking","* 弱跟踪"),k.amber,11.5) }
+            if observation_at(m,prn,.Range) is .Some(x) && x.unaged { label(mut v,k.t("† Age unknown","† 龄期未知"),k.amber,11.5) }
+            label(mut v,"${fmt(m.sample.to_f64()/s.rate(),3)} s",if at != a.location.epoch { k.amber } else { k.muted },11.5)
         }
-    } else { traces(mut v,k,a,run,side,metric,w,173.0,mut plots) }
+        let charts: Vec<Chart> = [.Strength,.Frequency,.Range]
+        if metric is .Residual | .Sigma { charts.push(metric) }
+        let space = available-if v.height() < 610.0 { 102.0f32 } else if short { 146.0f32 } else { 178.0f32 }
+        let height = (space/charts.len().to_f32()-3.0).floor().clamp(41.0,154.0)
+        v.col("observations",ui.Box { gap: 3.0 }) { mut v =>
+            for i in 0..charts.len() {
+                let last = i+1 == charts.len()
+                traces(mut v,k,a,run,side,charts[i],w,if last { height+22.0 } else { height },mut plots,true,last)
+            }
+        }
+    } else {
+        let h = available-if w >= 810.0 { 565.0f32 } else { 427.0f32 }
+        traces(mut v,k,a,run,side,metric,w,h.clamp(108.0,225.0),mut plots)
+    }
     anchors(mut v,k,a,side,s.rate())
     if short { legend(mut v,k,a,p,run.config.family,side,w) }
     if !p.single && w >= 810.0 { observation_history(mut v,k,a,run,side,w) }
     satellites(mut v,k,a,run.config.family,side,w)
     if !p.single && w < 810.0 { observation_history(mut v,k,a,run,side,w) }
-    let prn = focused(e,p)
     if e.row(prn) is .Some(j) {
         let r = e.rows[j]
         let status = if r.unaged_range.is_some() { k.t("Range age unknown · excluded from PVT","伪距龄期未知，未计入定位统计") }
@@ -305,5 +405,5 @@ pub fn observations_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run,
             pair(mut v,k,k.t("Satellite clock · ns","卫星钟差 · ns"),fmt(sv.clock*1e9,3))
         }
     } else if prn != 0 { no_data(mut v,k,"absent","${run.config.family.sv(prn)}  ·  ${k.t("No sample at this epoch","本历元无采样")}") }
-    if run.archived() { button(mut v,k,"csv",k.t("Export observations CSV","导出观测 CSV"),.Export(.Observations),.Normal) }
+    if run.archived() { action_button(mut v,k,"csv",.Export,k.t("Export observations CSV","导出观测 CSV"),.Export(.Observations)) }
 }

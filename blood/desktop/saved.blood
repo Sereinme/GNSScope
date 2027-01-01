@@ -94,12 +94,12 @@ priv fn saved_row(mut v: ui.View<Msg>, k: Ink, key: str, item: SavedItem, title:
 }
 
 pub fn saved_items(mut v: ui.View<Msg>, s: Desk, k: Ink) {
-    let spec = field_style(mut v,k)
+    let spec = field_style(mut v,k,s.entry.is_empty())
     label(mut v,k.t("In this library","本地任务库"),k.muted,12.0,ui.FACE_MEDIUM)
     v.field("title",k.t("Name for a new preset or layout","新预设或布局的名称"),s.entry,spec) { move name => .Entry(move name) }
     v.row("create",ui.Box { gap: 7.0 }) { mut v =>
-        button(mut v,k,"store",k.t("Save receiver settings","保存接收机参数"),.SavePreset,.Primary,.Fill)
-        button(mut v,k,"layout",k.t("Save workspace layout","保存工作区布局"),.SaveLayout,.Normal,.Fill)
+        action_button(mut v,k,"store",.Sliders,k.t("Save receiver settings","保存接收机参数"),.SavePreset,.Primary,.Fill)
+        action_button(mut v,k,"layout",.Overview,k.t("Save workspace layout","保存工作区布局"),.SaveLayout,.Normal,.Fill)
     }
     if !s.prefs.layouts.is_empty() {
         label(mut v,k.t("Workspace layouts","工作区布局"),k.muted,12.0,ui.FACE_MEDIUM)

@@ -9,15 +9,17 @@ pub fn Location.side_by_side(l: Location, width: f32) -> bool {
 
 pub fn Analysis.switch_side(mut a: Analysis, side: u64) needs { std.sys.Fs } fails { receiver.Error } {
     if !a.location.split || side > 1 || side == a.location.side { return }
-    a.remember(); a.location.side = side; a.hover = .None; a.location.event_page = .None
+    let previous = a.location
+    a.location.side = side; a.hover = .None; a.location.event_page = .None
     a.scan_cache()?
+    a.remember(previous)
 }
 
 // Promote the survivor to the left without duplicating its state in the
 // hidden pane. A later split recovers the other page and both selections.
 pub fn Analysis.close_side(mut a: Analysis, side: u64) needs { std.sys.Fs } fails { receiver.Error } {
     if !a.location.split || side > 1 { return }
-    a.remember()
+    let previous = a.location
     if side == 0 {
         let old = a.location.panes.left
         a.location.panes.left = a.location.panes.right
@@ -26,13 +28,16 @@ pub fn Analysis.close_side(mut a: Analysis, side: u64) needs { std.sys.Fs } fail
     a.location.side = 0; a.location.split = false; a.location.event_page = .None
     a.hover = .None; a.grid_drag = .None
     a.scan_cache()?
+    a.remember(previous)
 }
 
 pub fn Analysis.toggle_split(mut a: Analysis) needs { std.sys.Fs } fails { receiver.Error } {
     if a.length() == 0 { return }
     if a.location.split { a.close_side(1-a.location.side)?; return }
-    a.remember(); a.location.split = true; a.location.side = 0; a.hover = .None
+    let previous = a.location
+    a.location.split = true; a.location.side = 0; a.hover = .None
     a.scan_cache()?
+    a.remember(previous)
 }
 
 pub fn pane_bar(mut v: ui.View<Msg>, k: Ink, l: Location, f: radio.Family, separate: bool) {
@@ -41,17 +46,24 @@ pub fn pane_bar(mut v: ui.View<Msg>, k: Ink, l: Location, f: radio.Family, separ
         for i in 0..2u64 {
             let p = l.panes.at(i)
             let active = l.side == i
-            let title = "${i+1}    ${page_name(k,p.page)}"
-            let satellite = if p.prn > 0 { "    ·    ${f.sv(p.prn)}" } else { "" }
+            let title = page_name(k,p.page)
+            let satellite = if p.prn > 0 { f.sv(p.prn) } else { "" }
             v.row_ix(i,ui.Box { gap: 3.0, h: fixed(24.0), align: .Center }) { mut v =>
-                choice(mut v,k,"side-$i","$title$satellite",.Side(i),active,.Fill,24.0,12.0,.Quiet,.Main,group)
+                let style = v.style(chosen(active).style(k))
+                let ink = if active { k.accent } else { k.muted }
+                v.row("side-$i",ui.Box { style, h: fixed(24.0), gap: 6.0, pad: ui.Insets.xy(7.0,0.0), align: .Center }) { mut v =>
+                    glyph(mut v,p.page.icon(),ink)
+                    cell(mut v,"title","${i+1}   $title",.Fill,ink,12.0,ui.FACE_SEMIBOLD)
+                    if p.prn != 0 { label(mut v,satellite,k.focus,12.0,ui.FACE_SEMIBOLD) }
+                }
+                v.on_click(.Side(i)); v.describe_click_label("${i+1} · $title $satellite")
+                option_keys(mut v,active,.Side(i),.Main,group)
                 if separate || active {
                     if p.prn != 0 {
                         button(mut v,k,"clear-$i",k.t("Clear","清除"),.Satellite(i,0),.Quiet,.Hug,24.0,11.5)
                         v.describe_label(k.t("Clear ${f.sv(p.prn)} in pane ${i+1}","清除窗格 ${i+1} 的 ${f.sv(p.prn)} 选星"))
                     }
-                    button(mut v,k,"close-$i","×",.CloseSide(i),.Quiet,fixed(26.0),24.0,15.0)
-                    v.describe_label(k.t("Close pane ${i+1}","关闭窗格 ${i+1}"))
+                    tool(mut v,k,"close-$i",.Close,k.t("Close pane ${i+1}","关闭窗格 ${i+1}"),.CloseSide(i),.Quiet,24.0)
                 }
             }
         }

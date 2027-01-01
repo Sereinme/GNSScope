@@ -39,13 +39,12 @@ pub fn Desk.preference_action(mut s: Desk, a: SettingsAction) needs { ui.desktop
 priv fn preference_switch(mut v: ui.View<Msg>, k: Ink, id: str, title: str, on: bool, move msg: Msg) {
     v.row(id,ui.Box { h: fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
         cell(mut v,"caption",title,.Fill,k.text,13.0)
-        button(mut v,k,"toggle",if on { k.t("On","开启") } else { k.t("Off","关闭") },move msg,if on { .Selected } else { .Normal },fixed(90.0),26.0)
-        v.describe_switch(on); v.describe_label(title)
+        toggle(mut v,k,"toggle",title,on,move msg)
     }
 }
 
 priv fn pref_option(mut v: ui.View<Msg>, k: Ink, id: str, text: str, move msg: Msg, on: bool) {
-    choice(mut v,k,id,text,move msg,on,fixed(90.0),28.0,12.0,.Quiet,.Preferences)
+    segment(mut v,k,id,text,move msg,on,fixed(90.0),12.0,.Preferences)
 }
 
 priv fn general_settings(mut v: ui.View<Msg>, s: Desk, k: Ink) {
@@ -72,8 +71,11 @@ priv fn general_settings(mut v: ui.View<Msg>, s: Desk, k: Ink) {
         cell(mut v,"caption",k.t("Accent","强调色"),.Fill,k.text,13.0)
         for j in 0..5u64 {
             let color = colors(Preferences { dark: k.dark, accent: j }).accent
-            let style = v.style(ui.Style { radius: 12.0, bg: .Some(color), color: .Some(k.inverse), text_align: .Some(.Center), pad: ui.Insets.xy(2.0,4.0) })
-            v.button_box("accent-$j",if s.prefs.accent == j { "✓" } else { "" },fixed(24.0),fixed(24.0),style,.Accent(j))
+            let style = v.style(ui.Style { radius: 12.0, bg: .Some(color), hover_border: .Some(k.text), border_w: 1.0 })
+            v.row("accent-$j",ui.Box { style, w: fixed(24.0), h: fixed(24.0), align: .Center, justify: .Center }) { mut v =>
+                if s.prefs.accent == j { glyph(mut v,.Check,k.inverse) }
+            }
+            v.on_click(.Accent(j))
             option_keys(mut v,s.prefs.accent == j,.Accent(j),.Preferences)
             let name = [k.t("Teal","青绿"),k.t("Blue","蓝色"),k.t("Purple","紫色"),k.t("Orange","橙色"),k.t("Rose","玫红")]
             v.describe_label("${k.t("Accent","强调色")} ${name[j]}")
@@ -90,7 +92,7 @@ priv fn replay_settings(mut v: ui.View<Msg>, s: Desk, k: Ink) {
     label(mut v,k.t("Local task library","本地任务库"),k.text,13.0,ui.FACE_MEDIUM)
     label(mut v,s.store.path,k.muted,12.0)
     label(mut v,k.t("Close the workbench before backup. Include the database and all its .run- folders.","备份前请退出工作台，同时复制数据库及其所有 .run- 目录。"),k.muted,12.0)
-    button(mut v,k,"reveal",k.t("Show in file manager","在文件管理器中显示"),.Preferences(.Reveal),.Normal)
+    action_button(mut v,k,"reveal",.Folder,k.t("Show in file manager","在文件管理器中显示"),.Preferences(.Reveal))
 }
 
 priv fn about_settings(mut v: ui.View<Msg>, k: Ink) {
@@ -101,8 +103,8 @@ priv fn about_settings(mut v: ui.View<Msg>, k: Ink) {
     line(mut v,k,"updates")
     label(mut v,k.t("Build updates from the Blood branch. Stable Rune installers use a separate release channel.","请从 Blood 分支构建更新。Rune 稳定版使用独立的发布渠道。"),k.muted,13.0)
     v.row("links",ui.Box { gap: 8.0, h: fixed(30.0) }) { mut v =>
-        button(mut v,k,"updates",k.t("View changes on GitHub ↗","在 GitHub 查看更新 ↗"),.Preferences(.Changes),.Normal)
-        button(mut v,k,"guide",k.t("Build guide ↗","构建指南 ↗"),.Preferences(.Guide),.Normal)
+        action_button(mut v,k,"updates",.External,k.t("View changes on GitHub","在 GitHub 查看更新"),.Preferences(.Changes))
+        action_button(mut v,k,"guide",.External,k.t("Build guide","构建指南"),.Preferences(.Guide))
     }
 }
 
@@ -111,7 +113,10 @@ priv fn settings_tabs(mut v: ui.View<Msg>, k: Ink, page: SettingsPage) {
     let names = [k.t("General","通用"),k.t("Replay & library","回放与任务库"),k.t("About & updates","关于与更新")]
     for i in 0..pages.len() {
         let current = pages[i]; let id = library.name(current); let selected = current == page
-        choice(mut v,k,id,names[i],.Preferences(.Choose(current)),selected,.Fill,31.0,12.5,.Quiet,.Preferences)
+        let icon: Icon = match current { .General => .Settings, .Replay => .Clock, .About => .Info }
+        let action = Msg.Preferences(.Choose(current))
+        action_button(mut v,k,id,icon,names[i],action.clone(),chosen(selected),.Fill,31.0,12.0,v.width() >= 670.0)
+        option_keys(mut v,selected,move action,.Preferences)
     }
 }
 

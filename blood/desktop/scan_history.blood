@@ -1,0 +1,129 @@
+namespace gnsscope
+
+// An archive mark counts searches, including attempts without a matrix. The
+// optional saved_grids bitmap only covers a subset of imported Rune data.
+// Learn membership from the checked records as needed. Keep just one mask per
+// search publication and the two displayed batches, never a history of grids.
+@derive(Copy)
+priv struct ScanSlot { epoch: u64, members: Option<u64> = .None }
+
+pub struct ScanIndex { priv covered: u64 = 0, priv slots: Vec<ScanSlot> = [] }
+pub struct ScanCache { epoch: Option<u64> = .None, peaks: Vec<radio.Peak> = [], offset: u64 = 0 }
+
+priv fn ScanIndex.through(mut index: ScanIndex, marks: [library.Mark], epoch: u64) -> u64 {
+    while index.covered <= epoch && index.covered < marks.len() {
+        if (marks[index.covered].scans ?? 0) > 0 { index.slots.push(ScanSlot { epoch: index.covered }) }
+        index.covered += 1
+    }
+    index.count(epoch)
+}
+
+priv fn ScanIndex.count(index: ScanIndex, epoch: u64) -> u64 {
+    let lo = 0u64; let hi = index.slots.len()
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if index.slots[mid].epoch <= epoch { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+// An unread batch remains available until checked. Drawing a disabled arrow
+// must never decompress an archive or expose a search beyond the cursor.
+priv fn ScanSlot.possible(slot: ScanSlot, prn: u64) -> bool {
+    prn == 0 || slot.members.is_none() || (prn < 64 && ((slot.members ?? 0)&(1u64<<prn)) != 0)
+}
+
+pub fn ScanIndex.can_step(index: ScanIndex, epoch: u64, current: u64, prn: u64, older: bool) -> bool {
+    let count = index.count(epoch)
+    let offset = current
+    while offset < count && (older || offset > 0) {
+        offset = if older { offset+1 } else { offset-1 }
+        if offset < count && index.slots[count-1-offset].possible(prn) { return true }
+    }
+    false
+}
+
+// Offsets count *all* search publications backwards, retaining the meaning of
+// saved workspaces. An automatic lookup starts at offset zero. History arrows
+// step from the displayed batch, which may be older than that starting point.
+priv fn ScanIndex.find(mut index: ScanIndex, file: library.Replay, mut shown: ScanCache, count: u64,
+    skip: u64, prn: u64, older: bool) -> bool needs { std.sys.Fs } fails { receiver.Error } {
+    let offset = skip
+    while offset < count {
+        let i = count-1-offset
+        let slot = index.slots[i]
+        if slot.possible(prn) {
+            if shown.epoch == .Some(slot.epoch) && slot.members.is_some() { shown.offset = offset; return true }
+            let e = file.load(slot.epoch)?
+            let mask = 0u64
+            for peak in e.peaks { if peak.key.prn < 64 { mask |= 1u64<<peak.key.prn } }
+            index.slots[i].members = .Some(mask)
+            if index.slots[i].possible(prn) {
+                shown = ScanCache { epoch: .Some(slot.epoch), peaks: move e.peaks, offset }
+                return true
+            }
+        }
+        if !older && offset == 0 { break }
+        offset = if older { offset+1 } else { offset-1 }
+    }
+    false
+}
+
+pub fn Analysis.scan_cache(mut a: Analysis) needs { std.sys.Fs } fails { receiver.Error } {
+    let l = a.location
+    if a.length() == 0 || (l.panes.left.page != .Acquisition && (!l.split || l.panes.right.page != .Acquisition)) { return }
+    let count = a.searches.through(a.file.marks,l.epoch)
+    while a.scans.len() < 2 { a.scans.push(ScanCache {}) }
+    for side in 0..2u64 {
+        let p = l.panes.at(side)
+        if p.page != .Acquisition || (side == 1 && !l.split) { continue }
+        let old = a.scans[side].epoch
+        let found = a.searches.find(a.file,mut a.scans[side],count,p.scan,p.prn,true)?
+        // Seeking backwards can move the requested history offset beyond
+        // the available prefix. Clamp to its oldest matching publication.
+        if !found && p.scan > 0 && count > 0 {
+            found = a.searches.find(a.file,mut a.scans[side],count,std.num.min(p.scan,count)-1,p.prn,false)?
+        }
+        if !found { a.scans[side] = ScanCache {} }
+        if p.scan > 0 { p.scan = a.scans[side].offset }
+        let at = a.scans[side].epoch
+        if p.grid_epoch != at { p.clear_grid() }
+        if old != at {
+            if a.grid_drag is .Some(d) && d.side == side { a.grid_drag = .None }
+            if a.hover is .Some(h) && h.kind == .Grid && h.side == side { a.hover = .None }
+        }
+        a.location.panes.set(side,p)
+    }
+}
+
+pub fn Analysis.step_scan(mut a: Analysis, side: u64, older: bool) needs { std.sys.Fs } fails { receiver.Error } {
+    if side >= a.scans.len() || a.scans[side].epoch.is_none() || (side == 1 && !a.location.split) { return }
+    let p = a.location.panes.at(side); let offset = a.scans[side].offset
+    if p.page != .Acquisition || (!older && offset == 0) { return }
+    let count = a.searches.through(a.file.marks,a.location.epoch)
+    let start = if older { offset+1 } else { offset-1 }
+    if !a.searches.find(a.file,mut a.scans[side],count,start,p.prn,older)? { return }
+    let previous = a.location
+    p.scan = a.scans[side].offset; p.clear_grid()
+    a.location.side = side; a.location.panes.set(side,p); a.grid_drag = .None; a.hover = .None
+    a.remember(previous)
+}
+
+pub fn Pane.select_prn(mut p: Pane, prn: u64) {
+    if p.prn == prn { return }
+    p.prn = prn; p.scan = 0; p.clear_grid()
+}
+
+pub fn Analysis.select_satellite(mut a: Analysis, side: u64, prn: u64) needs { std.sys.Fs } fails { receiver.Error } {
+    a.choose(side,prn)
+    a.scan_cache()?
+}
+
+test "search navigation skips known misses and never enables a future batch" {
+    let index = ScanIndex { slots: [ScanSlot { epoch: 9, members: .Some(1u64<<16) },
+        ScanSlot { epoch: 16, members: .Some(1u64<<31) },ScanSlot { epoch: 63 }] }
+    assert !index.can_step(39,1,16,false) && !index.can_step(39,1,16,true)
+    assert index.can_step(39,1,0,false) && index.can_step(63,2,16,false)
+    assert index.can_step(63,0,16,true) && !index.can_step(63,0,7,true)
+    assert !index.can_step(8,0,0,true) && !index.can_step(8,0,0,false)
+}

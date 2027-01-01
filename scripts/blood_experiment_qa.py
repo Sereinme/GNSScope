@@ -192,6 +192,18 @@ def exercise(binary, root, recording):
     failed = root/'failed.html'
     call('recompute-report', copy, failed, fail=True)
     require(not failed.exists(), 'partial report')
+    if not recording:
+        version = published['recipe']['version']
+        require(text.count(version) == 2 and version == '0.8.9-blood.2', 'producer version')
+        prior = root/'blood-1.html'
+        prior.write_bytes(text.replace(version, '0.8.9-blood.1').encode())
+        restored = root/'restored.html'
+        call('recompute-report', prior, restored)
+        require(prior.read_bytes() == restored.read_bytes(), 'previous preview report changed')
+        for changed in [text.replace(version, 'unknown'), text.replace(version, '0.8.9-blood.1', 1)]:
+            prior.write_bytes(changed.encode())
+            call('recompute-report', prior, failed, fail=True)
+            require(not failed.exists(), 'mismatched producer version accepted')
     for ids in ['1', '1,1', '1,2,3,4,5,6,7,8,9', '0,2', '2,123']:
         call('compare', ids, failed, fail=True)
     for extra in [('--gps',), ('--end', '1', '--start', '2'), ('--baseline', '3'), ('--prn', '64'),

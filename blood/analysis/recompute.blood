@@ -49,6 +49,9 @@ pub fn recompute(store: library.Store, input: str, output: str, csv: str, cancel
         report.results.rows[i].run.id = sel.ids[i]
     }
     report.recipe.selection = sel.clone()
+    // The workbench update leaves the v1 calculation and output unchanged.
+    // Reproduce the original producer tag only for this known prior version.
+    if recipe.version == "0.8.9-blood.1" { report.recipe.version = recipe.version.clone() }
     let data = report.html(cancel)?
     // The first v1 reports predate the optional per-run provenance field.
     // Allow only this specific serialization difference for native runs.

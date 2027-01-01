@@ -59,13 +59,15 @@ pub fn Desk.note_at(s: Desk, h: Hover) -> Option<NoteHit> {
 
 pub fn Desk.locate(mut s: Desk, index: u64, prn: u64) needs { std.sys.Fs } fails { receiver.Error } {
     if index >= s.analysis.length() || prn > 63 { return }
-    s.analysis.jump(index)?
+    let previous = s.analysis.location
+    s.analysis.pause_at(index)?
     let p = s.analysis.location.active()
-    if p.prn != prn { p.clear_grid() }
-    p.prn = prn
+    p.select_prn(prn)
     if prn == 0 { p.single = false; p.event_prn = false } else { p.hidden &= std.u64.MAX^(1u64<<prn) }
     s.analysis.location.panes.set(s.analysis.location.side,p); s.analysis.location.event_slot = .None
     s.analysis.location.event_page = .None; s.analysis.location.log = false; s.analysis.hover = .None; s.analysis.loss = .None
+    s.analysis.scan_cache()?
+    s.analysis.remember(previous)
     s.panel = .Closed; s.notes = NoteEditor {}
 }
 

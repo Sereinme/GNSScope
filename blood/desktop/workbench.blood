@@ -6,7 +6,7 @@ pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink, mut plots: PlotCache) {
     let docks = s.docks(width)
     let lw = docks.left; let rw = docks.right
     let left = lw > 0.0; let right = rw > 0.0
-    let body = width-lw-rw-(if left { 1.0f32 } else { 0.0f32 })-(if right { 1.0f32 } else { 0.0f32 })
+    let body = docks.body(width)
     v.stack("root",ui.Box { style: root, h: .Fill }) { mut v =>
         v.col("workspace",ui.Box { h: .Fill }) { mut v =>
             header(mut v,s,k,width)
@@ -47,65 +47,65 @@ pub fn workbench(mut v: ui.View<Msg>, s: Desk, k: Ink, mut plots: PlotCache) {
 
 priv fn header(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
     let style = paint(mut v,k.bar)
-    let inset = if std.os.target() is .MacOs { 84.0f32 } else { 12.0f32 }
-    v.row("bar",ui.Box { h: fixed(50.0), align: .Center, gap: 6.0, pad: ui.Insets { left: inset, right: 12.0 }, style }) { mut v =>
+    let inset = if std.os.target() is .MacOs { 88.0f32 } else { 12.0f32 }
+    v.row("bar",ui.Box { h: fixed(44.0), align: .Center, gap: 6.0, pad: ui.Insets { left: inset, right: 12.0 }, style }) { mut v =>
         logo(mut v,k,26.0)
-        if width >= 720.0 { label(mut v,"GNSScope",k.text,16.0,ui.FACE_SEMIBOLD) }
+        if width >= 720.0 { cell(mut v,"app","GNSScope",fixed(80.0),k.text,14.5,ui.FACE_BOLD) }
         let show: Msg = if width < 860.0 { .Show(.Library) } else { .Left }
-        button(mut v,k,"runs",k.t("Runs","任务"),move show,chosen(s.prefs.left && !s.focus && width >= 860.0))
-        hint(mut v,k.t("Runs and projects","任务与项目"),"B")
-        if width < 860.0 || !s.prefs.left || s.focus { button(mut v,k,"new","＋",.New,.Normal,fixed(28.0)) }
-        if !s.editing && width > 940.0 && (!s.analysis.back.is_empty() || !s.analysis.ahead.is_empty()) {
-            button(mut v,k,"back","‹",.Back,.Quiet,fixed(28.0),28.0,18.0)
-            hint(mut v,k.t("Back","后退"),"[")
-            button(mut v,k,"forward","›",.Forward,.Quiet,fixed(28.0),28.0,18.0)
-            hint(mut v,k.t("Forward","前进"),"]")
-        }
+        let left = s.prefs.left && !s.focus && width >= 860.0
+        tool(mut v,k,"runs",.Sidebar,k.t("Runs and projects","任务与项目"),move show,if left { .Selected } else { .Normal },28.0,"B")
+        if !left && !s.editing { tool(mut v,k,"new",.New,k.t("New analysis","新建分析"),.New,.Normal,28.0,"N") }
+        v.rect("space",ui.Box { w: fixed(6.0) })
         if !s.editing && s.displayed() is .Some(r) {
-            if r.id > 0 { label(mut v,"#${r.id}",k.accent,12.0,ui.FACE_MEDIUM) }
-            cell(mut v,"file",s.title(r),.Fill,k.text,13.0,ui.FACE_MEDIUM)
+            if r.id > 0 { label(mut v,"#${r.id}",k.faint,12.0,ui.FACE_MEDIUM) }
+            let title = s.title(r)
+            let room = if width >= 1040.0 { width-812.0 } else if width >= 720.0 { width-645.0 } else { width-438.0 }
+            let desired = v.measure_text(title,font(13.5,ui.FACE_SEMIBOLD))
+            cell(mut v,"file",title,fixed((desired+4.0).min(room.max(88.0))),k.text,13.5,ui.FACE_SEMIBOLD)
             v.on_input_masked(ui.InputMask.of(.Move)) { move _e => .Pass }
-            hint(mut v,s.title(r))
+            hint(mut v,title)
             if r.summary.history is .Some(h) {
-                if h.version == 1 { label(mut v,if width < 850.0 { "V01" } else { k.t("V01 · no payload checksums","V01 · 无载荷校验和") },k.amber,11.5) }
+                if h.version == 1 { badge(mut v,k,"legacy",if width < 1160.0 { "V01" } else { k.t("V01 · no payload checksums","V01 · 无载荷校验和") },k.amber) }
             }
-            if r.id == library.PREVIEW { label(mut v,k.t("Simulated preview","仿真预览"),k.amber,11.5,ui.FACE_SEMIBOLD) }
-            else if r.simulated() { label(mut v,k.t("Simulated","仿真"),k.amber,11.5) }
-            if width > 980.0 { label(mut v,r.config.signal_id(),k.muted,12.0,ui.FACE_MEDIUM) }
-            if r.config.policy != .Strict { label(mut v,if width < 720.0 { k.t("Research","研究") } else { k.t("Research only","仅限研究") },k.amber,12.0,ui.FACE_SEMIBOLD) }
+            if r.simulated() || r.id == library.PREVIEW { badge(mut v,k,"sim",if width < 680.0 { k.t("SIM","仿真") } else { k.t("Simulated","仿真数据") },k.amber) }
+            if r.config.policy != .Strict { badge(mut v,k,"policy",if width < 940.0 { k.t("Research","研究") } else { k.t("Research only","仅限研究") },k.amber) }
+            v.space()
+            if width > 940.0 {
+                step_tool(mut v,k,"back",.Back,k.t("Back","后退"),.Back,!s.analysis.back.is_empty(),28.0,"[")
+                step_tool(mut v,k,"forward",.Forward,k.t("Forward","前进"),.Forward,!s.analysis.ahead.is_empty(),28.0,"]")
+            }
             if width > 900.0 && s.analysis.length() > 0 {
-                button(mut v,k,"split",k.t("Split","分屏"),.Split,chosen(s.analysis.location.split))
-                hint(mut v,k.t("Toggle split view","切换分屏"),"\\")
-                button(mut v,k,"focus",k.t("Focus","专注"),.Focus,chosen(s.focus))
+                tool(mut v,k,"split",.Split,k.t("Split view","分屏对照"),.Split,if s.analysis.location.split { .Selected } else { .Normal },28.0,"\\")
+                tool(mut v,k,"focus",.Focus,k.t("Focus mode","专注模式"),.Focus,if s.focus { .Selected } else { .Normal })
             }
-            if r.archived() && s.analysis.length() > 0 { button(mut v,k,"export",k.t("Export","导出"),.Show(.Export),.Normal) }
+            if r.archived() && s.analysis.length() > 0 { tool(mut v,k,"export",.Export,k.t("Export results","导出结果"),.Show(.Export)) }
             else if r.id == library.PREVIEW && width >= 720.0 {
-                button(mut v,k,"save-demo",k.t("Save demo","保存演示"),.Example(.Demo),.Normal)
-                hint(mut v,k.t("Create a saved run for export and annotations","创建可导出和添加注释的仿真任务"))
+                tool(mut v,k,"save-demo",.Save,k.t("Save demo for export and annotations","保存演示任务，供导出和添加注释"),.Example(.Demo))
             }
             let info: Msg = if width < 1130.0 { .Show(.Config) } else { .Right }
-            button(mut v,k,"details",k.t("Inspector","检查器"),move info,chosen(s.prefs.right && width >= 1130.0 && !s.focus))
-            hint(mut v,k.t("Inspector","检查器"),"I")
+            tool(mut v,k,"details",.Inspector,k.t("Inspector","检查器"),move info,if s.prefs.right && width >= 1130.0 && !s.focus { .Selected } else { .Normal },28.0,"I")
         } else {
+            if s.editing { label(mut v,k.t("New analysis","新建分析"),k.text,13.5,ui.FACE_SEMIBOLD) }
             v.space()
-            if s.selected != 0 { button(mut v,k,"previous",k.t("Return to analysis","返回分析"),.Select(s.selected)) }
-            button(mut v,k,"settings",k.t("Settings","设置"),.Settings)
+            if s.selected != 0 { action_button(mut v,k,"previous",.Back,k.t("Return to analysis","返回分析"),.Select(s.selected)) }
         }
-        let shortcut = if std.os.target() is .MacOs { "⌘K" } else { "Ctrl+K" }
-        let title = if width > 760.0 { "${k.t("Commands","命令")}  $shortcut" } else { shortcut.clone() }
-        button(mut v,k,"commands",title,.Show(.Commands),.Normal)
-        hint(mut v,k.t("Search commands","搜索命令"),"K")
+        tool(mut v,k,"commands",.Commands,k.t("Search commands","搜索命令"),.Show(.Commands),.Normal,28.0,"K")
+        tool(mut v,k,"settings",.Settings,k.t("Settings","设置"),.Settings,.Normal,28.0,",")
     }
 }
 
 priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
-    let style = paint(mut v,k.panel)
-    v.row("footer",ui.Box { h: fixed(29.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0,0.0), style }) { mut v =>
+    let style = paint(mut v,k.bar)
+    v.row("footer",ui.Box { h: fixed(27.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0,0.0), style }) { mut v =>
         if s.index(s.active) is .Some(i) {
             let r = s.runs[i]
             label(mut v,"●  #${r.id}    ${fmt(progress(r)*100.0,1)}%",k.accent,11.5,ui.FACE_MEDIUM)
             if width > 870.0 { progress_bar(mut v,k,100.0,progress(r)) }
-        } else { label(mut v,k.t("●  Offline","●  离线"),k.ok,11.5,ui.FACE_MEDIUM) }
+        } else {
+            let dot = v.style(ui.Style { bg: .Some(k.accent), radius: 3.5 })
+            v.rect("status-dot",ui.Box { w: fixed(7.0), h: fixed(7.0), style: dot })
+            label(mut v,if !s.editing && s.selected == library.PREVIEW { k.t("Preview","预览") } else { k.t("Offline","离线") },k.text,12.0,ui.FACE_MEDIUM)
+        }
         if !s.error.is_empty() { cell(mut v,"error",s.error,.Fill,k.red,12.0); v.describe_live_polite() }
         else if !s.info.is_empty() { cell(mut v,"notice",s.info,.Fill,k.accent,12.0) }
         else if !s.editing && s.analysis.length() > 0 {
@@ -114,7 +114,17 @@ priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
             let status = if e.week_conflict { s.t("Week conflict","周号冲突") } else if e.gps is .Some(g) { g.utc() }
                 else if e.short_week is .Some(w) { s.t("WN $w (10-bit) · Need reference week","周号 $w（10 位）· 需参考周") }
                 else { s.t("No absolute time","无绝对时间") }
-            cell(mut v,"status","$at / ${s.analysis.length()}    ·    ${e.sample} ${k.t("samples","采样")}    ·    $status",.Fill,k.muted,11.5)
+            if s.displayed() is .Some(run) {
+                label(mut v,short_signal(run.config),k.muted,12.0,ui.FACE_MEDIUM)
+                if width >= 860.0 { label(mut v,"${fmt(s.rate()/1e6,3)} Msps",k.muted,12.0) }
+                if width >= 1100.0 && !run.config.preview {
+                    let summary = if e.pvt_due == .Some(false) && e.candidates.choice().is_none() { k.t("Tracking only","仅跟踪") }
+                        else if e.candidates.choice() is .Some(fix) { k.t("${fix.count} in fix","${fix.count} 颗入解") } else { k.t("No fix","未定位") }
+                    label(mut v,k.t("${e.locks} locked    $summary","${e.locks} 颗锁定    $summary"),k.muted,12.0,ui.FACE_MEDIUM)
+                }
+            }
+            cell(mut v,"status",if width >= 890.0 { "${e.sample} ${k.t("samples","采样")}    ·    $status" } else { status.clone() },.Fill,if e.week_conflict { k.red } else { k.faint },11.5)
+            label(mut v,"${k.t("Epoch","历元")}  $at / ${s.analysis.length()}",k.muted,12.0,ui.FACE_MEDIUM)
         } else { v.space() }
         if s.saving {
             label(mut v,if s.deleting > 0 { k.t("Checking #${s.deleting}…","正在核验 #${s.deleting}…") }
@@ -122,7 +132,7 @@ priv fn footer(mut v: ui.View<Msg>, s: Desk, k: Ink, width: f32) {
                 else if s.browsing { k.t("Reading history…","读取历史任务…") } else { k.t("Exporting…","导出中…") },k.accent,11.5)
             button(mut v,k,"stop-export",k.t("Cancel","取消"),.StopExport,.Quiet,.Hug,24.0,11.5)
         }
-        if width > 760.0 { label(mut v,APP_VERSION,k.faint,11.0,ui.FACE_MEDIUM) }
+        if s.editing || s.analysis.length() == 0 { label(mut v,APP_VERSION,k.faint,11.5,ui.FACE_MEDIUM) }
     }
 }
 

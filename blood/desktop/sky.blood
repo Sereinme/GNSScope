@@ -120,9 +120,9 @@ priv fn SkyPlot.paths(g: SkyPlot, k: Ink, marks: [library.Mark], at: u64, select
                     last[j] = .Some(Trail { tick, ..prev }); continue
                 }
                 if j == selected {
-                    edge(mut overlay,q.x,q.y,p.x,p.y,k.series(j).with_alpha(if i > at { 0.42 } else { 0.93 }),1.9)
+                    edge(mut overlay,q.x,q.y,p.x,p.y,k.focus.with_alpha(if i > at { 0.42 } else { 0.93 }),1.9)
                 } else {
-                    edge(mut mesh,q.x,q.y,p.x,p.y,k.series(j).with_alpha(if i > at { 0.20 } else { 0.52 }),1.2)
+                    edge(mut mesh,q.x,q.y,p.x,p.y,k.accent.with_alpha(if i > at { 0.20 } else { 0.52 }),1.2)
                 }
             }
             last[j] = .Some(Trail { tick, part: d.part, segment: d.segment, point: p })
@@ -135,7 +135,7 @@ pub fn sky_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, f: radio.Fa
     let g = SkyPlot.new(w,h)
     let selected = a.location.panes.at(side).prn
     let points = g.points(a.current.rows,selected)
-    let style = v.style(ui.Style { bg: .Some(k.field), radius: 6.0, clip_children: true })
+    let style = v.style(ui.Style { bg: .Some(k.plot), radius: 5.0, clip_children: true })
     v.stack("sky",ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
         let mesh: Vec<ui.engine.TriInst> = []
         for j in 1..=6u64 {
@@ -152,7 +152,7 @@ pub fn sky_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, f: radio.Fa
         g.paths(k,a.file.marks,a.location.epoch,selected,mut mesh)
         for pt in points {
             if pt.label is .Some(b) && ((b.y+8.0-pt.at.y).abs() > 15.0 || (b.x+12.5-pt.at.x).abs() > 24.0) {
-                edge(mut mesh,pt.at.x,pt.at.y,if b.x > pt.at.x { b.x } else { b.x+b.w },b.y+8.0,k.series(pt.prn).with_alpha(0.60),0.8)
+                edge(mut mesh,pt.at.x,pt.at.y,if b.x > pt.at.x { b.x } else { b.x+b.w },b.y+8.0,k.faint.with_alpha(0.60),0.8)
             }
         }
         // The UI batches geometry after rectangles in each node. Keep the
@@ -171,6 +171,25 @@ pub fn sky_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, side: u64, f: radio.Fa
     v.describe_label(k.t("Sky plot · select a satellite or its label · filled markers are used in the fix","天空图 · 点击卫星或编号选星 · 实心为入解卫星"))
 }
 
+// Label both major elevation circles on the same spoke. Satellite labels and
+// their selection halos have priority in crowded constellations.
+priv fn SkyPlot.elevations(g: SkyPlot, points: [SkyPoint]) -> Option<[ui.Rect; 2]> {
+    if g.radius < 60.0 { return .None }
+    let occupied = g.compass().to_vec()
+    for pt in points {
+        occupied.push(ui.Rect { x: pt.at.x-10.0, y: pt.at.y-10.0, w: 20.0, h: 20.0 })
+        if pt.label is .Some(b) { occupied.push(b) }
+    }
+    for j in [0u64,1,11,6,5,7,2,10,4,8,3,9] {
+        let (s,c) = (radio.TAU*j.to_f64()/12.0).sin_cos()
+        let x = g.radius*s.to_f32()/3.0; let y = -g.radius*c.to_f32()/3.0
+        let inner = ui.Rect { x: g.cx+x-12.0, y: g.cy+y-7.0, w: 24.0, h: 14.0 }
+        let outer = ui.Rect { x: g.cx+2.0*x-12.0, y: g.cy+2.0*y-7.0, w: 24.0, h: 14.0 }
+        if clear_space(occupied,inner) && clear_space(occupied,outer) && clear_space([inner],outer) { return .Some([inner,outer]) }
+    }
+    .None
+}
+
 priv fn sky_markers(mut v: ui.View<Msg>, g: SkyPlot, k: Ink, f: radio.Family, points: [SkyPoint], selected: u64) {
     let compass = g.compass()
     let names = ["N","S","W","E"]
@@ -178,21 +197,43 @@ priv fn sky_markers(mut v: ui.View<Msg>, g: SkyPlot, k: Ink, f: radio.Family, po
         let b = compass[j]
         text_at(mut v,names[j],b.x,b.y,b.w,if j == 0 { k.accent } else { k.faint },11.0,.Center)
     }
+    if g.elevations(points) is .Some(labels) {
+        for j in 0..2u64 {
+            let b = labels[j]
+            bar(mut v,b.x,b.y,b.w,b.h,k.plot.with_alpha(0.90),3.0)
+            text_at(mut v,if j == 0 { "60°" } else { "30°" },b.x,b.y,b.w,k.faint,10.0,.Center)
+        }
+    }
     for focus in [false,true] {
         for pt in points {
             if (pt.prn == selected) != focus { continue }
-            let color = k.series(pt.prn)
+            let color = if focus { k.focus } else if pt.used { k.accent } else { k.faint }
             let x = pt.at.x; let y = pt.at.y
-            if focus { bar(mut v,x-9.0,y-9.0,18.0,18.0,color.with_alpha(0.3),9.0) }
+            if focus {
+                bar(mut v,x-8.5,y-8.5,17.0,17.0,color,8.5)
+                bar(mut v,x-7.0,y-7.0,14.0,14.0,k.plot,7.0)
+            }
             let radius = if focus { 5.2f32 } else { 4.2f32 }
             bar(mut v,x-radius,y-radius,2.0*radius,2.0*radius,color,radius)
             if !pt.used { bar(mut v,x-2.6,y-2.6,5.2,5.2,k.field,2.6) }
             if pt.label is .Some(b) {
-                bar(mut v,b.x,b.y,b.w,b.h,k.field.with_alpha(0.84),3.0)
-                text_at(mut v,f.sv(pt.prn),b.x,b.y,b.w,color,11.0,.Center)
+                bar(mut v,b.x,b.y,b.w,b.h,k.plot.with_alpha(0.90),3.0)
+                text_at(mut v,f.sv(pt.prn),b.x,b.y,b.w,if focus { color } else { k.muted },11.5,.Center)
             }
         }
     }
+}
+
+test "elevation labels move together around a priority sky marker" {
+    let g = SkyPlot.new(224.0,224.0)
+    let mark = SkyPoint { prn: 16, used: true, at: Vertex { x: g.cx, y: g.cy-g.radius/3.0 } }
+    let .Some(rows) = g.elevations([mark]) else { assert false; return }
+    let blocked = ui.Rect { x: mark.at.x-10.0, y: mark.at.y-10.0, w: 20.0, h: 20.0 }
+    for j in 0..2u64 {
+        let b = rows[j]; let x = b.x+12.0-g.cx; let y = b.y+7.0-g.cy
+        assert clear_space([blocked],b) && ((x*x+y*y).sqrt()-g.radius*(j+1).to_f32()/3.0).abs() < 0.01
+    }
+    assert SkyPlot.new(150.0,140.0).elevations([]).is_none()
 }
 
 test "sky markers exclude invalid geometry and labels resolve overlapping satellites" {

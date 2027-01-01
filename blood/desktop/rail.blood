@@ -109,8 +109,8 @@ pub fn Envelope.draw(d: Envelope, mut v: ui.View<Msg>, k: Ink, w: f32, mode: Rai
         let color = if c.weak { k.amber } else if mode != .Locked || c.used { k.accent } else if c.qualified { k.sky } else { k.faint }
         let base = ((c.low-d.low)/(d.high-d.low)).to_f32()*9.0
         let peak = ((c.high-d.low)/(d.high-d.low)).to_f32()*9.0
-        if base > 0.0 { bar(mut v,left,18.0-base,right-left,base,color.with_alpha(0.46)) }
-        bar(mut v,left,16.5-peak,right-left,1.5+peak-base,color.with_alpha(0.92))
+        if base > 0.0 { bar(mut v,left,20.0-base,right-left,base,color.with_alpha(0.24)) }
+        bar(mut v,left,18.5-peak,right-left,1.5+peak-base,color.with_alpha(0.98))
     }
 }
 

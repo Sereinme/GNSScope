@@ -14,7 +14,7 @@ pub struct ProfileView {
 }
 
 @derive(Copy, Eq)
-pub enum ProfileAction { Ideal, IQ, Raw, Plot(ChannelPlot), Branch(radio.Key), Centre(radio.Key), Figure(radio.Key,paper.Plot) }
+pub enum ProfileAction { Ideal, IQ, Raw, Plot(ChannelPlot), Branch(radio.Key), Centre(radio.Key), Figure(radio.Key,paper.Plot,ui.Id) }
 
 pub fn is_pilot(key: radio.Key) -> bool { key.part is .Cp | .Cl | .Q5 }
 
@@ -80,14 +80,14 @@ pub fn Desk.profile_action(mut s: Desk, side: u64, action: ProfileAction) fails 
         .Plot(plot) => {
             state.plot = if plot == .Delay { .None } else { .Some(plot) }
             p.metric = .Profile
-            if p.prn == 0 { p.prn = focused(s.analysis.current,p) }
+            if p.prn == 0 { p.select_prn(focused(s.analysis.current,p)) }
             s.analysis.box_side = .None; s.analysis.brush = .None; s.analysis.armed = .None
         },
         .Branch(key) => {
             if !key.valid() || focused(s.analysis.current,p) != key.prn { return }
             state.selected = .Some(key)
         },
-        .Figure(key,plot) => {
+        .Figure(key,plot,origin) => {
             if focused(s.analysis.current,p) != key.prn { fail .Invalid(s.t("Satellite selection changed","所选卫星已变更")) }
             if plot.snapshot() {
                 let .Some(i) = s.analysis.current.row(key.prn) else { fail .Invalid("The channel is no longer available") }
@@ -101,6 +101,7 @@ pub fn Desk.profile_action(mut s: Desk, side: u64, action: ProfileAction) fails 
             }
             s.analysis.location.side = side
             s.open_figure()?
+            s.panel_origin = origin
             s.figure.plot = plot
             s.figure.branch = if is_pilot(key) { .Pilot } else { .Data }
             s.figure.raw = p.raw_channels() && plot != .Sqm
@@ -156,7 +157,7 @@ priv fn draw_arms(mut v: ui.View<Msg>, k: Ink, ax: Axes, g: analysis.ProfileGrid
     }
 }
 
-pub fn profile_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, c: receiver.Component, side: u64, w: f32) {
+pub fn profile_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, c: receiver.Component, side: u64, w: f32, preview_h: f32 = 141.0) {
     let p = a.location.panes.at(side)
     let state = p.profile ?? ProfileView {}
     let expanded = p.metric == .Profile
@@ -187,20 +188,20 @@ pub fn profile_view(mut v: ui.View<Msg>, k: Ink, a: Analysis, run: library.Run, 
     let top = 1.0f64
     if taps is .Some(d) && spacing <= g.chip(g.count-1) { top = top.max(g.relative(d.early.norm().max(d.late.norm()))) }
     let height = (v.height()-396.0-(if a.location.split { 27.0f32 } else { 0.0f32 })).clamp(94.0,216.0)
-    let ax = Axes { w, h: if expanded { height } else { 141.0 }, start: g.chip(0), end: g.chip(g.count-1),
-        lo: if iq { -1.0 } else { 0.0 }, hi: top, digits: 2, x_digits: 2, inset: 43.0 }
+    let ax = Axes { w, h: if expanded { height } else { preview_h }, start: g.chip(0), end: g.chip(g.count-1),
+        lo: if iq { -1.0 } else { 0.0 }, hi: top, digits: 2, x_digits: 2, inset: 43.0, delay: true }
     v.row("profile-tools",ui.Box { gap: 4.0, h: fixed(26.0), align: .Center }) { mut v =>
-        let caption = if expanded { channel.clone() } else if w < 395.0 { k.t("Profile","剖面") } else { k.t("Correlation profile","相关剖面") }
+        let caption = if expanded { channel.clone() } else if w < 350.0 { k.t("Profile","剖面") } else { k.t("Correlation profile","相关剖面") }
         label(mut v,caption,k.text,13.0,ui.FACE_SEMIBOLD)
         if expanded && w >= 315.0 { label(mut v,state_name(k,c.state),if c.state == .Locked { k.muted } else { k.amber },11.5) }
         if w >= 520.0 { label(mut v,"${g.count} ${k.t("points","点")}  ·  Δ ${fmt(g.step,3)} chip",k.faint,11.0) }
         v.space()
         if key.part == .Ca { button(mut v,k,"ideal",k.t("Ideal","理想峰"),.Profile(side,.Ideal),chosen(state.ideal),.Hug,25.0) }
         if g.complex { button(mut v,k,"iq","I/Q",.Profile(side,.IQ),chosen(iq),.Hug,25.0) }
-        button(mut v,k,"centre","0",.Profile(side,.Centre(key)),.Normal,fixed(25.0),25.0)
-        v.describe_label(k.t("Return to prompt","回到即时码相位"))
+        tool(mut v,k,"centre",.Acquisition,k.t("Return to prompt","回到即时码相位"),.Profile(side,.Centre(key)),.Normal,25.0)
         if run.archived() {
-            button(mut v,k,"figure",k.t("Figure","制图"),.Profile(side,.Figure(key,.Profile)),.Normal,.Hug,25.0)
+            let origin = v.scope_id().child("figure")
+            tool(mut v,k,"figure",.Export,k.t("Export profile figure","相关剖面制图"),.Profile(side,.Figure(key,.Profile,origin)),.Normal,25.0)
         }
     }
     v.col("profile",ui.Box { w: fixed(w), h: fixed(ax.h) }) { mut v =>

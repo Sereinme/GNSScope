@@ -16,7 +16,7 @@ from blood_qa import ROOT, db_session, require
 
 
 PRNS = (3, 10, 25, 26, 28, 32)
-VIEWS = ('overview', 'overview-rows', 'overview-bars', 'tracking', 'observations', 'observation-solo', 'single')
+VIEWS = ('overview-overlay', 'overview-rows', 'overview-bars', 'tracking', 'observations', 'observation-solo', 'single')
 
 
 def check_samples(db, run, expected):

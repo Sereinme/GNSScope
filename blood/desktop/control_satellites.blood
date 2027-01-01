@@ -60,9 +60,9 @@ pub fn Desk.compare_satellite(mut s: Desk, i: u64) {
     let .Some(ev) = s.analysis.loss else { return }
     if p.row != .Some(ev.row) || ev.row.epoch != l.epoch || l.event_slot != .Some(ev.row.slot) { return }
     let other = p.choices[i].prn
-    s.analysis.remember()
     s.analysis.location.split = true; s.analysis.location.side = 0
     s.analysis.location.panes.right = Pane { page: .Tracking, prn: other, single: true, window: l.panes.left.window }
+    s.analysis.remember(l)
     s.analysis.hover = .None; s.panel = .Closed; s.controls = ControlPicker {}
 }
 
@@ -95,7 +95,7 @@ pub fn control_picker(mut v: ui.View<Msg>, s: Desk, k: Ink, height: f32) {
             let sv = f.sv(item.prn)
             let t = fmt(item.sample.to_f64()/rate,3)
             v.row_ix(j,ui.Box { h: fixed(30.0), style, gap: 5.0, align: .Center, pad: ui.Insets.xy(10.0,0.0) }) { mut v =>
-                cell(mut v,"sv",sv,fixed(42.0),k.series(item.prn),12.5,ui.FACE_SEMIBOLD)
+                cell(mut v,"sv",sv,fixed(42.0),if active { k.focus } else { s.analysis.levels.ink(k,item.prn) },12.5,ui.FACE_SEMIBOLD)
                 table_value(mut v,"sample",t,0.0,if item.epoch == s.analysis.location.epoch { k.text } else { k.amber })
                 table_value(mut v,"strength",fmt(item.cn0,2),113.0,k.text)
                 table_value(mut v,"doppler",fmt(item.hz,2),112.0,k.text)

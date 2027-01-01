@@ -56,7 +56,7 @@ priv fn bias_ns(value: Option<f64>) -> str {
 
 priv fn message_details(mut v: ui.View<Msg>, k: Ink, r: receiver.Row, f: radio.Family) {
     let title = message_type(f,r.prn)
-    heading(mut v,k,"${f.sv(r.prn)}   ·   $title",reason(k,r.status))
+    plot_title(mut v,k,.Navigation,"${f.sv(r.prn)}   ·   $title",reason(k,r.status))
     let symbols = if r.recorded.is_some() && f != .L5 { "—" } else { "${r.symbols}" }
     pair(mut v,k,k.t("Data segment / symbols / frames","数据段 / 符号数 / 帧数"),"#${r.data.segment}   /   $symbols   /   ${r.frames}")
     if f == .L2C { pair(mut v,k,k.t("CL phase","CL 码段相位"),show_val(r.cl_phase())) }
@@ -94,7 +94,7 @@ priv fn message_details(mut v: ui.View<Msg>, k: Ink, r: receiver.Row, f: radio.F
 priv fn orbit_details(mut v: ui.View<Msg>, k: Ink, r: receiver.Row) {
     let .Some(o) = r.orbit else {
         if r.recorded is .Some(x) && (x.ephemeris == .Some(true) || x.orbit_class.is_some()) {
-            heading(mut v,k,k.t("Ephemeris summary","星历摘要"),"Rune")
+            plot_title(mut v,k,.Sky,k.t("Ephemeris summary","星历摘要"),"Rune")
             if x.orbit_class is .Some(tag) { pair(mut v,k,k.t("Orbit","轨道类型"),tag) }
             if x.toe.is_some() { pair(mut v,k,"Toe · s",opt(x.toe,0)) }
             if x.iode.is_some() { pair(mut v,k,"IODE / IODC","${show_val(x.iode)}   /   ${show_val(x.iodc)}") }
@@ -103,7 +103,7 @@ priv fn orbit_details(mut v: ui.View<Msg>, k: Ink, r: receiver.Row) {
         }
         no_data(mut v,k,"no-orbit",k.t("No usable ephemeris in this segment","此跟踪段尚无可用星历")); return
     }
-    heading(mut v,k,k.t("Ephemeris","星历"),if o.rinex { "RINEX" } else { k.t("Broadcast","广播") })
+    plot_title(mut v,k,.Sky,k.t("Ephemeris","星历"),if o.rinex { "RINEX" } else { k.t("Broadcast","广播") })
     pair(mut v,k,"Toe / Toc","${fmt(o.toe,0)}   /   ${fmt(o.toc,0)} s",true)
     pair(mut v,k,"IODE / IODC","${o.iode}   /   ${o.iodc}")
     pair(mut v,k,"√A · m½",fmt(o.sqrt_a,9))
@@ -122,15 +122,15 @@ priv fn orbit_details(mut v: ui.View<Msg>, k: Ink, r: receiver.Row) {
 // accidentally select the satellite in the other pane.
 pub fn Analysis.loss_log(mut a: Analysis, side: u64, prn: u64, confirmed: bool) {
     if side > 1 || (side == 1 && !a.location.split) || !a.knows_prn(prn) { return }
-    a.remember()
+    let previous = a.location
     let p = a.location.panes.at(side)
-    if p.prn != prn { p.clear_grid() }
-    p.prn = prn; p.event_prn = true
+    p.select_prn(prn); p.event_prn = true
     a.location.panes.set(side,p); a.location.side = side
     a.location.event_kind = if confirmed { .None } else { .Some(.Loss) }
     a.location.incident = if confirmed { .Some(.Confirmed) } else { .None }
     a.location.log = true; a.location.event_page = .None
     a.hover = .None; a.expanded = false
+    a.remember(previous)
 }
 
 priv fn loss_links(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Family, side: u64, prn: u64) {
@@ -229,7 +229,16 @@ pub fn navigation_view(mut v: ui.View<Msg>, s: Desk, k: Ink, run: library.Run, s
     }
     if e.nav_global is .Some(nav) {
         let iono = if nav.ionosphere { nav.ionosphere_source ?? k.t("Available","可用") } else { k.t("Unavailable","不可用") }
-        pair(mut v,k,k.t("Ephemerides / ionosphere","星历数 / 电离层模型"),"${nav.ephemerides}   /   $iono")
+        v.row("state",ui.Box { gap: 8.0, align: .Center, h: fixed(26.0) }) { mut v =>
+            glyph(mut v,.Navigation,k.muted)
+            label(mut v,k.t("Navigation data","导航数据"),k.text,14.0,ui.FACE_SEMIBOLD); v.describe_heading()
+            v.space()
+            label(mut v,k.t("Ephemerides","星历数"),k.muted,12.0)
+            label(mut v,"${nav.ephemerides}",k.text,12.5,ui.FACE_SEMIBOLD)
+            line(mut v,k,"divider",true)
+            label(mut v,k.t("Ionosphere","电离层模型"),k.muted,12.0)
+            label(mut v,iono,if nav.ionosphere { k.accent } else { k.faint },12.0,ui.FACE_MEDIUM)
+        }
         if nav.rinex_source is .Some(src) { pair(mut v,k,"RINEX",src) }
         if nav.rinex_week_source is .Some(src) { pair(mut v,k,k.t("Week source","周号来源"),src) }
     }
@@ -282,7 +291,7 @@ priv fn archived_messages(mut v: ui.View<Msg>, k: Ink, a: Analysis, f: radio.Fam
             bits_view(mut v,k,frame,w)
         }
     }
-    heading(mut v,k,k.t("Jump to message","跳转到电文"),f.sv(prn))
+    plot_title(mut v,k,.List,k.t("Jump to message","跳转到电文"),f.sv(prn))
     let n = 0u64
     for ev in a.events.entries {
         if ev.kind != .Message || ev.prn != prn { continue }

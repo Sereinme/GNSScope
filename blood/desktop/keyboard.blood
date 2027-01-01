@@ -31,9 +31,18 @@ pub fn option_keys(mut v: ui.View<Msg>, selected: bool, move action: Msg, window
 
 pub fn choice(mut v: ui.View<Msg>, k: Ink, id: str, title: str, move action: Msg, selected: bool,
     w: ui.Sizing = .Fill, h: f32 = 28.0, size: f32 = 12.0, normal: Tone = .Quiet,
-    window: Window = .Main, parent: ui.Id = ui.Id.none()) {
+    window: Window = .Main, parent: ui.Id = ui.Id.none(), columns: u64 = 1) {
     button(mut v,k,id,title,action.clone(),if selected { .Selected } else { normal },w,h,size)
-    option_keys(mut v,selected,move action,window,parent)
+    option_keys(mut v,selected,move action,window,parent,columns)
+}
+
+pub fn segment(mut v: ui.View<Msg>, k: Ink, id: str, title: str, move action: Msg, on: bool,
+    w: ui.Sizing = .Fill, size: f32 = 12.0, window: Window = .Main) {
+    let style = v.style(ui.Style { color: .Some(if on { k.accent } else { k.muted }),
+        font: font(size,if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), text_align: .Some(.Center),
+        pad: ui.Insets.xy(2.0,5.0), ..(if on { Tone.Normal } else { Tone.Quiet }).style(k) })
+    v.button_box(id,title,w,fixed(26.0),style,action.clone())
+    option_keys(mut v,on,move action,window)
 }
 
 @derive(Copy, Eq)
